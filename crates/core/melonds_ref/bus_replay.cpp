@@ -78,6 +78,20 @@ struct Replay
         Nds->SetGBACart(GBACart::ParseROM(std::move(rom), len, std::move(sram), sramlen));
     }
 
+    void RunCheat(FILE* file, u32 len)
+    {
+        std::vector<u32> code((len + 2) / 3 * 3);
+        if (fread(code.data(), 4, code.size(), file) != code.size()) abort();
+        code.resize(len);
+        ARCode cheat {};
+        cheat.Enabled = true;
+        cheat.Code = code;
+        Nds->AREngine.Cheats = {cheat};
+        Nds->ARM7.CPSR = 0x1F;
+        Nds->IE[1] = Nds->IF[1] = 1;
+        Nds->ARM7.TriggerIRQ();
+    }
+
     void CPURegisters()
     {
         for (ARM* arm : {(ARM*)&Nds->ARM9, (ARM*)&Nds->ARM7})
@@ -136,6 +150,7 @@ struct Replay
         {
             if (op[0] == 15) InsertNDSROM(file, op[1], op[2]);
             else if (op[0] == 17) InsertGBAROM(file, op[1], op[2]);
+            else if (op[0] == 19) RunCheat(file, op[1]);
             else Op(op[0], op[1], op[2]);
         }
         fclose(file);

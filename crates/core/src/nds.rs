@@ -17,6 +17,7 @@ use std::{
 };
 
 use crate::{
+    ar_engine::ArEngine,
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
@@ -266,6 +267,7 @@ pub struct Nds {
     pub nds_cart_slot: NdsCartSlot,
     pub gba_cart_slot: GbaCartSlot,
     pub wifi: Wifi,
+    pub ar_engine: ArEngine,
 
     _pin: PhantomPinned,
 }
@@ -378,6 +380,7 @@ impl Nds {
                 nds_cart_slot: NdsCartSlot::new(ptr, 0),
                 gba_cart_slot: GbaCartSlot::new(ptr),
                 wifi: Wifi::new(ptr),
+                ar_engine: ArEngine::new(ptr),
                 _pin: PhantomPinned,
             },
         );

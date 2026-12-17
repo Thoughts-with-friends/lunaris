@@ -15,6 +15,8 @@
 use std::{fs, path::Path};
 
 use crate::{
+    ar_code::ArCode,
+    arm::ArmCpu,
     gba_cart::{GbaAddon, load_addon, parse_gba_rom},
     nds::Nds,
     nds_cart::{NdsCartArgs, parse_rom},
@@ -100,6 +102,17 @@ impl BusScript {
     /// Replaces what is in the GBA slot with an accessory; 0 for none.
     pub fn insert_gba_addon(&mut self, addon: u32) {
         self.ops.push([18, addon, 0]);
+    }
+
+    /// Takes a `VBlank` interrupt on the ARM7 with this Action Replay code on:
+    /// op 19 and its size, then the code in operations of its own.
+    pub fn run_cheat(&mut self, code: &[u32]) {
+        self.ops.push([19, code.len() as u32, 0]);
+        self.ops.extend(code.chunks(3).map(|words| {
+            let mut op = [0; 3];
+            op[..words.len()].copy_from_slice(words);
+            op
+        }));
     }
 
     /// The registers of both CPUs.
@@ -203,7 +216,8 @@ impl BusScript {
 
         let (mut frames, mut words) = (Vec::new(), Vec::new());
         let (mut hash, mut hashed) = (0xCBF2_9CE4_8422_2325_u64, 0);
-        for &[op, addr, val] in &self.ops {
+        let mut ops = self.ops.iter();
+        while let Some(&[op, addr, val]) = ops.next() {
             match op {
                 0 => nds.arm9_write(addr, val as u8),
                 1 => nds.arm9_write(addr, val as u16),
@@ -221,6 +235,15 @@ impl BusScript {
                 18 => {
                     let addon = addr.checked_sub(1).map(|i| GBA_ADDONS[i as usize]);
                     nds.set_gba_cart(addon.map(load_addon));
+                }
+                19 => {
+                    let words = ops.by_ref().take(addr.div_ceil(3) as usize);
+                    let code = words.flatten().copied().take(addr as usize).collect();
+                    nds.ar_engine.cheats =
+                        vec![ArCode { enabled: true, code, ..ArCode::default() }];
+                    nds.arm7.cpsr = 0x1F;
+                    (nds.ie[1], nds.if_[1]) = (1, 1);
+                    nds.arm7.trigger_irq();
                 }
                 16 => {
                     let (arm9, arm7) = (&nds.arm9, &nds.arm7);

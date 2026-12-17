@@ -14,6 +14,9 @@
 //! first, ownership later. Integer arithmetic always names its overflow
 //! behaviour (`wrapping_*` where melonDS relies on `-fwrapv`).
 
+pub mod ar_code;
+pub mod ar_database;
+pub mod ar_engine;
 pub mod arm;
 pub mod arm_interpreter;
 pub mod bitfield;

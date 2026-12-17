@@ -20,7 +20,7 @@ use crate::{
     arm_interpreter::{InstrTable, branch::a_blx_imm},
     logging::{error, warn},
     mem::{DTCM_PHYSICAL_SIZE, HeapMem, ITCM_PHYSICAL_SIZE, MemRegion, boxed_array},
-    nds::NdsPtr,
+    nds::{IRQ_VBLANK, NdsPtr},
     platform::StopReason,
     savestate::Savestate,
 };
@@ -379,7 +379,11 @@ pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
         self.r[14] = self.r[15].wrapping_add(if old & CPSR_THUMB != 0 { 2 } else { 0 });
         self.jump_to_exception(0x18);
 
-        // TODO(port): ARDS cheat support, AREngine::RunCheats on the ARM7's VBlank IRQ
+        // ARDS cheat support
+        // normally, those work by hijacking the ARM7 VBlank handler
+        if Self::NUM == 1 && self.nds.if_[1] & self.nds.ie[1] & (1 << IRQ_VBLANK) != 0 {
+            self.nds.ar_engine.run_cheats();
+        }
     }
 }
 
