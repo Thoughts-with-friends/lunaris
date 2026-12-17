@@ -52,46 +52,41 @@
 
 A Nintendo DS emulator - Rust-based
 
-## Quick Start on Lunaris Backend
+The emulation core (`crates/core`) is a port of [melonDS](https://github.com/melonDS-emu/melonDS)
+to Rust, including the C libraries it uses. No C or C++ compiler is needed.
 
-You can run the Lunaris backend directly from the source code. This is useful for development and testing purposes.
-
-- Imgui
+## Quick Start
 
 ```shell
+# The emulator
 cargo run --release --features release --package lunaris
+
+# The block-design debugger (see gui/designer/README.md)
+cargo run --release --features release --package designer
+
+# One .exe to hand to someone (no Visual C++ runtime needed)
+cargo xtask build --gui egui --release
 ```
 
-- Egui
+## Crates
 
-```shell
-# MSVC target
-cargo run --release --features release --package lunaris-egui
-
-# GNU target
-cargo +stable-x86_64-pc-windows-gnu run --release
+```text
+ gui/egui       lunaris.exe  ─┐
+ gui/designer   designer.exe ─┴─> gui/melon_core_api ──> crates/core ──> crates/{blip_buf, fatfs}
+   │                                                          ^
+   ├─> gui/{audio, rom_library}                               │
+   ├─> gui/{melon_lan, remote}   (egui: LAN, Remote Desktop)  │
+   └─> crates/fpga               (designer: Slot-2 boards) ───┘
 ```
 
-## MelonDS Backend
-
-You can also select the Egui wrapper from Melonds. While some features are not supported, about 70 % of the features are available.
-
-- Egui on MelonDS Backend
-
-```shell
-cargo run --release --features release --package melon_egui
-```
-
-### Multiplay Support (MelonDS Backend only)
-
-Multiplayer support is currently not available in the Lunaris backend. However, you can use the Melonds-Egui to achieve multiplayer functionality.
+### Multiplayer
 
 Host User:
-1. Run the melon_egui.exe.
+1. Run the lunaris.exe.
 2. The host launches the ROM, then clicks System > Remote Desktop > Host Remote Desktop game.
 
 Client User:
-1. Run the melon_egui.exe.
+1. Run the lunaris.exe.
 2. Config -> WiFi Settings: Select the WiFi network you want to connect to (VPN is also supported).
 3. The client clicks System > Remote Desktop > Join Remote Desktop game to connect.
 
@@ -123,16 +118,9 @@ Further details regarding the design of the NDS emulator are summarized in the f
 
 ## UI Images
 
-- Lunaris Backend
-
 <p align="center">
   <img src="./docs/img/ui_kh365.png" alt="Lunaris GUI" width="600"/>
   <img src="./docs/img/ui_sora.png" alt="Lunaris GUI" width="600"/>
-</p>
-
-- MelonDS Backend
-
-<p align="center">
   <!-- <img src="./docs/img/ui_pkhg1.png" alt="Lunaris GUI" width="600"/> -->
   <img src="./docs/img/ui_pkhg2.png" alt="Lunaris GUI" width="600"/>
 </p>
@@ -150,11 +138,7 @@ This project is a modified/extended version based on NDS-Emulator.
   - [dust](https://github.com/kelpsyberry/dust): A Nintendo DS emulator written in Rust
   - [CorgiDS](https://github.com/PSI-Rockin/CorgiDS): A dog-themed DS emulator
   - [desmume](https://github.com/TASEmulators/desmume): Nintendo DS emulator written in C and C++
-  - [melonDS](https://github.com/melonDS-emu/melonDS): DS emulator high performance, low memory usage
-
-- Tools
-  - [melonds-rs](https://github.com/tangobattle/melonds-rs): Wrapper for the melonDS library
-  - [melonds-rs (folk ver.)](https://github.com/Thoughts-with-friends/melonds-rs): Wrapper for the melonDS library
+  - [melonDS](https://github.com/melonDS-emu/melonDS): DS emulator high performance, low memory usage (the core here is a port of it)
 
 - Technical Information
   - [Nintendo DS Architecture](https://www.copetti.org/writings/consoles/nintendo-ds/): An overview of the NDS

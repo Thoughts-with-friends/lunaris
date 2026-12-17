@@ -2,28 +2,26 @@
 //!
 //! Cargo has no native syntax for a custom `--gui <name>` flag on `build`/
 //! `run`, so this crate provides it: `cargo xtask <build|run|check> [--gui
-//! egui|melon|designer] [cargo args...] [-- <args passed to the emulator>]`
+//! egui|designer] [cargo args...] [-- <args passed to the emulator>]`
 //! simply re-invokes `cargo <build|run|check> -p <package for that GUI> ...`.
 //!
-//! `--gui melon` additionally locates an LLVM toolchain for the melonDS C++
-//! build; see [`export_llvm_root`].
+//! A `--release` build is one meant to be handed to someone, so it gets the two
+//! things that make it a single file they can double-click: no console window
+//! (the crates' `release` feature) and no dependency on the MSVC runtime
+//! redistributable.
 //!
 //! `--gui` defaults to `egui`, matching the workspace's `default-members`
 //! (`gui/egui`) so that plain `cargo build`/`cargo run` also default to the
-//! egui front end. See `docs/design/egui-migration-design.md` §3.3.
+//! egui front end.
 //!
 //! Registered as the `cargo xtask` alias in `.cargo/config.toml`.
 
-use std::{
-    path::PathBuf,
-    process::{Command, ExitCode},
-};
+use std::process::{Command, ExitCode};
 
 #[derive(Clone, Copy)]
 enum Gui {
+    /// The emulator, `gui/egui`.
     Egui,
-    /// The melonDS-core reference front end, `gui/melon_egui`.
-    Melon,
     /// The block-design debugger, `gui/designer`.
     Designer,
 }
@@ -33,19 +31,17 @@ impl Gui {
     /// `[workspace] members` (`gui/egui` = `lunaris`).
     const fn package(self) -> &'static str {
         match self {
-            Gui::Egui => "lunaris",
-            Gui::Melon => "melon_egui",
-            Gui::Designer => "designer",
+            Self::Egui => "lunaris",
+            Self::Designer => "designer",
         }
     }
 }
 
 fn print_usage() {
     eprintln!(
-        "usage: cargo xtask <build|run> [--gui egui|melon|designer] [cargo args...] [-- <emulator args>]"
+        "usage: cargo xtask <build|run> [--gui egui|designer] [cargo args...] [-- <emulator args>]"
     );
     eprintln!("       --gui defaults to `egui` when omitted");
-    eprintln!("       --gui melon builds gui/melon_egui (the melonDS-core reference front end)");
     eprintln!("       --gui designer builds gui/designer (block design + hardware debugger)");
 }
 
@@ -71,12 +67,9 @@ fn main() -> ExitCode {
             "--gui" => {
                 gui = match rest.get(i + 1).map(String::as_str) {
                     Some("egui") => Gui::Egui,
-                    Some("melon") => Gui::Melon,
                     Some("designer") => Gui::Designer,
                     other => {
-                        eprintln!(
-                            "invalid --gui value: {other:?} (expected `egui`, `melon` or `designer`)"
-                        );
+                        eprintln!("invalid --gui value: {other:?} (expected `egui` or `designer`)");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -97,24 +90,9 @@ fn main() -> ExitCode {
     let mut cmd = Command::new(cargo);
     cmd.arg(&cargo_subcommand).arg("-p").arg(gui.package()).args(&cargo_args);
     let release = cargo_args.iter().any(|arg| arg == "--release" || arg == "-r");
-    match gui {
-        Gui::Egui => {}
-        Gui::Designer => {
-            if release {
-                cmd.arg("--features").arg("release");
-            }
-        }
-        Gui::Melon => {
-            export_llvm_root(&mut cmd);
-            // A release build of `melon_egui` is a build meant to be handed to
-            // someone, so it gets the two things that make it a single file they
-            // can double-click: no console window (the crate's `release` feature)
-            // and no dependency on the MSVC runtime redistributable.
-            if release {
-                cmd.arg("--features").arg("release");
-                append_rustflag(&mut cmd, "-C target-feature=+crt-static");
-            }
-        }
+    if release {
+        cmd.arg("--features").arg("release");
+        append_rustflag(&mut cmd, "-C target-feature=+crt-static");
     }
     if !emulator_args.is_empty() {
         cmd.arg("--").args(&emulator_args);
@@ -135,65 +113,10 @@ fn main() -> ExitCode {
 ///
 /// Note that any change to `RUSTFLAGS` invalidates cached builds of the whole
 /// dependency tree, which is why this is only done for release builds rather
-/// than for every `--gui melon`.
+/// than for every one.
 fn append_rustflag(cmd: &mut Command, flag: &str) {
     let existing = std::env::var("RUSTFLAGS").unwrap_or_default();
     let combined =
         if existing.trim().is_empty() { flag.to_owned() } else { format!("{existing} {flag}") };
     cmd.env("RUSTFLAGS", combined);
-}
-
-/// Point `melonds-sys` at an LLVM install, unless the caller already has.
-///
-/// `melonds-sys` builds the melonDS C++ core with **clang** driving the MSVC
-/// ABI -- melonDS is GCC/Clang code that `cl.exe` cannot compile -- and its
-/// build script wants `LLVM_ROOT`, while `bindgen` separately wants
-/// `LIBCLANG_PATH`. Neither is set on a stock Windows box even when a suitable
-/// toolchain is installed, because Visual Studio's LLVM component is not on
-/// `PATH`. Locating it here is what makes `cargo xtask run --gui melon` work
-/// without a hand-written environment.
-///
-/// A no-op off Windows, where `melonds-sys` uses the platform compiler.
-fn export_llvm_root(cmd: &mut Command) {
-    if !cfg!(windows) || std::env::var_os("LLVM_ROOT").is_some() {
-        return;
-    }
-    let Some(root) = find_llvm() else {
-        eprintln!(
-            "xtask: no LLVM install found. Set LLVM_ROOT (and LIBCLANG_PATH to its `bin`), \
-             or install one: `winget install LLVM.LLVM`, or Visual Studio's \
-             \"C++ Clang tools for Windows\" component."
-        );
-        return;
-    };
-    eprintln!("xtask: LLVM_ROOT={}", root.display());
-    cmd.env("LLVM_ROOT", &root);
-    if std::env::var_os("LIBCLANG_PATH").is_none() {
-        cmd.env("LIBCLANG_PATH", root.join("bin"));
-    }
-}
-
-/// An LLVM install root -- a directory whose `bin` holds `clang.exe` -- from
-/// the standalone installer's location or from Visual Studio's bundled
-/// component, which `vswhere` can locate.
-fn find_llvm() -> Option<PathBuf> {
-    let standalone = PathBuf::from(r"C:\Program Files\LLVM");
-    if standalone.join("bin").join("clang.exe").exists() {
-        return Some(standalone);
-    }
-
-    // vswhere ships at a fixed path with any Visual Studio installer, which is
-    // the only reason a VS install can be found without already knowing where
-    // it is.
-    let vswhere =
-        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
-    let output = Command::new(vswhere)
-        .args(["-products", "*", "-property", "installationPath"])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .map(|line| PathBuf::from(line.trim()).join(r"VC\Tools\Llvm\x64"))
-        .find(|root| root.join("bin").join("clang.exe").exists())
 }

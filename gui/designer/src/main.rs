@@ -18,6 +18,7 @@
 #![cfg_attr(feature = "release", windows_subsystem = "windows")]
 #![allow(clippy::collapsible_if, reason = "as the workspace lints")]
 
+mod console;
 mod diagram;
 mod ds_body;
 mod emu;
@@ -110,8 +111,8 @@ impl DesignerApp {
                 self.tab = Tab::Design;
                 self.inside = true;
                 self.emu.set_fpga_inserted(true);
-                if let Some(fpga) = self.emu.fpga() {
-                    use ds_emu::slot2::{SLOT2_START, Slot2Device, Width};
+                if let Some(mut fpga) = self.emu.fpga() {
+                    use ds_fpga::bus::{SLOT2_START, Slot2Device, Width};
                     use ds_fpga::samples::{counter, riscv_map as map, riscv_rv32i};
                     fpga.remove(0);
                     if fpga.add_spec(riscv_rv32i()).is_ok() {
@@ -142,8 +143,8 @@ impl DesignerApp {
         self.epoch.elapsed().as_secs_f64()
     }
 
-    fn top_bar(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("top").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     if ui.button("Open ROM...").clicked() {
@@ -155,7 +156,7 @@ impl DesignerApp {
                         ui.close();
                     }
                     if ui.button("Exit").clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
                 ui.menu_button("Emulation", |ui| {
@@ -184,8 +185,8 @@ impl DesignerApp {
         });
     }
 
-    fn status_bar(&self, ctx: &egui::Context) {
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("status").show(ui, |ui| {
             let hint = match (self.tab, self.inside) {
                 (Tab::Emulate, _) => "X/Z = A/B, S/A = X/Y, Q/W = L/R, Enter = Start, Backspace = Select, arrows = D-pad, mouse = stylus",
                 (Tab::Design, false) => "Click the buttons / touch screen to play; drag to move, wheel or pinch to zoom, two-finger scroll to move; double-click the console to open its block design",
@@ -195,9 +196,9 @@ impl DesignerApp {
         });
     }
 
-    fn emulate_tab(&mut self, ctx: &egui::Context) {
+    fn emulate_tab(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(Color32::BLACK)).show(
-            ctx,
+            ui,
             |ui| {
                 let area = ui.max_rect();
                 let scale = (area.width() / 256.0).min(area.height() / 392.0);
@@ -237,7 +238,7 @@ impl DesignerApp {
     /// a double-click (off the controls) opens the block design.
     fn console_view(&mut self, ui: &mut egui::Ui, alpha: f32, zoom: Option<(Pos2, f32)>) {
         let area = ui.max_rect();
-        let with_cart = self.emu.nds.emulator().slot2.device().is_some();
+        let with_cart = self.emu.fpga().is_some();
         let fit = ds_body::Placement::fit(area, with_cart);
         let center = area.center();
         let mut at = ds_body::Placement {
@@ -298,9 +299,9 @@ impl DesignerApp {
         ui: &egui::Ui,
         response: &egui::Response,
         at: ds_body::Placement,
-        pressed: &mut Vec<lunaris_gui_common::console::Key>,
+        pressed: &mut Vec<console::Key>,
     ) {
-        let with_cart = self.emu.nds.emulator().slot2.device().is_some();
+        let with_cart = self.emu.fpga().is_some();
         let bottom = at.bottom_screen();
         let origin = ui.input(|i| i.pointer.press_origin());
         let on_control = |p: Pos2| at.button_at(p).is_some() || bottom.contains(p);
@@ -350,18 +351,18 @@ impl DesignerApp {
         }
     }
 
-    fn design_tab(&mut self, ctx: &egui::Context) {
+    fn design_tab(&mut self, ui: &mut egui::Ui) {
         let time = self.time();
         let transition = self.transition;
         let progress = transition.map_or(1.0, |t| t.progress());
         let show_inside = self.inside || transition.is_some_and(|t| t.entering);
 
         if self.inside && transition.is_none() {
-            self.inspector_panel(ctx, time);
+            self.inspector_panel(ui, time);
         }
 
         let background = Color32::from_rgb(28, 31, 38);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(background)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(background)).show(ui, |ui| {
             if self.inside && transition.is_none() {
                 self.diagram_toolbar(ui);
             }
@@ -374,7 +375,7 @@ impl DesignerApp {
                         let mut child =
                             ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
                         child.multiply_opacity(k);
-                        self.diagram.show(&mut child, self.emu.nds.emulator(), time);
+                        self.diagram.show(&mut child, self.emu.nds.core(), time);
                     }
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
                     self.console_view(&mut child, (1.0 - k).powi(2), Some((t.focus, z)));
@@ -384,7 +385,7 @@ impl DesignerApp {
                         self.diagram.zoom = 1.0;
                         self.diagram.focus(id, ui.available_size());
                     }
-                    self.diagram.show(ui, self.emu.nds.emulator(), time);
+                    self.diagram.show(ui, self.emu.nds.core(), time);
                 }
                 None => self.console_view(ui, 1.0, None),
             }
@@ -440,18 +441,16 @@ impl DesignerApp {
         });
     }
 
-    fn inspector_panel(&mut self, ctx: &egui::Context, time: f64) {
-        egui::SidePanel::right("inspector")
-            .resizable(true)
-            .default_width(440.0)
-            .min_width(300.0)
-            .show(ctx, |ui| {
+    fn inspector_panel(&mut self, ui: &mut egui::Ui, time: f64) {
+        egui::Panel::right("inspector").resizable(true).default_size(440.0).min_size(300.0).show(
+            ui,
+            |ui| {
                 if let Some(id) = self.diagram.selected {
                     self.inspector.show_block(ui, id, &mut self.emu, time);
                 } else if let Some(net) =
                     self.diagram.selected_net.and_then(|i| diagram::hw::NETS.get(i))
                 {
-                    self.inspector.show_net(ui, net, &self.emu, time);
+                    self.inspector.show_net(ui, net, &mut self.emu, time);
                 } else {
                     ui.heading("Block Properties");
                     ui.label("Select a block or a net in the design.");
@@ -470,7 +469,8 @@ impl DesignerApp {
                         "Moving dots: the registers of one of the net's blocks changed recently.",
                     );
                 }
-            });
+            },
+        );
     }
 }
 
@@ -483,25 +483,26 @@ impl eframe::App for DesignerApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &ui.ctx().clone();
         ctx.request_repaint();
         let dt = self.last_repaint.elapsed().as_secs_f32();
         self.last_repaint = Instant::now();
 
-        let keyboard = !ctx.wants_keyboard_input();
+        let keyboard = !ctx.egui_wants_keyboard_input();
         self.emu.update(ctx, keyboard);
         // The view drawn below sets these again while the mouse holds them.
         self.emu.stylus = None;
         self.emu.mouse_keys.clear();
-        self.diagram.update_activity(self.emu.nds.emulator(), &self.inspector.catalog, dt);
+        self.diagram.update_activity(&mut self.emu.nds, &self.inspector.catalog, dt);
 
-        self.top_bar(ctx);
-        self.status_bar(ctx);
+        self.top_bar(ui);
+        self.status_bar(ui);
         // Outermost right panel, so the inspector sits to its left.
-        self.wave.panel(ctx, &mut self.emu);
+        self.wave.panel(ui, &self.emu);
         match self.tab {
-            Tab::Emulate => self.emulate_tab(ctx),
-            Tab::Design => self.design_tab(ctx),
+            Tab::Emulate => self.emulate_tab(ui),
+            Tab::Design => self.design_tab(ui),
         }
     }
 

@@ -1811,6 +1811,7 @@ mod tests {
         };
         polygon.vertices[..4].copy_from_slice(&[0, 1, 2, 3]);
         gpu3d.polygon_ram[0] = polygon;
+        gpu3d.render_polygon_ram[0] = 0;
         gpu3d.render_num_polygons = 1;
         gpu3d.render_disp_cnt = 1;
         gpu3d.render_clear_attr1 = 0x3F1F_7C00; // blue

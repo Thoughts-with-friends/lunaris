@@ -1,12 +1,9 @@
-//! The `melonds` crate's API on `melon_core`, the Rust port of melonDS.
-//!
-//! melon_egui is written against `melonds` (melonDS through FFI). Built with
-//! this crate in its place (`melonds = { package = "melon_core_api" }` in
-//! `gui/egui`), the same front end drives the ported core instead.
+//! What the front ends use of `melon_core`, the Rust port of melonDS: one
+//! console with the files, screens and callbacks around it.
 //!
 //! ```text
-//!   melon_egui sources ── melonds::Nds / Host / keys / Cheat ... ──┐
-//!                                                                  v
+//!   front end ── Nds / Host / keys / Cheat ... ──┐   gui/egui, gui/designer,
+//!                                                v   gui/melon_lan
 //!   this crate:  Nds    ──> melon_core::Nds
 //!                Bridge <── melon_core::Platform (saves, stop, Wi-Fi, mic)
 //!                  └──> Host, the front end's callbacks
@@ -32,7 +29,9 @@ use melon_core::{
 };
 
 mod bridge;
+mod clock;
 use bridge::Bridge;
+pub use clock::utc_now;
 
 /// Which back end this is.
 pub const BACKEND: &str = "melon_core";
@@ -56,8 +55,8 @@ pub mod keys {
 pub const SCREEN_WIDTH: usize = 256;
 pub const SCREEN_HEIGHT: usize = 192;
 
-/// What the console calls back into (melonds `Host`, same methods and
-/// defaults): save writes, stop, and the local-multiplayer medium.
+/// What the console calls back into : save writes,
+/// stop, and the local-multiplayer medium. Every method has a default.
 #[allow(unused_variables)]
 pub trait Host: Send {
     fn write_save(&self, data: &[u8], writeoffset: u32, writelen: u32) {}
@@ -227,7 +226,14 @@ impl Nds {
         host: Box<dyn Host>,
     ) -> Result<Self, Error> {
         let cart = parse_rom(rom.to_vec(), NdsCartArgs::default()).map_err(|_| Error::BadRom)?;
+        let mut nds = Self::without_cart(instance_id, host);
+        nds.core.set_nds_cart(Some(cart));
+        nds.core.set_nds_save(save.unwrap_or_default());
+        Ok(nds)
+    }
 
+    /// A console with nothing in the slot.
+    pub fn without_cart(instance_id: u32, host: Box<dyn Host>) -> Self {
         let host = Arc::new(Mutex::new(host));
         let mic_static = Arc::new(AtomicBool::new(false));
         let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_static));
@@ -238,10 +244,7 @@ impl Nds {
         firmware.header_mut()[header::MAC_ADDRESS..][..6].copy_from_slice(&mac);
         firmware.update_checksums();
 
-        core.set_nds_cart(Some(cart));
-        core.set_nds_save(save.unwrap_or_default());
-
-        Ok(Self {
+        Self {
             core,
             host,
             mic_static,
@@ -250,7 +253,7 @@ impl Nds {
             have_frame: false,
             render: true,
             screens: 3,
-        })
+        }
     }
 
     /// The core itself, for what the melonds API does not cover.

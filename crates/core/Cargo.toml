@@ -17,9 +17,11 @@ default = []
 log = ["dep:log"]
 
 [dependencies]
-melon_blip_buf = { path = "../blip_buf" }
-melon_fatfs = { path = "../fatfs" }
+crc32fast.workspace = true
 log = { workspace = true, optional = true }
+
+melon_blip_buf.workspace = true
+melon_fatfs.workspace = true
 
 # Every integer operation states what happens on overflow: `wrapping_*`,
 # `checked_*` or `saturating_*`.

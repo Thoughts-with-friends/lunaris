@@ -1297,6 +1297,8 @@ impl Gpu {
             }
         }
 
+        nds.gba_cart_slot.run(LINE_CYCLES.cast_unsigned());
+
         nds.schedule_event(EVENT_LCD, true, HBLANK_CYCLES, LCD_START_HBLANK, line);
     }
 

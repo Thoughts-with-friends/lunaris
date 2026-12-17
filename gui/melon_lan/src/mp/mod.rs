@@ -1,7 +1,7 @@
 //! In-process wireless: the airwaves two consoles in this window share.
 //!
 //! This is a Rust port of melonDS's `net/LocalMP.cpp`, which is what its own
-//! "Launch new instance" uses. The semantics are the ones `shim.h` promises:
+//! "Launch new instance" uses. The semantics:
 //! timestamps are the sender's emulated wifi microsecond clock, a receive
 //! returns the packet length (0 = nothing available, -1 = not connected), and
 //! `recv_replies` returns the bitmask of AIDs whose replies it wrote.
@@ -50,7 +50,7 @@ pub(crate) use frame::{LOG_LIMIT, MAX_FRAME_SIZE, Packet, REPLY_SLOT};
 
 #[cfg(test)]
 mod tests {
-    use melonds::Host;
+    use melon_core_api::Host;
 
     use super::{Airwaves, Kind};
 

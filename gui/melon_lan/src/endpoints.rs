@@ -8,7 +8,7 @@
 //! ```
 //!
 //! After that both ends behave identically: `impl_link!` gives each the same
-//! accessors and `melonds::Host`, forwarding to its [`Peer`].
+//! accessors and `melon_core_api::Host`, forwarding to its [`Peer`].
 
 use super::*;
 
@@ -144,7 +144,7 @@ macro_rules! impl_link {
             }
         }
 
-        impl melonds::Host for $type {
+        impl melon_core_api::Host for $type {
             fn mp_begin(&self) {
                 self.peer.begin();
             }

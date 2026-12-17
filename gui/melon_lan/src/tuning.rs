@@ -3,7 +3,7 @@
 /// The knobs a user can turn, persisted in the instance's `settings.json`.
 ///
 /// Defaults are the LAN-friendly end of each range: a link that needs none of
-/// this behaves as `melonds::lan` did, only without the fixed 25 ms ceiling.
+/// this behaves as `melon_core_api::lan` did, only without the fixed 25 ms ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Tuning {

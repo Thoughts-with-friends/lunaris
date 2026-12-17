@@ -28,10 +28,6 @@ jobs:
             app_name: lunaris
             features: release
 
-          - package: melon_egui
-            app_name: melon_egui
-            features: release
-
           # The block-design debugger (gui/designer).
           - package: designer
             app_name: designer

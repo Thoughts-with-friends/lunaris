@@ -66,9 +66,7 @@ impl Peer {
         });
 
         let receive: fn(&Self) = Self::receive_loop;
-        for (name, body) in
-            [("melon_egui-lan-rx", receive), ("melon_egui-lan-tx", Self::service_loop)]
-        {
+        for (name, body) in [("lunaris-lan-rx", receive), ("lunaris-lan-tx", Self::service_loop)] {
             let peer = Arc::clone(&peer);
             std::thread::Builder::new()
                 .name(name.to_owned())

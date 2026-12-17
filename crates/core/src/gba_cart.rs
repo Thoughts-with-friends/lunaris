@@ -15,7 +15,7 @@ use crate::{
     crc32::crc32,
     logging::{debug, info, warn},
     mem::boxed_array,
-    nds::NdsPtr,
+    nds::{IRQ_GBA_SLOT, NdsPtr},
     platform::{AddonKey, Platform},
     savestate::Savestate,
     utils::pad_to_power_of_2,
@@ -60,6 +60,8 @@ pub enum GbaCartType {
     MotionPakHomebrew = 0x203,
     MotionPakRetail = 0x204,
     GuitarGrip = 0x205,
+    /// Something melonDS does not have.
+    Custom = 0xF001,
 }
 
 /// Possible inputs for GBA carts that might accept user input.
@@ -114,6 +116,13 @@ pub trait GbaCart {
 
     /// Completes a stub made without the logo every ROM has to have.
     fn set_stub_logo(&mut self, logo: &[u8]) {}
+
+    /// Lets 33 MHz clocks pass, about a scanline at a time; returns whether the
+    /// cart asks for an interrupt. For hardware that does something by itself,
+    /// which nothing melonDS has in this slot does.
+    fn run(&mut self, cycles: u32) -> bool {
+        false
+    }
 }
 
 fn game_code(rom: &[u8]) -> &[u8] {
@@ -872,6 +881,13 @@ impl GbaCartSlot {
     // TODO: make more flexible, support nonbinary inputs
     pub fn set_input(&mut self, input: GbaCartInput, pressed: bool) -> Option<u8> {
         self.cart.as_mut()?.set_input(input, pressed)
+    }
+
+    /// Runs the cart's own logic, if it has any.
+    pub fn run(&mut self, cycles: u32) {
+        if self.cart.as_mut().is_some_and(|cart| cart.run(cycles)) {
+            self.nds.set_irq(0, IRQ_GBA_SLOT);
+        }
     }
 
     pub const fn set_open_bus_decay(&mut self, val: u16) {

@@ -12,8 +12,11 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-egui = { version = "0.33", optional = true }
+egui = { workspace = true, optional = true }
 
 [features]
-# The start-screen widget for the egui front ends (gui/egui, gui/melon_egui).
+# The start-screen widget for the egui front ends (gui/egui).
 egui = ["dep:egui"]
+
+[lints.clippy]
+all = "warn"

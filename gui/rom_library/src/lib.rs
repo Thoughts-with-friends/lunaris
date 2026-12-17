@@ -1,5 +1,5 @@
-//! The start screen's game list, shared by every front end (egui, imgui,
-//! melon_egui): recent ROMs plus the contents of a ROM folder, each with the
+//! The start screen's game list, apart from the front end:
+//! recent ROMs plus the contents of a ROM folder, each with the
 //! title and 32x32 icon from its cartridge banner.
 //!
 //! Only the 512-byte header and the 0x840-byte banner are read from each

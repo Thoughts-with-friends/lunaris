@@ -1,4 +1,4 @@
-//! One console's seat on the airwaves, and the `melonds::Host` it presents.
+//! One console's seat on the airwaves, and the `melon_core_api::Host` it presents.
 //!
 //! * send — copy the frame into every *other* connected console's queue
 //!   (replies into their reply queue), count it, log it, wake waiters;
@@ -145,7 +145,7 @@ impl Client {
     }
 }
 
-impl melonds::Host for Client {
+impl melon_core_api::Host for Client {
     fn mp_begin(&self) {
         self.begin();
     }

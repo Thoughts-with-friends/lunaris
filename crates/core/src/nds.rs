@@ -231,8 +231,8 @@ pub struct Nds {
 
     pub main_ram: HeapMem,
     pub main_ram_mask: u32,
-    pub(crate) shared_wram: HeapMem,
-    pub(crate) arm7_wram: HeapMem,
+    pub shared_wram: HeapMem,
+    pub arm7_wram: HeapMem,
     pub swram_arm9: MemRegion,
     pub swram_arm7: MemRegion,
 

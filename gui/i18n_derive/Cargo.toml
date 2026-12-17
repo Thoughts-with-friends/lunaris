@@ -12,15 +12,12 @@ readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
-
 [lib]
 proc-macro = true
 
-
 [dependencies]
-syn = { version = "3.0.3", features = [] }
-quote = "1.0.47"
-
+quote.workspace = true
+syn.workspace = true
 
 [lints]
 workspace = true

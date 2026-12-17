@@ -1,0 +1,435 @@
+//! The front end's state ([`MelonEgui`]) and everything it does.
+//!
+//! # How the pieces fit
+//!
+//! ```text
+//!  eframe calls update() every repaint          (ui/frame.rs)
+//!     │
+//!     ├─ advance()        run the console        (app/emulation.rs)
+//!     ├─ menu::bar()      draw menus → Action    (ui/menu)
+//!     ├─ screens/osd      draw the picture       (ui/screen.rs, ui/osd.rs)
+//!     ├─ panes::show()    settings windows       (ui/panes)
+//!     ├─ guest_view()     second console window  (ui/window.rs)
+//!     └─ apply(Action)    do what was clicked    (app/commands.rs)
+//!                            │
+//!                            └─ disk work        (file/*)
+//! ```
+//!
+//! The `impl MelonEgui` blocks are split by responsibility:
+//!
+//! | file                | responsibility                                     |
+//! |---------------------|----------------------------------------------------|
+//! | `boot.rs`           | construction, settings load/save                   |
+//! | `emulation.rs`      | pacing and running the first console               |
+//! | `commands.rs`       | menu [`Action`] → work, per kind of window         |
+//! | `instances.rs`      | opening/closing the second console                 |
+//! | `lan_session.rs`    | LAN mode: wireless carried over UDP                |
+//! | `remote_session.rs` | Remote Desktop mode: picture out, input back       |
+//! | `net_address.rs`    | parsing the address boxes                          |
+//! | `worker.rs`         | running a network handshake off the UI thread      |
+//! | `query.rs`          | small getters/setters the menus and panes use      |
+//! | `ram_search.rs`     | the RAM search pane's scanning                     |
+
+pub(crate) use std::{
+    path::{Path, PathBuf},
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
+
+pub(crate) use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, pos2};
+pub(crate) use melon_core_api::{SCREEN_HEIGHT, SCREEN_WIDTH};
+
+pub(crate) use crate::{
+    audio::Audio,
+    emu::Emu,
+    file::{
+        mch::{self, Cheat},
+        settings::Settings,
+    },
+    gl_screen,
+    mp::Airwaves,
+    ui::{
+        menu::{self, Action},
+        notice::{Notice, Severity},
+        panes,
+        view::{self, Rotation, ScreenSizing, ViewOptions},
+    },
+    upscale,
+    video::VideoOptions,
+};
+
+mod boot;
+mod commands;
+mod emulation;
+mod instances;
+mod lan_session;
+mod net_address;
+mod query;
+mod ram_search;
+mod remote_session;
+mod worker;
+
+pub(crate) use gl_screen::FULL_CLIP;
+pub(crate) use lan_session::LanConnection;
+pub(crate) use net_address::{parse_lan_address, parse_remote_address};
+
+/// Every translatable string; `self.i18n().t(K::…)` turns one into text.
+pub(crate) use crate::i18n::I18nKey as K;
+pub(crate) use crate::ui::{
+    layout::{guest_viewport_id, paint_screens, screen_panel, touch_coords, upload_screens},
+    window::WindowConfig,
+};
+
+/// Which of the three things this window is.
+///
+/// A type rather than a scattering of `is_some()` checks, for the reason
+/// [`DialogPurpose`] is a type: several places have to agree about it — whether
+/// a cart is loaded, whether to repaint, which menu entries do anything — and a
+/// `match` that must be exhaustive is what keeps them agreeing.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Mode {
+    /// An ordinary console, possibly with a second one beside it.
+    #[default]
+    Local,
+    /// Both consoles run here; the second one's picture and sound go out over
+    /// the network and its controls come back. See [`::remote`].
+    RemoteHost,
+    /// No emulation at all: a screen and a pair of speakers for a console
+    /// running somewhere else.
+    ///
+    /// **Owns nothing.** Saves, savestates, cheats and instance directories all
+    /// belong to the host, which is the whole point — a client that stored
+    /// anything would be a second copy of the save to keep in step.
+    RemoteClient,
+}
+
+impl Mode {
+    /// Whether this window runs an emulator of its own.
+    #[must_use]
+    pub const fn emulates(self) -> bool {
+        matches!(self, Self::Local | Self::RemoteHost)
+    }
+}
+
+/// A Remote Desktop session being established off the UI thread.
+pub(crate) enum RemoteSession {
+    // Boxed because the two ends are very different sizes — the host carries an
+    // encoder with a whole frame of reference pixels in it — and this value
+    // only ever travels once, down a channel, on the way to being unwrapped.
+    Host(Box<::remote::RemoteHost>),
+    Client(Box<::remote::RemoteClient>),
+}
+
+/// What an open file dialog is asking about.
+///
+/// Held alongside the dialog so that its answer cannot be applied to the wrong
+/// command — the dialog is answered several repaints after it was opened, by
+/// which time the menu that opened it is long gone. See [`crate::file::picker`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DialogPurpose {
+    /// A cart to boot.
+    OpenRom,
+    /// A `.sav` to write into the cart's backup memory.
+    ImportSave,
+    /// Where to write the cart's backup memory.
+    ExportSave,
+    /// Where to write a savestate.
+    SaveState,
+    /// A savestate to read.
+    LoadState,
+    /// A `.mch` cheat file to merge in.
+    ImportCheats,
+    /// Which console the answer is for: the second one, for each of the above.
+    /// Kept as separate variants rather than a flag so that a missing case is a
+    /// compile error rather than a command that quietly drives the wrong
+    /// console — which is the bug this whole mechanism exists to prevent.
+    GuestImportSave,
+    GuestExportSave,
+    GuestSaveState,
+    GuestLoadState,
+    /// A directory for one of the Path settings.
+    Directory(crate::ui::panes::PathSetting),
+}
+
+/// The DS video frame rate. See [`crate::emu::FRAME_RATE`].
+pub(crate) const FRAME_RATE: f64 = crate::emu::FRAME_RATE;
+
+/// How many emulated frames a single repaint may run to catch up. A window that
+/// was dragged or occluded can leave an arbitrarily large debt; running all of
+/// it would make the picture lurch, so the surplus is dropped instead.
+pub(crate) const MAX_CATCH_UP: u32 = 4;
+
+/// Emulated frames per repaint while a `--shot` capture is pending, or while the
+/// framerate limiter is off. Large enough to be much faster than real time,
+/// small enough that the window still pumps its event loop in between.
+pub(crate) const UNLIMITED_BURST: u32 = 64;
+
+/// How often pending backup memory is written to disk.
+const SAVE_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+
+/// How many of a renderer's shaders to build before giving up on it.
+///
+/// Only the compute renderer compiles lazily, and it has 33; the ceiling is
+/// there so a driver that never reports itself finished cannot hang the window
+/// instead of falling back.
+const SHADER_COMPILE_LIMIT: u32 = 256;
+
+/// How long an OSD message stays up.
+pub(crate) const OSD_LIFETIME: Duration = Duration::from_secs(3);
+
+/// Room the menu bar and the status bar take, in points. Used to size the
+/// window so that the screens land on an exact scale.
+pub(crate) const CHROME_HEIGHT: f32 = 26.0 + crate::ui::status::STATUS_HEIGHT;
+
+/// The faintest the window background may go: below this the menus and panes
+/// stop being readable over whatever is behind the window.
+pub const OPACITY_MIN: f32 = 0.3;
+
+/// A fully opaque background, the default.
+pub const OPACITY_MAX: f32 = 1.0;
+
+/// `opacity` held to [`OPACITY_MIN`]..=[`OPACITY_MAX`]; a hand-edited file's
+/// non-number reads as opaque.
+#[must_use]
+pub fn clamp_opacity(opacity: f32) -> f32 {
+    if opacity.is_finite() { opacity.clamp(OPACITY_MIN, OPACITY_MAX) } else { OPACITY_MAX }
+}
+
+/// Numbered savestate slots, as melonDS offers.
+pub const STATE_SLOTS: u8 = 8;
+
+pub use crate::{
+    file::settings::RECENT_LIMIT,
+    ui::panes::{CheatEditor, Pane, RamSearch},
+};
+
+/// The size the window opens at: both screens at 2x, which is legible without
+/// filling a modern display.
+pub fn default_window_size() -> [f32; 2] {
+    view::window_size_for_scale(2.0, &ViewOptions::default(), CHROME_HEIGHT).into()
+}
+
+pub struct MelonEgui {
+    pub(crate) emu: Option<Emu>,
+
+    /// Every language's strings, read once at startup.
+    pub translations: crate::i18n::Translations,
+
+    /// Uploaded once per emulated frame; `[top, bottom]`.
+    pub(crate) textures: Option<[TextureHandle; 2]>,
+    pub(crate) paused: bool,
+    /// One frame is owed even though the core is paused — the Frame step
+    /// command, which is the only way to advance while stopped.
+    pub(crate) step_pending: bool,
+    pub view: ViewOptions,
+    pub video: VideoOptions,
+    /// What was last handed to the core's render knobs, so they are only poked
+    /// when something actually changed.
+    pub(crate) applied_render: Option<(bool, u8)>,
+    /// The blitter for the OpenGL renderer's output, once its shader has built.
+    pub(crate) gl_screen: Option<gl_screen::Shared>,
+    /// Whether glad has bound GL for eframe's context.
+    pub(crate) gl_loaded: bool,
+    /// The render settings the core was last given, so it is only poked when
+    /// something actually changed — a renderer swap reallocates every render
+    /// target, and even a scale change is not free.
+    pub(crate) applied_renderer: Option<melon_core_api::RenderSettings>,
+    /// Whether to pace the core against wall-clock time. Off, it runs as fast
+    /// as it can, matching melonDS's "Limit framerate".
+    pub limit_framerate: bool,
+    /// White noise on the microphone, the only mic input this build has.
+    pub mic_static: bool,
+    /// How fast the console runs relative to real time, 0.5x to 4x. Stepped by
+    /// the pad's left-stick click and by the Emu settings pane; see
+    /// [`crate::speed`] and [`Self::effective_speed`].
+    pub speed: f32,
+    /// The cart's Action Replay codes, read from its `.mch` when it booted.
+    /// Held whether or not cheats are on, so the master switch loses nothing.
+    pub cheats: Vec<Cheat>,
+    /// melonDS's "Enable cheats". Off, the core is handed an empty list, which
+    /// is what makes cheats cost nothing at all rather than merely do nothing.
+    pub cheats_enabled: bool,
+    /// What was last handed to the core, so the list is only pushed on a
+    /// change: it is copied into the console each time.
+    pub(crate) applied_cheats: Option<(bool, Vec<Cheat>)>,
+    /// The Cheat codes dialog's right-hand editor, kept here so the pane itself
+    /// stays a function of the app rather than owning state of its own.
+    pub cheat_editor: CheatEditor,
+    /// Which row of the cheat list the editor is showing, if any.
+    ///
+    /// An index rather than a copy of the code, so that the checkbox column and
+    /// the editor cannot end up describing two different entries. Every path
+    /// that replaces [`Self::cheats`] wholesale has to clear it — see
+    /// [`Self::select_cheat`].
+    pub cheat_selected: Option<usize>,
+    /// Which system font is filling in for the characters egui's own fonts
+    /// cannot draw, or `None` if none was found. Kept as the path rather than
+    /// as a sentence, so the Interface pane says it in whatever language is
+    /// current — see [`Self::font_note`].
+    pub(crate) font_fallback: Option<PathBuf>,
+    /// What the last stopped console left behind: the reason, the state of the
+    /// airwaves, and the tail of the core's own log. Shown in a pane and
+    /// written to a file, because a console that stops has to explain itself
+    /// to someone who is not watching a terminal.
+    pub crash_report: Option<String>,
+    /// The host's game controllers, merged into the keyboard's key mask.
+    pub(crate) pads: crate::pad::Pads,
+    /// The output stream, or the reason there is none.
+    pub(crate) audio: Result<Audio, String>,
+    /// Pace emulation against the sound card rather than the clock, so audio
+    /// plays without gaps even if the two clocks disagree slightly.
+    pub audio_sync: bool,
+    pub pause_when_unfocused: bool,
+    pub confirm_on_quit: bool,
+    pub dark_theme: bool,
+    pub ui_scale: f32,
+    /// Background opacity, [`OPACITY_MIN`] to [`OPACITY_MAX`]; see
+    /// [`Self::apply_opacity`].
+    pub window_opacity: f32,
+    /// The opacity last written into egui's styles, so they are only
+    /// rewritten on a change.
+    pub(crate) applied_opacity: Option<f32>,
+    /// Directory overrides; `None` means "beside the ROM".
+    pub save_dir: Option<PathBuf>,
+    pub state_dir: Option<PathBuf>,
+    /// The Date and time dialog's working copy, applied on its button.
+    pub clock: crate::emu::Clock,
+    pub clock_note: Notice,
+    pub ram_search: RamSearch,
+    /// Recently opened ROMs, newest first.
+    pub(crate) recents: Vec<PathBuf>,
+    /// Folder listed on the start screen.
+    pub(crate) rom_dir: Option<PathBuf>,
+    /// Start screen shown while no cart is loaded.
+    pub(crate) launcher: lunaris_rom_library::egui_launcher::Launcher,
+    /// The start screen's list is stale (recents or folder changed).
+    pub(crate) launcher_dirty: bool,
+    /// Which auxiliary windows are open.
+    pub(crate) panes: Vec<Pane>,
+    /// Whether the second view of this console is open.
+    pub(crate) second_window: bool,
+    /// The shared wireless medium every console here sits on.
+    pub airwaves: Airwaves,
+    /// The second console ("Launch new instance"): a separate DS on the same
+    /// airwaves, running on a thread of its own — see [`crate::guest`].
+    pub(crate) guest: Option<crate::guest::Guest>,
+    /// A LAN host or guest connection being established off the UI thread.
+    pub(crate) lan_pending: Option<Receiver<Result<LanConnection, String>>>,
+    pub(crate) lan_rom: Option<PathBuf>,
+    /// Reads the live link counters, once a link is up.
+    pub(crate) lan_stats: Option<Box<dyn Fn() -> crate::lan::LinkStats + Send>>,
+    /// The frame rate the link can sustain. Present only while a LAN game is
+    /// running, which is the only time emulation is paced by anything but the
+    /// wall clock.
+    pub(crate) lan_pace: Option<crate::lan::LinkPace>,
+    /// How the LAN transport behaves on a slow link, as the Wireless pane sets
+    /// it. Read when a connection is started, so a change applies to the next
+    /// link rather than the one already up.
+    pub lan_tuning: crate::lan::Tuning,
+    /// Which of the three things this window is.
+    pub mode: Mode,
+    /// The Remote Desktop session this window is the host of, if it is one.
+    /// Shared with the second console's thread, which is where the encoding
+    /// happens.
+    pub(crate) remote_host: Option<std::sync::Arc<::remote::RemoteHost>>,
+    /// The Remote Desktop session this window is the client of, if it is one.
+    pub(crate) remote_client: Option<::remote::RemoteClient>,
+    /// A Remote Desktop session being established off the UI thread.
+    pub(crate) remote_pending: Option<Receiver<Result<RemoteSession, String>>>,
+    /// Set to abandon the pending handshake: Stop while a host is still
+    /// waiting, or a client still knocking. Present exactly while
+    /// `remote_pending` is.
+    pub(crate) remote_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Whether the pending handshake is this machine hosting (`true`) or
+    /// joining, for the readiness line.
+    pub(crate) remote_pending_host: bool,
+    /// Asks the Guest IP whether it is hosting, while this machine is not in a
+    /// session. `None` if its thread could not start.
+    pub(crate) remote_probe: Option<::remote::Prober>,
+    /// "Is the other machine ready?", recomputed every repaint from the
+    /// session's pings or the prober: red when not, green when it is.
+    pub remote_readiness: Notice,
+    /// How Remote Desktop behaves, as the Wireless pane sets it.
+    pub remote_tuning: ::remote::Tuning,
+    /// What the live Remote Desktop session is doing, sampled each repaint so
+    /// the pane and the menu read one consistent set of numbers.
+    pub remote_stats: Option<::remote::RemoteStats>,
+    /// Guest's editable LAN host address.
+    pub lan_guest_address: String,
+    /// Host's editable local bind address.
+    pub lan_bind_address: String,
+    /// Human-readable LAN room and connection status.
+    pub lan_status: Notice,
+    pub lan_room: String,
+    /// Settings persisted independently for the second console.
+    pub(crate) instance2_settings: Settings,
+    /// The JSON last written to `instance2/settings.json`, so it is only
+    /// rewritten when something changed.
+    pub(crate) instance2_saved: String,
+    pub(crate) guest_textures: Option<[TextureHandle; 2]>,
+    /// Where the guest's bottom screen was drawn, for its own touch input.
+    pub(crate) guest_bottom: Option<Rect>,
+    /// Whether each screen had anything on it last frame, which is what
+    /// `ScreenSizing::Auto` decides on.
+    pub(crate) screens_live: [bool; 2],
+    /// Fractional emulated frames owed, carried across repaints so a 60 Hz
+    /// display does not slowly outrun the DS's 59.83 Hz.
+    pub(crate) frame_debt: f64,
+    pub(crate) last_tick: Instant,
+    pub(crate) last_save_flush: Instant,
+    /// Where the bottom screen was drawn last repaint. Touch is sampled before
+    /// this repaint's layout runs, so it uses the previous rectangle — one
+    /// repaint of latency, invisible at these sizes. `None` when the bottom
+    /// screen is not shown, which makes it untouchable, as it should be.
+    pub(crate) bottom_screen: Option<Rect>,
+    /// Emulated frames run and the wall-clock window they took, for the
+    /// throughput readout.
+    pub(crate) fps_frames: u32,
+    pub(crate) fps_since: Instant,
+    pub(crate) fps: f64,
+    /// The newest OSD message and when it was posted.
+    pub(crate) osd: Option<(Notice, Instant)>,
+    /// The state the console was in before the last `Load state`, so that it can
+    /// be taken back.
+    pub(crate) undo_state: Option<Vec<u8>>,
+    /// Emulated frames run since the cart booted, for [`Self::service_shot`].
+    pub(crate) frames_run: u64,
+    /// Which key and which pad button each DS button answers to.
+    pub bindings: crate::bindings::Bindings,
+    /// The binding the Input dialog is waiting for a press to fill in.
+    ///
+    /// While this is set the next key — or the next pad button — is taken as
+    /// the new binding rather than as a button press for the console, which is
+    /// why it lives here rather than in the pane: [`Self::advance`] has to know
+    /// not to hand that press to the cart.
+    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Device)>,
+
+    /// The file dialog that is open, if any, and what it is asking about.
+    ///
+    /// One at a time: the dialogs are not parented to the window, so two open
+    /// at once would be two unrelated windows with no way to tell which
+    /// belonged to which command.
+    pub(crate) dialog: Option<crate::file::picker::Pending<DialogPurpose>>,
+    /// The UI's language and the strings that go with it.
+    pub language: crate::i18n::Language,
+    /// `--shot`: capture the window once this many frames have run, write it
+    /// there, and quit. `None` in normal use.
+    pub(crate) shot: Option<(u64, PathBuf)>,
+    /// Where the capture will arrive, once it has been asked for.
+    pub(crate) shot_capture: Option<std::sync::mpsc::Receiver<std::sync::Arc<ColorImage>>>,
+
+    pub window: WindowConfig,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opacity_is_held_in_range() {
+        assert!((clamp_opacity(0.0) - OPACITY_MIN).abs() < f32::EPSILON);
+        assert!((clamp_opacity(2.0) - OPACITY_MAX).abs() < f32::EPSILON);
+        assert!((clamp_opacity(f32::NAN) - OPACITY_MAX).abs() < f32::EPSILON);
+        assert!((clamp_opacity(0.5) - 0.5).abs() < f32::EPSILON);
+    }
+}

@@ -237,12 +237,12 @@ mod tests {
     }
 
     /// The headline claim, measured rather than asserted: over a link whose
-    /// round trip exceeds `melonds::lan`'s fixed 25 ms budget, the fixed budget
+    /// round trip exceeds `melon_core_api::lan`'s fixed 25 ms budget, the fixed budget
     /// collects almost nothing — which is the communication error — and the
     /// measured budget collects almost everything.
     ///
     /// The two runs differ **only** in [`Tuning`]; the transport, the relay and
-    /// the round loop are the same code. `melonds::lan`'s behaviour is
+    /// the round loop are the same code. `melon_core_api::lan`'s behaviour is
     /// reproduced by pinning the budget to its 25 ms and turning off redundancy
     /// and batching, which is what that crate does by construction.
     #[test]

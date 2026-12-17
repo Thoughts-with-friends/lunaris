@@ -15,7 +15,7 @@ impl Queue {
         if frames.len() >= QUEUE_CAPACITY {
             // Anything this old cannot answer a round that is still open, so it
             // goes first — that is the whole of the room-making, when there is
-            // any to be had. `melonds::lan` skips this step and pops the front
+            // any to be had. `melon_core_api::lan` skips this step and pops the front
             // unconditionally, which under a jitter burst throws away frames
             // that are still wanted while stale ones sit behind them.
             while frames.front().is_some_and(|(at, _)| at.elapsed() > STALE_FRAME_AGE) {

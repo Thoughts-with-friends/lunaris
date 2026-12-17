@@ -10,18 +10,51 @@
 //!
 //! Pacing follows gui/egui (`LunarisApp::emulate_batch`).
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::MutexGuard,
+};
 
 use ds_fpga::FpgaSlot;
 use eframe::egui;
-use lunaris_gui_common::{
-    config::Config,
-    console::{Console, HEIGHT, Key, WIDTH},
-    framebuffer::argb8888_to_rgba8,
-};
 
-/// The designer shares the main front end's instance (saves, BIOS paths).
-const INSTANCE: u8 = 0;
+use crate::console::{Console, HEIGHT, Key, WIDTH};
+
+/// The designer's files, beside the first instance's of `gui/egui`.
+pub fn instance_dir() -> PathBuf {
+    PathBuf::from("./instances/instance1")
+}
+
+/// What is remembered between runs, in `designer.json`.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub last_rom_path: Option<PathBuf>,
+}
+
+impl Config {
+    fn path() -> PathBuf {
+        instance_dir().join("designer.json")
+    }
+
+    fn load() -> Self {
+        std::fs::read_to_string(Self::path())
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let written =
+            serde_json::to_string_pretty(self).map_err(std::io::Error::from).and_then(|json| {
+                std::fs::create_dir_all(instance_dir())?;
+                std::fs::write(Self::path(), json)
+            });
+        if let Err(e) = written {
+            log::error!("could not write {}: {e}", Self::path().display());
+        }
+    }
+}
 
 /// Fixed keyboard map (host key -> DS button).
 const KEYMAP: [(egui::Key, Key); 12] = [
@@ -64,14 +97,14 @@ impl Emu {
     const MAX_BATCH: u32 = 4;
 
     pub fn new(ctx: &egui::Context, rom: Option<PathBuf>) -> Self {
-        let mut config = Config::load_for_instance(INSTANCE);
+        let mut config = Config::load();
         if let Some(rom) = rom {
             config.last_rom_path = Some(rom);
         }
-        let nds = match &config.last_rom_path {
-            Some(path) if path.exists() => lunaris_gui_common::loader::load_rom(&config),
-            _ => Console::placeholder(),
-        };
+        let mut nds = Console::placeholder();
+        if let Some(path) = config.last_rom_path.as_ref().filter(|path| path.exists()) {
+            Self::boot_rom(&mut nds, path);
+        }
         let blank =
             egui::ColorImage::new([WIDTH, HEIGHT], vec![egui::Color32::BLACK; WIDTH * HEIGHT]);
         let tex = |name| ctx.load_texture(name, blank.clone(), egui::TextureOptions::NEAREST);
@@ -92,6 +125,12 @@ impl Emu {
         }
     }
 
+    fn boot_rom(nds: &mut Console, path: &Path) {
+        if let Err(e) = nds.boot(path, &instance_dir().join("saves")) {
+            log::error!("{e}");
+        }
+    }
+
     pub fn rom_name(&self) -> String {
         match (&self.config.last_rom_path, self.nds.has_rom()) {
             (Some(p), true) => {
@@ -106,11 +145,10 @@ impl Emu {
         if let Some(path) = path {
             self.config.last_rom_path = Some(path);
         }
-        self.nds.flush_save();
-        let slot2 = self.nds.emulator_mut().slot2.insert(None);
-        self.nds = lunaris_gui_common::loader::load_rom(&self.config);
-        self.nds.emulator_mut().slot2.insert(slot2);
-        self.config.save_for_instance(INSTANCE);
+        if let Some(path) = &self.config.last_rom_path {
+            Self::boot_rom(&mut self.nds, path);
+        }
+        self.config.save();
         self.frames = 0;
         self.paused = false;
         self.screens_dirty = true;
@@ -128,31 +166,27 @@ impl Emu {
     }
 
     /// The FPGA in Slot-2, if one is inserted.
-    pub fn fpga(&mut self) -> Option<&mut FpgaSlot> {
-        self.nds.emulator_mut().slot2.device_mut()?.as_any_mut().downcast_mut::<FpgaSlot>()
+    pub fn fpga(&self) -> Option<MutexGuard<'_, FpgaSlot>> {
+        self.nds.fpga()
     }
 
     pub fn set_fpga_inserted(&mut self, inserted: bool) {
-        let slot2 = &mut self.nds.emulator_mut().slot2;
-        if inserted && slot2.device().is_none() {
+        if inserted && self.fpga().is_none() {
             let mut fpga = FpgaSlot::default();
             if let Err(e) = fpga.add_spec(ds_fpga::example_timer()) {
                 log::error!("{e}");
             }
-            slot2.insert(Some(Box::new(fpga)));
+            self.nds.set_fpga(Some(fpga));
         } else if !inserted {
-            slot2.insert(None);
+            self.nds.set_fpga(None);
         }
     }
 
     pub fn update(&mut self, ctx: &egui::Context, keyboard: bool) {
         ctx.input(|i| {
             for (host, key) in KEYMAP {
-                if (keyboard && i.key_down(host)) || self.mouse_keys.contains(&key) {
-                    self.nds.press_key(key);
-                } else {
-                    self.nds.release_key(key);
-                }
+                let down = (keyboard && i.key_down(host)) || self.mouse_keys.contains(&key);
+                self.nds.set_key(key, down);
             }
         });
 
@@ -161,11 +195,8 @@ impl Emu {
         if self.paused || !self.nds.has_rom() {
             self.frame_accum = 0.0;
         } else {
-            match self.stylus {
-                Some((x, y)) => self.nds.press_screen(x, y),
-                None => self.nds.release_screen(),
-            }
-            self.frame_accum += dt * Self::NDS_FPS * self.config.emu_speed;
+            self.nds.set_stylus(self.stylus);
+            self.frame_accum += dt * Self::NDS_FPS;
             let batch = (self.frame_accum.max(0.0) as u32).min(Self::MAX_BATCH);
             for _ in 0..batch {
                 self.nds.emulate_frame();
@@ -184,11 +215,15 @@ impl Emu {
         }
 
         if std::mem::take(&mut self.screens_dirty) {
-            for (tex, pixels) in self.screens.iter_mut().zip(self.nds.get_screens()) {
-                let image = egui::ColorImage::from_rgba_unmultiplied(
-                    [WIDTH, HEIGHT],
-                    &argb8888_to_rgba8(pixels),
-                );
+            for (tex, pixels) in
+                self.screens.iter_mut().zip(self.nds.screens().into_iter().flatten())
+            {
+                // The core's alpha means nothing on a screen.
+                let pixels = pixels
+                    .iter()
+                    .map(|px| egui::Color32::from_rgb((px >> 16) as u8, (px >> 8) as u8, *px as u8))
+                    .collect();
+                let image = egui::ColorImage::new([WIDTH, HEIGHT], pixels);
                 tex.set(image, egui::TextureOptions::NEAREST);
             }
         }
@@ -206,6 +241,6 @@ impl Emu {
 
     pub fn shutdown(&mut self) {
         self.nds.flush_save();
-        self.config.save_for_instance(INSTANCE);
+        self.config.save();
     }
 }

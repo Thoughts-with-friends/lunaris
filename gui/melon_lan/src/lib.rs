@@ -1,24 +1,22 @@
 //! A UDP transport for melonDS local wireless that survives a VPN.
 //!
-//! # Why this exists beside `melonds::lan`
+//! # Why this is not a port of melonDS's `LAN.cpp`
 //!
-//! `melonds-rs` ships a LAN transport of its own, and on a real LAN it works.
+//! melonDS has a LAN transport of its own, and on a real LAN it works.
 //! Over a VPN it does not, and the two symptoms the user sees have one cause
 //! between them:
 //!
-//! * `melonds::lan::RECEIVE_TIMEOUT` is a fixed **25 ms**, and
+//! * Its receive timeout is a fixed **25 ms**, and
 //!   `mp_recv_replies` blocks for it once per emulated frame. On a link whose
 //!   round trip exceeds 25 ms the guest's reply *cannot* arrive in time, so the
 //!   host collects nothing and the game reports a communication error — and
 //!   the 25 ms it spent waiting is subtracted from every frame, which is the
 //!   frame rate collapse.
-//! * `melonds::lan::STALE_REPLY_US` is a fixed 32 000 emulated microseconds, so
-//!   a reply that *does* arrive, merely late, is then thrown away as stale.
+//! * Replies count as stale after a fixed 32 000 emulated microseconds, so a
+//!   reply that *does* arrive, merely late, is then thrown away as stale.
 //!
-//! Those are `const`s inside a git dependency pinned by revision, so they
-//! cannot be tuned from here. `melonds::Host` is public, however, and
-//! `Emu::boot_lan` already takes any `Box<dyn melonds::Host>` — so this module
-//! replaces the transport rather than patching it.
+//! `Emu::boot_lan` takes any `Box<dyn melon_core_api::Host>`, so this crate is
+//! another transport behind the same trait.
 //!
 //! # What it does differently
 //!
@@ -61,7 +59,7 @@
 mod batching;
 mod endpoints;
 mod measure;
-/// Two consoles in one process on shared airwaves (melon_egui's
+/// Two consoles in one process on shared airwaves (lunaris's
 /// "Launch new instance", and the pair Remote Desktop streams from).
 pub mod mp;
 mod peer;
@@ -94,7 +92,7 @@ pub(crate) use queue::Queue;
 pub use tuning::Tuning;
 pub(crate) use wire::{decode, encode_into, stamp_sequence};
 
-/// Identifies this transport's datagrams. Deliberately not `melonds::lan`'s
+/// Identifies this transport's datagrams. Deliberately not `melon_core_api::lan`'s
 /// `MLAN`: the layouts differ, and a mismatched pair should fail to handshake
 /// rather than exchange frames it will misread.
 const MAGIC: &[u8; 4] = b"MLN2";
@@ -120,7 +118,7 @@ const SEEN_WINDOW: usize = 512;
 
 /// How many frames a queue holds before the *oldest* is dropped.
 ///
-/// `melonds::lan` uses 32, which a jitter burst overruns — and it drops by
+/// `melon_core_api::lan` uses 32, which a jitter burst overruns — and it drops by
 /// arrival order, discarding frames that are still live. This is large enough
 /// that eviction is a genuine overload rather than ordinary jitter, and
 /// [`Queue::push`] drops by age instead.

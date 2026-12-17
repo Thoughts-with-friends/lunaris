@@ -58,8 +58,8 @@ impl WaveView {
 
     /// Draws the panel when an FPGA block exists (and keeps recording on
     /// exactly while the panel is shown).
-    pub fn panel(&mut self, ctx: &egui::Context, emu: &mut Emu) {
-        let Some(fpga) = emu.fpga() else {
+    pub fn panel(&mut self, ui: &mut egui::Ui, emu: &Emu) {
+        let Some(mut fpga) = emu.fpga() else {
             self.tracing = false;
             return;
         };
@@ -79,11 +79,9 @@ impl WaveView {
         let Some(trace) = block.core.trace() else { return };
         let title = format!("{} ({})", block.spec.name, block.backend);
 
-        egui::SidePanel::right("waveform")
-            .resizable(true)
-            .default_width(560.0)
-            .min_width(320.0)
-            .show(ctx, |ui| {
+        egui::Panel::right("waveform").resizable(true).default_size(560.0).min_size(320.0).show(
+            ui,
+            |ui| {
                 ui.horizontal(|ui| {
                     ui.strong("Waveform");
                     egui::ComboBox::from_id_salt("wave_block").selected_text(&title).show_ui(
@@ -116,7 +114,8 @@ impl WaveView {
                 });
                 ui.separator();
                 self.waves(ui, trace);
-            });
+            },
+        );
     }
 
     fn visible(&self, trace: &Trace) -> Vec<usize> {
@@ -224,7 +223,7 @@ impl WaveView {
                 );
                 let hide = ui.interact(
                     Rect::from_min_size(row.min, vec2(NAMES, ROW)),
-                    ui.id().with(("hide", sig)),
+                    ui.scope_id().with(("hide", sig)),
                     Sense::click(),
                 );
                 if hide.on_hover_text("click: hide this signal").clicked() {

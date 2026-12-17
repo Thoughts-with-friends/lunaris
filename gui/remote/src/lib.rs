@@ -129,10 +129,10 @@ pub const FRAME_PIXELS: usize = SCREEN_WIDTH * SCREEN_HEIGHT * 2;
 /// codec exists to avoid.
 pub const MAX_DATAGRAM: usize = 1200;
 
-/// The rate melonDS's SPU hands samples over at (melon_egui's
+/// The rate melonDS's SPU hands samples over at (lunaris's
 /// `audio::SPU_SAMPLE_RATE`); other cores pass theirs to
 /// [`RemoteHost::send_audio_at`].
 pub const CONSOLE_SAMPLE_RATE: u32 = 48_000;
 
-/// The DS's video frame rate (melon_egui's `emu::FRAME_RATE`).
+/// The DS's video frame rate (lunaris's `emu::FRAME_RATE`).
 pub const NATIVE_FPS: f64 = 33_513_982.0 / 560_190.0;

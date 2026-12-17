@@ -1,5 +1,5 @@
-# The `melonds` crate's API (as melon_egui uses it) on top of `melon_core`,
-# the Rust port of melonDS in `crates/core`.
+# What the front ends use of `melon_core`, the Rust port of melonDS in
+# `crates/core`: one console with its host, saves, states and screens.
 [package]
 name = "melon_core_api"
 version.workspace = true
@@ -19,7 +19,7 @@ default = []
 core_log = ["melon_core/log"]
 
 [dependencies]
-melon_core = { path = "../../crates/core" }
+melon_core.workspace = true
 
 [lints]
 workspace = true

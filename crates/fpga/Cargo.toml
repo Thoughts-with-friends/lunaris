@@ -1,0 +1,24 @@
+[package]
+name = "ds_fpga"
+description = "FPGA blocks on the DS Slot-2 bus: one register-map spec, a Rust reference model and Verilog / SystemVerilog / Rust code generation"
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+melon_core.workspace = true
+
+# Every integer operation states what happens on overflow: `wrapping_*`,
+# `checked_*` or `saturating_*`.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+integer_division_remainder_used = "deny"

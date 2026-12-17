@@ -86,7 +86,7 @@ impl LinkStats {
 #[derive(Clone, Default)]
 pub struct LinkPace(Arc<AtomicU32>);
 
-/// The DS's own video frame rate (melon_egui's `emu::FRAME_RATE`).
+/// The DS's own video frame rate (lunaris's `emu::FRAME_RATE`).
 pub(crate) const NATIVE_FPS: f64 = 33_513_982.0 / 560_190.0;
 
 impl LinkPace {

@@ -1,39 +1,27 @@
-//! `CRC32.cpp`
+//! `CRC32.cpp`: the usual CRC-32, so the work is left to `crc32fast`.
 
-const POLYNOMIAL: u32 = 0xEDB8_8320; // 0x04C11DB7 reflected
-
-static TABLE: [u32; 256] = table();
-
-const fn table() -> [u32; 256] {
-    let mut table = [0; 256];
-    let mut i = 0_usize;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut bit = 0_u32;
-        while bit < 8 {
-            crc = (crc >> 1) ^ if crc & 1 != 0 { POLYNOMIAL } else { 0 };
-            bit = bit.wrapping_add(1);
-        }
-        table[i] = crc;
-        i = i.wrapping_add(1);
-    }
-    table
-}
-
-fn step(crc: u32, byte: u8) -> u32 {
-    (crc >> 8) ^ TABLE[((crc & 0xFF) ^ u32::from(byte)) as usize]
-}
+use crc32fast::Hasher;
 
 /// CRC-32 of `data`, continuing from `start` (0 for a new checksum).
 #[must_use]
 pub fn crc32(data: &[u8], start: u32) -> u32 {
-    !data.iter().fold(!start, |crc, &b| step(crc, b))
+    let mut hasher = Hasher::new_with_initial(start);
+    hasher.update(data);
+    hasher.finalize()
 }
 
 /// CRC-32 of `len` zero bytes; melonDS's `CRC32(nullptr, len, start)`.
 #[must_use]
 pub fn crc32_zeros(len: usize, start: u32) -> u32 {
-    !(0..len).fold(!start, |crc, _| step(crc, 0))
+    const ZEROS: [u8; 4096] = [0; 4096];
+    let mut hasher = Hasher::new_with_initial(start);
+    let mut left = len;
+    while left != 0 {
+        let part = left.min(ZEROS.len());
+        hasher.update(&ZEROS[..part]);
+        left = left.wrapping_sub(part);
+    }
+    hasher.finalize()
 }
 
 #[cfg(test)]
@@ -52,6 +40,6 @@ mod tests {
 
     #[test]
     fn zeros_match_a_zero_block() {
-        assert_eq!(crc32_zeros(100, 7), crc32(&[0; 100], 7));
+        assert_eq!(crc32_zeros(10_000, 7), crc32(&[0; 10_000], 7));
     }
 }

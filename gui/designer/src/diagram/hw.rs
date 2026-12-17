@@ -213,7 +213,7 @@ pub const BLOCKS: &[BlockDef] = &[
         "GBA slot expansion",
         Category::Expansion,
         (700.0, 560.0),
-        "08000000h..0A00FFFFh. Hosts the user FPGA (core/fpga): blocks described once and generated as Verilog, SystemVerilog and Rust.",
+        "08000000h..0A00FFFFh. Hosts the user FPGA (crates/fpga): blocks described once and generated as Verilog, SystemVerilog and Rust.",
     ),
     block(
         "keypad",

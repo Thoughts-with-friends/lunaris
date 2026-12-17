@@ -9,8 +9,8 @@
 //!  hover net               live values           click net        select
 //! ```
 
-use ds_emu::Emulator;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2};
+use melon_core::nds::Nds;
 
 use super::{
     Diagram,
@@ -42,15 +42,20 @@ const fn net_color(kind: NetKind) -> Color32 {
     }
 }
 
+/// Index of `cpu`'s registers in the core.
+const fn index(cpu: Cpu) -> usize {
+    match cpu {
+        Cpu::Arm9 => 0,
+        Cpu::Arm7 => 1,
+    }
+}
+
 /// Live state of an interrupt net: (pending & enabled, pending).
-pub fn irq_state(emu: &Emulator, net: &NetDef) -> Option<(bool, bool)> {
+pub fn irq_state(emu: &Nds, net: &NetDef) -> Option<(bool, bool)> {
     let (cpu, bits) = net.irq?;
-    let regs = match cpu {
-        Cpu::Arm9 => &emu.int9_reg,
-        Cpu::Arm7 => &emu.int7_reg,
-    };
-    let pending = regs.irq_flags & bits != 0;
-    Some((pending && regs.irq_enable & bits != 0, pending))
+    let cpu = index(cpu);
+    let pending = emu.if_[cpu] & bits != 0;
+    Some((pending && emu.ie[cpu] & bits != 0, pending))
 }
 
 struct View {
@@ -111,7 +116,7 @@ impl Diagram {
     }
 
     /// Draws the design and handles its input. `time` animates live nets.
-    pub fn show(&mut self, ui: &mut egui::Ui, emu: &Emulator, time: f64) {
+    pub fn show(&mut self, ui: &mut egui::Ui, emu: &Nds, time: f64) {
         let (response, painter) = ui.allocate_painter(ui.available_size(), Sense::click_and_drag());
         let rect = response.rect;
         if self.fit_pending || (self.auto_fit && self.last_size != rect.size()) {
@@ -215,7 +220,7 @@ impl Diagram {
         &self,
         painter: &egui::Painter,
         view: &View,
-        emu: &Emulator,
+        emu: &Nds,
         net: &NetDef,
         route: &[Pos2],
         highlighted: bool,
@@ -366,15 +371,15 @@ impl Diagram {
     }
 }
 
-fn net_tooltip(ui: &mut egui::Ui, emu: &Emulator, net: &NetDef) {
+fn net_tooltip(ui: &mut egui::Ui, emu: &Nds, net: &NetDef) {
     ui.strong(net.name);
     ui.label(format!("{}.{}  ->  {}.{}", net.from.0, net.from.1, net.to.0, net.to.1));
     if let Some((cpu, bits)) = net.irq {
-        let regs = if cpu == Cpu::Arm9 { &emu.int9_reg } else { &emu.int7_reg };
+        let cpu = index(cpu);
         ui.monospace(format!("mask  {bits:08X}"));
-        ui.monospace(format!("IF    {:08X}", regs.irq_flags & bits));
-        ui.monospace(format!("IE    {:08X}", regs.irq_enable & bits));
-        ui.monospace(format!("IME   {}", regs.ime & 1));
+        ui.monospace(format!("IF    {:08X}", emu.if_[cpu] & bits));
+        ui.monospace(format!("IE    {:08X}", emu.ie[cpu] & bits));
+        ui.monospace(format!("IME   {}", emu.ime[cpu] & 1));
     }
     ui.weak("click to inspect");
 }
