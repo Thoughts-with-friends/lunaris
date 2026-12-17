@@ -18,6 +18,7 @@ log = ["dep:log"]
 
 [dependencies]
 melon_blip_buf = { path = "../blip_buf" }
+melon_fatfs = { path = "../fatfs" }
 log = { workspace = true, optional = true }
 
 # Every integer operation states what happens on overflow: `wrapping_*`,

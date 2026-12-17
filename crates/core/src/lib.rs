@@ -26,6 +26,7 @@ mod cp15;
 pub mod crc32;
 pub mod dma;
 mod dma_timings;
+pub mod fat_storage;
 pub mod fifo;
 pub mod free_bios;
 pub mod gba_cart;

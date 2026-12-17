@@ -2484,6 +2484,7 @@ version = "0.11.0"
 dependencies = [
  "log",
  "melon_blip_buf",
+ "melon_fatfs",
 ]
 
 [[package]]
@@ -2513,6 +2514,10 @@ dependencies = [
  "winres",
  "xbrz-rs",
 ]
+
+[[package]]
+name = "melon_fatfs"
+version = "0.11.0"
 
 [[package]]
 name = "melon_lan"
