@@ -45,6 +45,16 @@ struct Replay
             for (u32 i = 0; i < 256 * 192; i++) Add(((u32*)screen)[i]);
     }
 
+    void AudioFrame()
+    {
+        Nds->RunFrame();
+        s16 data[2 * 2048];
+        int count = Nds->SPU.ReadOutput(data, 2048);
+        Add(count);
+        for (int i = 0; i < count; i++) Add(((u32*)data)[i]);
+        printf(" %016llX", (unsigned long long)Hash);
+    }
+
     void Op(u32 op, u32 addr, u32 val)
     {
         switch (op)
@@ -65,6 +75,8 @@ struct Replay
             Frame();
             printf(" %016llX", (unsigned long long)Hash);
             break;
+        case 13: AudioFrame(); break;
+        case 14: Nds->SPU.SetInterpolation((AudioInterpolation)val); break;
         default: abort();
         }
     }

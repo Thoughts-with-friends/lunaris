@@ -1,6 +1,8 @@
 //! `Platform.h`: what the core asks of the frontend. Logging goes through
 //! `logging.rs` instead.
 
+use crate::spi_firmware::Firmware;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
     /// Unspecified, not necessarily an error.
@@ -23,6 +25,17 @@ pub trait Platform {
 
     /// The console changed its clock.
     fn write_date_time(&mut self, date_time: DateTime) {}
+
+    /// The console changed its firmware, at `offset` or after it.
+    fn write_firmware(&mut self, firmware: &Firmware, offset: usize) {}
+
+    fn mic_start(&mut self) {}
+    fn mic_stop(&mut self) {}
+
+    /// Fills `data` from its start, returning the number of samples there were.
+    fn mic_read_input(&mut self, data: &mut [i16]) -> usize {
+        0
+    }
 }
 
 /// A platform that ignores everything.

@@ -14,7 +14,7 @@
 
 use std::{fs, path::Path};
 
-use crate::nds::Nds;
+use crate::{nds::Nds, spu::AudioInterpolation};
 
 /// xorshift64
 pub struct Rng(pub u64);
@@ -52,6 +52,14 @@ impl Rng {
     }
 }
 
+pub const INTERPOLATIONS: [AudioInterpolation; 5] = [
+    AudioInterpolation::None,
+    AudioInterpolation::Linear,
+    AudioInterpolation::Cosine,
+    AudioInterpolation::Cubic,
+    AudioInterpolation::SnesGaussian,
+];
+
 #[derive(Default)]
 pub struct BusScript {
     ops: Vec<[u32; 3]>,
@@ -78,6 +86,31 @@ impl BusScript {
         self.ops.push([12, 0, 0]);
     }
 
+    pub fn write32_7(&mut self, addr: u32, val: u32) {
+        self.ops.push([5, addr, val]);
+    }
+
+    pub fn write16_7(&mut self, addr: u32, val: u32) {
+        self.ops.push([4, addr, val & 0xFFFF]);
+    }
+
+    pub fn write8_7(&mut self, addr: u32, val: u32) {
+        self.ops.push([3, addr, val & 0xFF]);
+    }
+
+    pub fn read32_7(&mut self, addr: u32) {
+        self.ops.push([11, addr, 0]);
+    }
+
+    /// A frame of which the sound is looked at instead of the picture.
+    pub fn audio_frame(&mut self) {
+        self.ops.push([13, 0, 0]);
+    }
+
+    pub fn set_interpolation(&mut self, interpolation: AudioInterpolation) {
+        self.ops.push([14, 0, interpolation as u32]);
+    }
+
     /// The hash after each frame, and everything hashed.
     fn run(&self) -> (Vec<u64>, Vec<u32>) {
         let mut nds = Nds::new_for_test();
@@ -100,11 +133,23 @@ impl BusScript {
                 9 => words.push(nds.arm7_read::<u8>(addr).into()),
                 10 => words.push(nds.arm7_read::<u16>(addr).into()),
                 11 => words.push(nds.arm7_read(addr)),
+                14 => nds.spu.set_interpolation(INTERPOLATIONS[val as usize]),
                 _ => {
-                    words.push(nds.run_frame());
-                    words.extend([nds.arm9_timestamp as u32, nds.arm7_timestamp as u32]);
-                    let screens = nds.gpu.framebuffers().expect("the software renderer");
-                    screens.iter().for_each(|screen| words.extend_from_slice(screen));
+                    let frame = nds.run_frame();
+                    if op == 13 {
+                        let mut data = [0; 2 * 2048];
+                        let count = nds.spu.read_output(&mut data);
+                        words.push(count as u32);
+                        let samples = data.as_chunks().0[..count].iter();
+                        words.extend(samples.map(|[l, r]: &[i16; 2]| {
+                            u32::from(l.cast_unsigned()) | (u32::from(r.cast_unsigned()) << 16)
+                        }));
+                    } else {
+                        words.push(frame);
+                        words.extend([nds.arm9_timestamp as u32, nds.arm7_timestamp as u32]);
+                        let screens = nds.gpu.framebuffers().expect("the software renderer");
+                        screens.iter().for_each(|screen| words.extend_from_slice(screen));
+                    }
                     for word in &words[hashed..] {
                         hash = (hash ^ u64::from(*word)).wrapping_mul(0x0100_0000_01B3);
                     }

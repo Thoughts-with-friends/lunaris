@@ -27,9 +27,13 @@ use crate::{
         ARM7_BIOS_CRC32, ARM7_BIOS_SIZE, ARM7_WRAM_SIZE, ARM9_BIOS_CRC32, ARM9_BIOS_SIZE, BusWord,
         HeapMem, MAIN_RAM_MAX_SIZE, MemRegion, SHARED_WRAM_SIZE, boxed_array,
     },
+    mic::Mic,
     platform::{Platform, StopReason},
     rtc::Rtc,
     savestate::Savestate,
+    spi::SpiHost,
+    spi_firmware::Firmware,
+    spu::Spu,
 };
 
 pub const EVENT_LCD: usize = 0;
@@ -250,6 +254,9 @@ pub struct Nds {
     pub arm9: Armv5,
     pub arm7: Armv4,
     pub gpu: Gpu,
+    pub spu: Spu,
+    pub mic: Mic,
+    pub spi: SpiHost,
     pub rtc: Rtc,
 
     _pin: PhantomPinned,
@@ -356,6 +363,9 @@ impl Nds {
                 arm9: Armv5::new(ptr),
                 arm7: Armv4::new(ptr),
                 gpu: Gpu::new(ptr),
+                spu: Spu::new(ptr, 48000.0),
+                mic: Mic::new(ptr),
+                spi: SpiHost::new(ptr, Firmware::new(console_type)),
                 rtc: Rtc::new(ptr),
                 _pin: PhantomPinned,
             },
@@ -363,6 +373,8 @@ impl Nds {
         nds.register_event_funcs(EVENT_DIV, &[Self::div_done]);
         nds.register_event_funcs(EVENT_SQRT, &[Self::sqrt_done]);
         Gpu::register_events(&mut nds);
+        Spu::register_events(&mut nds);
+        SpiHost::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds
     }
@@ -548,8 +560,11 @@ impl Nds {
 
         // TODO(port): NDSCartSlot, GBACartSlot
         self.gpu.reset();
-        // TODO(port): SPU, Mic, SPI; Wifi after the RTC
+        self.spu.reset();
+        self.mic.reset();
+        self.spi.reset();
         self.rtc.reset();
+        // TODO(port): Wifi
     }
 
     pub const fn start(&mut self) {
@@ -576,7 +591,8 @@ impl Nds {
         self.running = false;
         self.platform.signal_stop(reason);
         self.gpu.stop();
-        // TODO(port): SPU.Stop, Mic.StopAll
+        self.spu.stop();
+        self.mic.stop_all();
     }
 
     /// Saves or loads everything, returning whether that worked.
@@ -676,12 +692,16 @@ impl Nds {
         self.arm7.do_savestate(file);
         // TODO(port): NDSCartSlot, GBACartSlot
         self.gpu.do_savestate(file);
-        // TODO(port): SPU, Mic, SPI; Wifi after the RTC
+        self.spu.do_savestate(file);
+        self.mic.do_savestate(file);
+        self.spi.do_savestate(file);
         self.rtc.do_savestate(file);
+        // TODO(port): Wifi
 
         if !file.saving() {
             self.gpu.set_power_cnt(self.power_control9);
-            // TODO(port): SPU.SetPowerCnt, Wifi.SetPowerCnt
+            self.spu.set_power_cnt(self.power_control7 & 0x0001 != 0);
+            // TODO(port): Wifi.SetPowerCnt
         }
 
         !file.error
@@ -861,7 +881,7 @@ impl Nds {
             }
         }
 
-        // TODO(port): SPU.BufferAudio
+        self.spu.buffer_audio();
 
         // In the context of TASes, frame count is traditionally the primary measure of emulated time,
         // so it needs to be tracked even if NDS is powered off.
@@ -967,6 +987,14 @@ impl Nds {
     }
 
     /// A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y; 0 = pressed.
+    pub fn touch_screen(&mut self, x: u16, y: u16) {
+        self.spi.tsc.set_touch_coords(x, y);
+    }
+
+    pub fn release_screen(&mut self) {
+        self.spi.tsc.set_touch_coords(0x000, 0xFFF);
+    }
+
     pub fn set_key_mask(&mut self, mask: u32) {
         let key_lo = mask & 0x3FF;
         let key_hi = (mask >> 10) & 0x3;

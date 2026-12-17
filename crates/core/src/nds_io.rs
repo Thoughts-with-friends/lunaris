@@ -702,7 +702,8 @@ impl Nds {
     fn write_power_control7(&mut self, val: u16) {
         let change = self.power_control7 ^ val;
         self.power_control7 = val & 0x0003;
-        // TODO(port): SPU.SetPowerCnt(val & 1), Wifi.SetPowerCnt(val & 2)
+        self.spu.set_power_cnt(val & 0x0001 != 0);
+        // TODO(port): Wifi.SetPowerCnt(val & 2)
         if change & 0x0002 != 0 {
             self.update_wifi_timings();
         }
@@ -722,7 +723,7 @@ impl Nds {
 
             0x0400_0138 => self.rtc.read() as u8,
 
-            0x0400_01C2 => 0, // TODO(port): SPI.ReadData
+            0x0400_01C2 => self.spi.read_data(),
 
             0x0400_0240 => self.gpu.vram_stat,
             0x0400_0241 => self.wram_cnt,
@@ -730,7 +731,7 @@ impl Nds {
             0x0400_0300 => self.post_flag7,
             0x0400_0304 => self.power_control7 as u8,
 
-            0x0400_0400..0x0400_0520 => 0, // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.read8(addr),
 
             _ => {
                 if addr & 0xFFFF_F000 != 0x0400_4000 {
@@ -748,7 +749,8 @@ impl Nds {
 
             0x0400_0138 => self.rtc.read(),
 
-            0x0400_01C0 | 0x0400_01C2 => 0, // TODO(port): SPI
+            0x0400_01C0 => self.spi.read_cnt(),
+            0x0400_01C2 => self.spi.read_data().into(),
 
             0x0400_0206 => {
                 if self.power_control7 & (1 << 1) == 0 {
@@ -762,7 +764,7 @@ impl Nds {
             0x0400_0304 => self.power_control7,
             0x0400_0308 => self.arm7_bios_prot,
 
-            0x0400_0400..0x0400_0520 => 0, // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.read16(addr),
 
             _ => {
                 if addr & 0xFFFF_F000 != 0x0400_4000 {
@@ -778,12 +780,12 @@ impl Nds {
             0x0400_0134 => set_low(self.key_input, self.rcnt),
             0x0400_0138 => self.rtc.read().into(),
 
-            0x0400_01C0 => 0, // TODO(port): SPI
+            0x0400_01C0 => u32::from(self.spi.read_cnt()) | (u32::from(self.spi.read_data()) << 16),
 
             0x0400_0304 => self.power_control7.into(),
             0x0400_0308 => self.arm7_bios_prot.into(),
 
-            0x0400_0400..0x0400_0520 => 0, // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.read32(addr),
 
             _ => {
                 if addr & 0xFFFF_F000 != 0x0400_4000 {
@@ -800,7 +802,7 @@ impl Nds {
 
             0x0400_0138 => self.rtc.write(val.into(), true),
 
-            0x0400_01C2 => {} // TODO(port): SPI.WriteData
+            0x0400_01C2 => self.spi.write_data(val),
 
             0x0400_0300 => self.write_post_flag7(val),
 
@@ -811,7 +813,7 @@ impl Nds {
                 _ => {}
             },
 
-            0x0400_0400..0x0400_0520 => {} // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.write8(addr, val),
 
             _ => debug!("unknown ARM7 IO write8 {addr:08X} {val:02X} {:08X}", self.arm7.r[15]),
         }
@@ -823,7 +825,8 @@ impl Nds {
 
             0x0400_0138 => self.rtc.write(val, false),
 
-            0x0400_01C0 | 0x0400_01C2 => {} // TODO(port): SPI
+            0x0400_01C0 => self.spi.write_cnt(val),
+            0x0400_01C2 => self.spi.write_data(val as u8),
 
             0x0400_0206 => {
                 if self.power_control7 & (1 << 1) != 0 {
@@ -835,7 +838,7 @@ impl Nds {
             0x0400_0304 => self.write_power_control7(val),
             0x0400_0308 => self.write_arm7_bios_prot(val),
 
-            0x0400_0400..0x0400_0520 => {} // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.write16(addr, val),
 
             _ => debug!("unknown ARM7 IO write16 {addr:08X} {val:04X} {:08X}", self.arm7.r[15]),
         }
@@ -846,12 +849,15 @@ impl Nds {
             0x0400_0134 => self.rcnt = low(val),
             0x0400_0138 => self.rtc.write(low(val), false),
 
-            0x0400_01C0 => {} // TODO(port): SPI
+            0x0400_01C0 => {
+                self.spi.write_cnt(low(val));
+                self.spi.write_data((val >> 16) as u8);
+            }
 
             0x0400_0304 => self.write_power_control7(low(val)),
             0x0400_0308 => self.write_arm7_bios_prot(low(val)),
 
-            0x0400_0400..0x0400_0520 => {} // TODO(port): SPU
+            0x0400_0400..0x0400_0520 => self.spu.write32(addr, val),
 
             _ => debug!("unknown ARM7 IO write32 {addr:08X} {val:08X} {:08X}", self.arm7.r[15]),
         }

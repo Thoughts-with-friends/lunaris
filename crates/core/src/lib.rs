@@ -35,9 +35,15 @@ mod gpu_reference_tests;
 pub mod gpu_soft;
 mod logging;
 pub mod mem;
+pub mod mic;
 pub mod nds;
 mod nds_io;
 pub mod platform;
 pub mod rtc;
 pub mod savestate;
+pub mod spi;
+pub mod spi_firmware;
+pub mod spu;
+#[cfg(test)]
+mod spu_reference_tests;
 pub mod utils;
