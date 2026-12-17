@@ -20,6 +20,7 @@ use std::{
 use crate::{
     arm::{Armv4, Armv5},
     crc32::crc32,
+    dma::Dma,
     fifo::Fifo,
     logging::{debug, error, info, warn},
     mem::{
@@ -199,6 +200,10 @@ pub struct Nds {
     timer_check_mask: [u8; 2],
     timer_timestamp: [u64; 2],
 
+    /// 0-3: ARM9, 4-7: ARM7
+    pub dmas: [Dma; 8],
+    pub dma9_fill: [u32; 4],
+
     pub cpu_stop: u32,
     pub power_control9: u16,
     pub power_control7: u16,
@@ -313,6 +318,8 @@ impl Nds {
                 timers: [Timer::default(); 8],
                 timer_check_mask: [0; 2],
                 timer_timestamp: [0; 2],
+                dmas: std::array::from_fn(|i| Dma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
+                dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
                 power_control7: 0,
@@ -521,7 +528,10 @@ impl Nds {
         self.timer_check_mask = [0; 2];
         self.timer_timestamp = [0; 2];
 
-        // TODO(port): DMAs, DMA9Fill
+        for dma in &mut self.dmas {
+            dma.reset();
+        }
+        self.dma9_fill = [0; 4];
 
         for event in &mut self.sched_list {
             event.timestamp = 0;
@@ -617,7 +627,7 @@ impl Nds {
         file.var(&mut self.timer_check_mask);
         file.var(&mut self.timer_timestamp);
 
-        // TODO(port): DMA9Fill
+        file.var(&mut self.dma9_fill);
 
         for event in &mut self.sched_list {
             file.var(&mut event.timestamp);
@@ -655,7 +665,9 @@ impl Nds {
             self.update_wifi_timings();
         }
 
-        // TODO(port): DMAs
+        for dma in &mut self.dmas {
+            dma.do_savestate(file);
+        }
         self.arm9.do_savestate(file);
         self.arm7.do_savestate(file);
         // TODO(port): NDSCartSlot, GBACartSlot, GPU, SPU, Mic, SPI; Wifi after the RTC
@@ -1016,15 +1028,19 @@ impl Nds {
         self.cpu_stop &= !(if cpu != 0 { mask << 16 } else { mask });
     }
 
-    pub const fn gxfifo_stall(&mut self) {
+    pub fn gxfifo_stall(&mut self) {
         if self.cpu_stop & CPU_STOP_GXSTALL != 0 {
             return;
         }
         self.cpu_stop |= CPU_STOP_GXSTALL;
         if self.cur_cpu == 1 {
             self.arm9.arm.halt(2);
+        } else {
+            for dma in &mut self.dmas[..4] {
+                dma.stall_if_running();
+            }
+            // TODO(port): DSi StallNDMAs
         }
-        // TODO(port): else DMAs[0..4].StallIfRunning, DSi StallNDMAs
     }
 
     pub const fn gxfifo_unstall(&mut self) {
@@ -1215,6 +1231,38 @@ impl Nds {
         } else {
             self.timer_check_mask[id >> 2] &= !bit;
         }
+    }
+
+    // ---- DMA ---------------------------------
+
+    fn dmas_of(cpu: u32) -> std::ops::Range<usize> {
+        if cpu == 0 { 0..4 } else { 4..8 }
+    }
+
+    #[must_use]
+    pub fn dmas_in_mode(&self, cpu: u32, mode: u32) -> bool {
+        // TODO(port): DSi NDMAs
+        self.dmas[Self::dmas_of(cpu)].iter().any(|dma| dma.is_in_mode(mode))
+    }
+
+    #[must_use]
+    pub fn dmas_running(&self, cpu: u32) -> bool {
+        // TODO(port): DSi NDMAs
+        self.dmas[Self::dmas_of(cpu)].iter().any(Dma::is_running)
+    }
+
+    pub fn check_dmas(&mut self, cpu: u32, mode: u32) {
+        for dma in &mut self.dmas[Self::dmas_of(cpu)] {
+            dma.start_if_needed(mode);
+        }
+        // TODO(port): DSi NDMAs
+    }
+
+    pub fn stop_dmas(&mut self, cpu: u32, mode: u32) {
+        for dma in &mut self.dmas[Self::dmas_of(cpu)] {
+            dma.stop_if_needed(mode);
+        }
+        // TODO(port): DSi NDMAs
     }
 
     // ---- Maths hardware ----------------------
