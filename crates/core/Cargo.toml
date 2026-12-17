@@ -1,0 +1,26 @@
+[package]
+name = "melon_core"
+description = "Port of the melonDS emulator core"
+license = "GPL-3.0-or-later"
+version.workspace = true
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Logging costs time in hot paths; without this, every log call compiles away.
+log = ["dep:log"]
+
+[dependencies]
+log = { workspace = true, optional = true }
+
+# Every integer operation states what happens on overflow: `wrapping_*`,
+# `checked_*` or `saturating_*`.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+integer_division_remainder_used = "deny"

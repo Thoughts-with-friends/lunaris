@@ -1,0 +1,1578 @@
+//! `NDS.cpp`: the console. Scheduler, interrupts, timers, the maths hardware
+//! and both CPUs' memory maps.
+//!
+//! ```text
+//!   main loop, per iteration (at most 64 bus cycles):
+//!     target = next_target()      earliest event
+//!     ARM9 (or its DMA) ───────► target, timers 0-3
+//!     ARM7 (or its DMA) ───────► where the ARM9 stopped, timers 4-7
+//!     run_system()                events that are due
+//! ```
+//!
+//! TODO(port): `RunFrame`, which needs the GPU, and everything else marked
+//! below with the component it waits for.
+
+use std::{
+    marker::PhantomPinned,
+    ops::{Deref, DerefMut},
+};
+
+use crate::{
+    arm::{Armv4, Armv5},
+    crc32::crc32,
+    fifo::Fifo,
+    logging::{debug, error, info, warn},
+    mem::{
+        ARM7_BIOS_CRC32, ARM7_BIOS_SIZE, ARM7_WRAM_SIZE, ARM9_BIOS_CRC32, ARM9_BIOS_SIZE, BusWord,
+        HeapMem, MAIN_RAM_MAX_SIZE, MemRegion, SHARED_WRAM_SIZE, boxed_array,
+    },
+    platform::{Platform, StopReason},
+    rtc::Rtc,
+    savestate::Savestate,
+};
+
+pub const EVENT_LCD: usize = 0;
+pub const EVENT_SPU: usize = 1;
+pub const EVENT_WIFI: usize = 2;
+pub const EVENT_RTC: usize = 3;
+pub const EVENT_DISPLAY_FIFO: usize = 4;
+pub const EVENT_CART_ROM_TRANSFER9: usize = 5;
+pub const EVENT_CART_SPI_TRANSFER9: usize = 6;
+pub const EVENT_CART_ROM_TRANSFER7: usize = 7;
+pub const EVENT_CART_SPI_TRANSFER7: usize = 8;
+pub const EVENT_SPI_TRANSFER: usize = 9;
+pub const EVENT_DIV: usize = 10;
+pub const EVENT_SQRT: usize = 11;
+// DSi
+pub const EVENT_DSI_SDMMC_TRANSFER: usize = 12;
+pub const EVENT_DSI_SDIO_TRANSFER: usize = 13;
+pub const EVENT_DSI_NWIFI: usize = 14;
+pub const EVENT_DSI_CAM_IRQ: usize = 15;
+pub const EVENT_DSI_CAM_TRANSFER: usize = 16;
+pub const EVENT_DSI_DSP: usize = 17;
+pub const EVENT_DSI_DSP_HLE: usize = 18;
+pub const EVENT_DSI_CART2_ROM_TRANSFER9: usize = 19;
+pub const EVENT_DSI_CART2_SPI_TRANSFER9: usize = 20;
+pub const EVENT_DSI_CART2_ROM_TRANSFER7: usize = 21;
+pub const EVENT_DSI_CART2_SPI_TRANSFER7: usize = 22;
+pub const EVENT_DSI_CART1_POWER: usize = 23;
+pub const EVENT_DSI_CART2_POWER: usize = 24;
+pub const EVENT_MAX: usize = 25;
+
+const MAX_EVENT_FUNCTIONS: usize = 3;
+
+/// melonDS passes the component as `void*`; here it is reached through `Nds`.
+pub type EventFunc = fn(&mut Nds, u32);
+
+#[derive(Clone, Copy)]
+struct SchedEvent {
+    funcs: [EventFunc; MAX_EVENT_FUNCTIONS],
+    timestamp: u64,
+    func_id: u32,
+    param: u32,
+}
+
+pub const IRQ_VBLANK: u32 = 0;
+pub const IRQ_HBLANK: u32 = 1;
+pub const IRQ_VCOUNT: u32 = 2;
+pub const IRQ_TIMER0: u32 = 3;
+pub const IRQ_RTC: u32 = 7;
+pub const IRQ_DMA0: u32 = 8;
+pub const IRQ_KEYPAD: u32 = 12;
+pub const IRQ_GBA_SLOT: u32 = 13;
+pub const IRQ_IPC_SYNC: u32 = 16;
+pub const IRQ_IPC_SEND_DONE: u32 = 17;
+pub const IRQ_IPC_RECV: u32 = 18;
+pub const IRQ_CART_XFER_DONE: u32 = 19;
+/// IRQ triggered by game cart (example: Pokémon Typing Adventure, BT controller)
+pub const IRQ_CART_IREQMC: u32 = 20;
+pub const IRQ_GXFIFO: u32 = 21;
+pub const IRQ_LID_OPEN: u32 = 22;
+pub const IRQ_SPI: u32 = 23;
+pub const IRQ_WIFI: u32 = 24;
+
+/// One bit per channel: 0-3 DMA, 4-7 NDMA.
+pub const CPU_STOP_DMA9: u32 = 0xFFF;
+pub const CPU_STOP_DMA7: u32 = 0xFFF << 16;
+pub const CPU_STOP_WAKEUP: u32 = 1 << 29;
+pub const CPU_STOP_SLEEP: u32 = 1 << 30;
+pub const CPU_STOP_GXSTALL: u32 = 1 << 31;
+
+pub const MEM9_ITCM: u32 = 0x0000_0001;
+pub const MEM9_DTCM: u32 = 0x0000_0002;
+pub const MEM9_BIOS: u32 = 0x0000_0004;
+pub const MEM9_MAIN_RAM: u32 = 0x0000_0008;
+pub const MEM9_WRAM: u32 = 0x0000_0010;
+pub const MEM9_IO: u32 = 0x0000_0020;
+pub const MEM9_PAL: u32 = 0x0000_0040;
+pub const MEM9_OAM: u32 = 0x0000_0080;
+pub const MEM9_VRAM: u32 = 0x0000_0100;
+pub const MEM9_GBA_ROM: u32 = 0x0002_0000;
+pub const MEM9_GBA_RAM: u32 = 0x0004_0000;
+
+pub const MEM7_BIOS: u32 = 0x0000_0001;
+pub const MEM7_MAIN_RAM: u32 = 0x0000_0002;
+pub const MEM7_WRAM: u32 = 0x0000_0004;
+pub const MEM7_IO: u32 = 0x0000_0008;
+pub const MEM7_WIFI0: u32 = 0x0000_0010;
+pub const MEM7_WIFI1: u32 = 0x0000_0020;
+pub const MEM7_VRAM: u32 = 0x0000_0040;
+pub const MEM7_GBA_ROM: u32 = 0x0000_0100;
+pub const MEM7_GBA_RAM: u32 = 0x0000_0200;
+
+/// max cycles a CPU runs before the other gets to
+const MAX_ITERATION_CYCLES: u64 = 64;
+/// how much later than that an event may be and still end the iteration
+const ITERATION_CYCLE_MARGIN: u64 = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timer {
+    pub reload: u16,
+    pub cnt: u16,
+    /// The count, with 10 fractional bits; overflows at bit 26.
+    pub counter: u32,
+    pub cycle_shift: u32,
+}
+
+/// A component's way back to the console that owns it.
+///
+/// `Nds` is boxed and never moves, and drops its components with itself, so
+/// the pointer is valid while any component is.
+#[derive(Clone, Copy)]
+pub struct NdsPtr(*mut Nds);
+
+impl Deref for NdsPtr {
+    type Target = Nds;
+    #[inline(always)]
+    fn deref(&self) -> &Nds {
+        unsafe { &*self.0 }
+    }
+}
+
+impl DerefMut for NdsPtr {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Nds {
+        unsafe { &mut *self.0 }
+    }
+}
+
+pub struct Nds {
+    pub platform: Box<dyn Platform>,
+
+    /// 0 = DS, 1 = DSi
+    pub console_type: u32,
+    /// The CPU whose timestamp is the current time.
+    pub cur_cpu: u32,
+
+    sched_list: [SchedEvent; EVENT_MAX],
+    sched_list_mask: u32,
+
+    /// Per 16 KiB; CPU then DMA, each N16/S16/N32/S32.
+    pub arm9_mem_timings: Box<[[u8; 8]; 0x4_0000]>,
+    pub arm9_regions: Box<[u32; 0x4_0000]>,
+    /// Per 32 KiB: N16/S16/N32/S32.
+    pub arm7_mem_timings: Box<[[u8; 4]; 0x2_0000]>,
+    pub arm7_regions: Box<[u32; 0x2_0000]>,
+
+    pub num_frames: u32,
+    pub num_lag_frames: u32,
+    pub lag_frame_flag: bool,
+
+    // no need to worry about those overflowing, they can keep going for atleast 4350 years
+    pub arm9_timestamp: u64,
+    pub arm9_target: u64,
+    pub arm7_timestamp: u64,
+    pub arm7_target: u64,
+    /// ARM9 cycles per bus cycle, as a shift.
+    pub arm9_clock_shift: u32,
+    sys_timestamp: u64,
+    last_sys_clock_cycles: u64,
+    frame_start_timestamp: u64,
+
+    pub ime: [u32; 2],
+    pub ie: [u32; 2],
+    pub if_: [u32; 2],
+    pub ie2: u32,
+    pub if2: u32,
+
+    pub timers: [Timer; 8],
+    timer_check_mask: [u8; 2],
+    timer_timestamp: [u64; 2],
+
+    pub cpu_stop: u32,
+    pub power_control9: u16,
+    pub power_control7: u16,
+    pub post_flag9: u8,
+    pub post_flag7: u8,
+    pub ex_mem_cnt: [u16; 2],
+    pub wifi_wait_cnt: u16,
+    pub wram_cnt: u8,
+
+    arm9_bios: HeapMem,
+    arm7_bios: HeapMem,
+    arm9_bios_native: bool,
+    arm7_bios_native: bool,
+    pub arm7_bios_prot: u16,
+
+    pub main_ram: HeapMem,
+    pub main_ram_mask: u32,
+    pub(crate) shared_wram: HeapMem,
+    pub(crate) arm7_wram: HeapMem,
+    pub swram_arm9: MemRegion,
+    pub swram_arm7: MemRegion,
+
+    pub key_input: u32,
+    pub key_cnt: [u16; 2],
+    pub rcnt: u16,
+
+    pub ipc_sync9: u16,
+    pub ipc_sync7: u16,
+    pub ipc_fifo_cnt9: u16,
+    pub ipc_fifo_cnt7: u16,
+    /// FIFO in which the ARM9 writes
+    pub ipc_fifo9: Fifo<u32, 16>,
+    pub ipc_fifo7: Fifo<u32, 16>,
+
+    pub div_cnt: u16,
+    pub div_numerator: u64,
+    pub div_denominator: u64,
+    pub div_quotient: u64,
+    pub div_remainder: u64,
+    pub sqrt_cnt: u16,
+    pub sqrt_val: u64,
+    pub sqrt_res: u32,
+
+    running: bool,
+    running_game: bool,
+
+    pub arm9: Armv5,
+    pub arm7: Armv4,
+    pub rtc: Rtc,
+
+    _pin: PhantomPinned,
+}
+
+/// N16/S16/N32/S32 of a region with these access times.
+const fn access_timings(bus_width: u32, nonseq: u8, seq: u8) -> [u8; 4] {
+    if bus_width == 16 {
+        [nonseq, seq, nonseq.wrapping_add(seq), seq.wrapping_add(seq)]
+    } else {
+        [nonseq, seq, nonseq, seq]
+    }
+}
+
+/// `*dst = value`, the sign extended over both words.
+const fn sign_extended(val: i32) -> u64 {
+    (val as i64).cast_unsigned()
+}
+
+impl Nds {
+    /// A powered-off console without BIOS images; see [`Self::set_arm9_bios`],
+    /// [`Self::set_arm7_bios`] and [`Self::reset`].
+    #[must_use]
+    pub fn new(console_type: u32, platform: Box<dyn Platform>) -> Box<Self> {
+        let no_event = SchedEvent {
+            funcs: [|_, _| {}; MAX_EVENT_FUNCTIONS],
+            timestamp: 0,
+            func_id: 0,
+            param: 0,
+        };
+
+        let mut place = Box::<Self>::new_uninit();
+        // The components only store this; nothing reads through it until the
+        // box is filled.
+        let ptr = NdsPtr(place.as_mut_ptr());
+        let mut nds = Box::write(
+            place,
+            Self {
+                platform,
+                console_type,
+                cur_cpu: 0,
+                sched_list: [no_event; EVENT_MAX],
+                sched_list_mask: 0,
+                arm9_mem_timings: boxed_array([0; 8]),
+                arm9_regions: boxed_array(0),
+                arm7_mem_timings: boxed_array([0; 4]),
+                arm7_regions: boxed_array(0),
+                num_frames: 0,
+                num_lag_frames: 0,
+                lag_frame_flag: false,
+                arm9_timestamp: 0,
+                arm9_target: 0,
+                arm7_timestamp: 0,
+                arm7_target: 0,
+                arm9_clock_shift: 1,
+                sys_timestamp: 0,
+                last_sys_clock_cycles: 0,
+                frame_start_timestamp: 0,
+                ime: [0; 2],
+                ie: [0; 2],
+                if_: [0; 2],
+                ie2: 0,
+                if2: 0,
+                timers: [Timer::default(); 8],
+                timer_check_mask: [0; 2],
+                timer_timestamp: [0; 2],
+                cpu_stop: 0,
+                power_control9: 0,
+                power_control7: 0,
+                post_flag9: 0,
+                post_flag7: 0,
+                ex_mem_cnt: [0; 2],
+                wifi_wait_cnt: 0,
+                wram_cnt: 0xFF, // so that the first mapping is a change
+                arm9_bios: HeapMem::new(ARM9_BIOS_SIZE),
+                arm7_bios: HeapMem::new(ARM7_BIOS_SIZE),
+                arm9_bios_native: false,
+                arm7_bios_native: false,
+                arm7_bios_prot: 0,
+                main_ram: HeapMem::new(MAIN_RAM_MAX_SIZE),
+                main_ram_mask: 0x3F_FFFF,
+                shared_wram: HeapMem::new(SHARED_WRAM_SIZE),
+                arm7_wram: HeapMem::new(ARM7_WRAM_SIZE),
+                swram_arm9: MemRegion::NONE,
+                swram_arm7: MemRegion::NONE,
+                key_input: 0,
+                key_cnt: [0; 2],
+                rcnt: 0,
+                ipc_sync9: 0,
+                ipc_sync7: 0,
+                ipc_fifo_cnt9: 0,
+                ipc_fifo_cnt7: 0,
+                ipc_fifo9: Fifo::default(),
+                ipc_fifo7: Fifo::default(),
+                div_cnt: 0,
+                div_numerator: 0,
+                div_denominator: 0,
+                div_quotient: 0,
+                div_remainder: 0,
+                sqrt_cnt: 0,
+                sqrt_val: 0,
+                sqrt_res: 0,
+                running: false,
+                running_game: false,
+                arm9: Armv5::new(ptr),
+                arm7: Armv4::new(ptr),
+                rtc: Rtc::new(ptr),
+                _pin: PhantomPinned,
+            },
+        );
+        nds.register_event_funcs(EVENT_DIV, &[Self::div_done]);
+        nds.register_event_funcs(EVENT_SQRT, &[Self::sqrt_done]);
+        nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
+        nds
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Box<Self> {
+        let mut nds = Self::new(0, Box::new(crate::platform::NullPlatform));
+        nds.reset();
+        nds
+    }
+
+    /// Timings and kind of the ARM9 pages `start..end`, in units of 4 KiB.
+    pub fn set_arm9_region_timings(
+        &mut self,
+        start: u32,
+        end: u32,
+        region: u32,
+        bus_width: u32,
+        nonseq: u8,
+        seq: u8,
+    ) {
+        let pages = (start >> 2) as usize..(end >> 2) as usize;
+        let [n16, s16, n32, s32] = access_timings(bus_width, nonseq, seq);
+
+        // nonseq accesses on the CPU get a 3-cycle penalty for all regions except main RAM
+        let cpu_n = if region == MEM9_MAIN_RAM { 0 } else { 3 };
+
+        self.arm9_mem_timings[pages.clone()].fill([
+            n16.wrapping_add(cpu_n),
+            s16,
+            n32.wrapping_add(cpu_n),
+            s32,
+            n16,
+            s16,
+            n32,
+            s32,
+        ]);
+        self.arm9_regions[pages].fill(region);
+        self.arm9.update_region_timings(start, end);
+    }
+
+    /// The same for the ARM7, whose CPU and DMA timings are equal.
+    pub fn set_arm7_region_timings(
+        &mut self,
+        start: u32,
+        end: u32,
+        region: u32,
+        bus_width: u32,
+        nonseq: u8,
+        seq: u8,
+    ) {
+        let pages = (start >> 3) as usize..(end >> 3) as usize;
+        self.arm7_mem_timings[pages.clone()].fill(access_timings(bus_width, nonseq, seq));
+        self.arm7_regions[pages].fill(region);
+    }
+
+    fn init_timings(&mut self) {
+        // TODO, eventually:
+        // VRAM is initially unmapped. The timings should be those of void regions.
+        // Similarly for any unmapped VRAM area.
+        // Need to check whether supporting these timing characteristics would impact performance
+        // (especially wrt VRAM mirroring and overlapping and whatnot).
+        // Also, each VRAM bank is its own memory region. This would matter when DMAing from a VRAM
+        // bank to another (if this is a thing) for example.
+
+        // TODO: check in detail how WRAM works, although it seems to be one region.
+
+        // TODO: DSi-specific timings!!
+
+        self.set_arm9_region_timings(0x00000, 0x10_0000, 0, 32, 1, 1); // void
+
+        self.set_arm9_region_timings(0xFFFF0, 0x10_0000, MEM9_BIOS, 32, 1, 1);
+        self.set_arm9_region_timings(0x02000, 0x03000, MEM9_MAIN_RAM, 16, 8, 1);
+        self.set_arm9_region_timings(0x03000, 0x04000, MEM9_WRAM, 32, 1, 1);
+        self.set_arm9_region_timings(0x04000, 0x05000, MEM9_IO, 32, 1, 1);
+        self.set_arm9_region_timings(0x05000, 0x06000, MEM9_PAL, 16, 1, 1);
+        self.set_arm9_region_timings(0x06000, 0x07000, MEM9_VRAM, 16, 1, 1);
+        self.set_arm9_region_timings(0x07000, 0x08000, MEM9_OAM, 32, 1, 1);
+
+        self.set_arm7_region_timings(0x00000, 0x10_0000, 0, 32, 1, 1); // void
+
+        self.set_arm7_region_timings(0x00000, 0x00010, MEM7_BIOS, 32, 1, 1);
+        self.set_arm7_region_timings(0x02000, 0x03000, MEM7_MAIN_RAM, 16, 8, 1);
+        self.set_arm7_region_timings(0x03000, 0x04000, MEM7_WRAM, 32, 1, 1);
+        self.set_arm7_region_timings(0x04000, 0x04800, MEM7_IO, 32, 1, 1);
+        self.set_arm7_region_timings(0x06000, 0x07000, MEM7_VRAM, 16, 1, 1);
+
+        // handled later: GBA slot, wifi
+    }
+
+    /// Like pressing the reset button; the console does not run before
+    /// [`Self::start`].
+    pub fn reset(&mut self) {
+        self.running_game = false;
+        self.last_sys_clock_cycles = 0;
+
+        if self.console_type == 1 {
+            self.arm9_clock_shift = 2;
+            self.main_ram_mask = 0xFF_FFFF;
+        } else {
+            self.arm9_clock_shift = 1;
+            self.main_ram_mask = 0x3F_FFFF;
+        }
+        // has to be called before InitTimings
+        // otherwise some PU settings are completely
+        // unitialised on the first run
+        self.arm9.cp15_reset();
+
+        self.arm9_timestamp = 0;
+        self.arm9_target = 0;
+        self.arm7_timestamp = 0;
+        self.arm7_target = 0;
+        self.sys_timestamp = 0;
+
+        self.init_timings();
+
+        self.main_ram.bytes_mut()[..=self.main_ram_mask as usize].fill(0);
+        self.shared_wram.bytes_mut().fill(0);
+        self.arm7_wram.bytes_mut().fill(0);
+
+        self.map_shared_wram(0);
+
+        // TODO FIX THOSE VALUES
+        // TODO figure out what they should be
+        self.ex_mem_cnt = [0x6000; 2];
+        self.set_gba_slot_timings();
+
+        self.ime = [0; 2];
+        self.ie = [0; 2];
+        self.if_ = [0; 2];
+        self.ie2 = 0;
+        self.if2 = 0;
+
+        self.post_flag9 = 0;
+        self.post_flag7 = 0;
+        self.power_control9 = 0;
+        self.power_control7 = 0;
+
+        self.wifi_wait_cnt = 0xFFFF; // temp
+        self.set_wifi_wait_cnt(0);
+
+        self.arm7_bios_prot = 0;
+
+        self.ipc_sync9 = 0;
+        self.ipc_sync7 = 0;
+        self.ipc_fifo_cnt9 = 0;
+        self.ipc_fifo_cnt7 = 0;
+        self.ipc_fifo9.clear();
+        self.ipc_fifo7.clear();
+
+        self.div_cnt = 0;
+        self.sqrt_cnt = 0;
+
+        self.arm9.reset();
+        self.arm7.reset();
+
+        self.cpu_stop = 0;
+
+        self.timers = [Timer::default(); 8];
+        self.timer_check_mask = [0; 2];
+        self.timer_timestamp = [0; 2];
+
+        // TODO(port): DMAs, DMA9Fill
+
+        for event in &mut self.sched_list {
+            event.timestamp = 0;
+            event.func_id = 0;
+            event.param = 0;
+        }
+        self.sched_list_mask = 0;
+
+        self.key_input = 0x007F_03FF;
+        self.key_cnt = [0; 2];
+        self.rcnt = 0;
+
+        // TODO(port): GPU, NDSCartSlot, GBACartSlot, SPU, Mic, SPI; Wifi after the RTC
+        self.rtc.reset();
+    }
+
+    pub const fn start(&mut self) {
+        self.running = true;
+        // TODO(port): solar sensor stub, with the carts
+    }
+
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// Stop the emulator.
+    pub fn stop(&mut self, reason: StopReason) {
+        match reason {
+            StopReason::External | StopReason::PowerOff => {
+                info!("Stopping emulated console (Reason: {reason:?})");
+            }
+            StopReason::GbaModeNotSupported | StopReason::BadExceptionRegion => {
+                error!("Stopping emulated console (Reason: {reason:?})");
+            }
+            StopReason::Unknown => warn!("Stopping emulated console (Reason: {reason:?})"),
+        }
+        self.running = false;
+        self.platform.signal_stop(reason);
+        // TODO(port): GPU.Stop, SPU.Stop, Mic.StopAll
+    }
+
+    /// Saves or loads everything, returning whether that worked.
+    pub fn do_savestate(&mut self, file: &mut Savestate) -> bool {
+        file.section(b"NDSG");
+
+        let config = u32::from(self.console_type == 1);
+        let mut found = config;
+        file.var(&mut found);
+        if found != config {
+            error!("savestate: Expected config word {config:08X}, got {found:08X}. cannot load.");
+            return false;
+        }
+
+        file.var_array(self.main_ram.bytes_mut());
+        file.var_array(self.shared_wram.bytes_mut());
+        file.var_array(self.arm7_wram.bytes_mut());
+
+        file.var(&mut self.ex_mem_cnt);
+        file.var(&mut self.wifi_wait_cnt);
+
+        file.var(&mut self.ime);
+        file.var(&mut self.ie);
+        file.var(&mut self.if_);
+        file.var(&mut self.ie2);
+        file.var(&mut self.if2);
+
+        file.var(&mut self.post_flag9);
+        file.var(&mut self.post_flag7);
+        file.var(&mut self.power_control9);
+        file.var(&mut self.power_control7);
+
+        file.var(&mut self.arm7_bios_prot);
+
+        file.var(&mut self.ipc_sync9);
+        file.var(&mut self.ipc_sync7);
+        file.var(&mut self.ipc_fifo_cnt9);
+        file.var(&mut self.ipc_fifo_cnt7);
+        self.ipc_fifo9.do_savestate(file);
+        self.ipc_fifo7.do_savestate(file);
+
+        file.var(&mut self.div_cnt);
+        file.var(&mut self.sqrt_cnt);
+
+        file.var(&mut self.cpu_stop);
+
+        for timer in &mut self.timers {
+            file.var(&mut timer.reload);
+            file.var(&mut timer.cnt);
+            file.var(&mut timer.counter);
+            file.var(&mut timer.cycle_shift);
+        }
+        file.var(&mut self.timer_check_mask);
+        file.var(&mut self.timer_timestamp);
+
+        // TODO(port): DMA9Fill
+
+        for event in &mut self.sched_list {
+            file.var(&mut event.timestamp);
+            file.var(&mut event.func_id);
+            file.var(&mut event.param);
+        }
+        file.var(&mut self.sched_list_mask);
+        file.var(&mut self.arm9_timestamp);
+        file.var(&mut self.arm9_target);
+        file.var(&mut self.arm7_timestamp);
+        file.var(&mut self.arm7_target);
+        file.var(&mut self.sys_timestamp);
+        file.var(&mut self.last_sys_clock_cycles);
+        file.var(&mut self.frame_start_timestamp);
+        file.var(&mut self.num_frames);
+        file.var(&mut self.num_lag_frames);
+        file.bool32(&mut self.lag_frame_flag);
+
+        // TODO: save KeyInput????
+        file.var(&mut self.key_cnt);
+        file.var(&mut self.rcnt);
+
+        let mut wram_cnt = self.wram_cnt;
+        file.var(&mut wram_cnt);
+
+        file.bool32(&mut self.running_game);
+
+        if !file.saving() {
+            // 'dept of redundancy dept'
+            // but we do need to update the mappings
+            self.map_shared_wram(wram_cnt);
+
+            self.init_timings();
+            self.set_gba_slot_timings();
+            self.update_wifi_timings();
+        }
+
+        // TODO(port): DMAs
+        self.arm9.do_savestate(file);
+        self.arm7.do_savestate(file);
+        // TODO(port): NDSCartSlot, GBACartSlot, GPU, SPU, Mic, SPI; Wifi after the RTC
+        self.rtc.do_savestate(file);
+
+        !file.error
+    }
+
+    /// Whether the ARM9 BIOS image is a known dump of a native DS-compatible one.
+    #[must_use]
+    pub const fn is_loaded_arm9_bios_known_native(&self) -> bool {
+        self.arm9_bios_native
+    }
+
+    #[must_use]
+    pub const fn is_loaded_arm7_bios_known_native(&self) -> bool {
+        self.arm7_bios_native
+    }
+
+    pub fn set_arm9_bios(&mut self, bios: &[u8; ARM9_BIOS_SIZE]) {
+        self.arm9_bios.bytes_mut().copy_from_slice(bios);
+        self.arm9_bios_native = crc32(bios, 0) == ARM9_BIOS_CRC32;
+    }
+
+    pub fn set_arm7_bios(&mut self, bios: &[u8; ARM7_BIOS_SIZE]) {
+        self.arm7_bios.bytes_mut().copy_from_slice(bios);
+        self.arm7_bios_native = crc32(bios, 0) == ARM7_BIOS_CRC32;
+    }
+
+    // ---- Scheduler ---------------------------
+
+    /// Scheduled events by their bit, as of now.
+    fn scheduled(mask: u32) -> impl Iterator<Item = usize> {
+        (0..EVENT_MAX).filter(move |id| mask.wrapping_shr(*id as u32) & 1 != 0)
+    }
+
+    /// When the next iteration of the main loop ends.
+    #[must_use]
+    pub fn next_target(&self) -> u64 {
+        let mut mask = self.sched_list_mask;
+        let mut min_event = u64::MAX;
+        while mask != 0 {
+            min_event = min_event.min(self.sched_list[mask.trailing_zeros() as usize].timestamp);
+            mask &= mask.wrapping_sub(1);
+        }
+
+        let max = self.sys_timestamp.wrapping_add(MAX_ITERATION_CYCLES);
+        if min_event < max.wrapping_add(ITERATION_CYCLE_MARGIN) { min_event } else { max }
+    }
+
+    fn run_event(&mut self, id: usize) {
+        self.cancel_event(id);
+        let event = self.sched_list[id];
+        event.funcs[event.func_id as usize](self, event.param);
+    }
+
+    /// Moves the time to `timestamp` and runs what is due. Events scheduled
+    /// meanwhile have to wait for the next call.
+    pub fn run_system(&mut self, timestamp: u64) {
+        self.sys_timestamp = timestamp;
+        for id in Self::scheduled(self.sched_list_mask) {
+            if self.sched_list[id].timestamp <= timestamp {
+                self.run_event(id);
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn next_target_sleep(&self) -> u64 {
+        [EVENT_SPU, EVENT_RTC]
+            .into_iter()
+            .filter(|id| self.sched_list_mask & 1_u32.wrapping_shl(*id as u32) != 0)
+            .map(|id| self.sched_list[id].timestamp)
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
+    /// [`Self::run_system`] for sleep mode: only the RTC runs, the rest is
+    /// postponed.
+    pub fn run_system_sleep(&mut self, timestamp: u64) {
+        let offset = timestamp.wrapping_sub(self.sys_timestamp);
+        self.sys_timestamp = timestamp;
+        for id in Self::scheduled(self.sched_list_mask) {
+            let event = &mut self.sched_list[id];
+            if event.timestamp > timestamp {
+                continue;
+            }
+            if id == EVENT_RTC {
+                self.run_event(id);
+            } else {
+                event.timestamp = event.timestamp.wrapping_add(offset);
+            }
+        }
+    }
+
+    /// Stops the running CPU early if `target` is before its own.
+    fn reschedule(&mut self, target: u64) {
+        if self.cur_cpu == 0 {
+            if target < self.arm9_target >> self.arm9_clock_shift {
+                self.arm9_target = target.wrapping_shl(self.arm9_clock_shift);
+            }
+        } else if target < self.arm7_target {
+            self.arm7_target = target;
+        }
+    }
+
+    pub fn register_event_funcs(&mut self, id: usize, funcs: &[EventFunc]) {
+        self.sched_list[id].funcs[..funcs.len()].copy_from_slice(funcs);
+    }
+
+    /// The current time, in bus cycles, as the running CPU sees it.
+    const fn current_timestamp(&self) -> u64 {
+        if self.cur_cpu == 0 {
+            self.arm9_timestamp.wrapping_shr(self.arm9_clock_shift)
+        } else {
+            self.arm7_timestamp
+        }
+    }
+
+    /// `delay` counts from now, or from the event's last time if `periodic`.
+    pub fn schedule_event(
+        &mut self,
+        id: usize,
+        periodic: bool,
+        delay: i32,
+        func_id: u32,
+        param: u32,
+    ) {
+        let bit = 1_u32.wrapping_shl(id as u32);
+        if self.sched_list_mask & bit != 0 {
+            debug!("!! EVENT {id} ALREADY SCHEDULED");
+            return;
+        }
+
+        let base = if periodic { self.sched_list[id].timestamp } else { self.current_timestamp() };
+        let timestamp = base.wrapping_add_signed(delay.into());
+
+        let event = &mut self.sched_list[id];
+        event.timestamp = timestamp;
+        event.func_id = func_id;
+        event.param = param;
+        self.sched_list_mask |= bit;
+
+        self.reschedule(timestamp);
+    }
+
+    pub const fn cancel_event(&mut self, id: usize) {
+        self.sched_list_mask &= !1_u32.wrapping_shl(id as u32);
+    }
+
+    // ---- Keys --------------------------------
+
+    fn check_key_irq(&mut self, cpu: u32, old_key: u32, new_key: u32) {
+        let cnt = u32::from(self.key_cnt[cpu as usize]);
+        if cnt & (1 << 14) == 0 {
+            return; // IRQ disabled
+        }
+
+        let mask = cnt & 0x03FF;
+        let matches = |key: u32| {
+            if cnt & (1 << 15) != 0 {
+                key & mask == 0 // logical AND
+            } else {
+                key & mask != mask // logical OR
+            }
+        };
+        if !matches(old_key) && matches(new_key) {
+            self.set_irq(cpu, IRQ_KEYPAD);
+        }
+    }
+
+    /// A, B, Select, Start, Right, Left, Up, Down, R, L, X, Y; 0 = pressed.
+    pub fn set_key_mask(&mut self, mask: u32) {
+        let key_lo = mask & 0x3FF;
+        let key_hi = (mask >> 10) & 0x3;
+
+        let old_key = self.key_input;
+        self.key_input = (old_key & 0xFFFC_FC00) | key_lo | (key_hi << 16);
+
+        self.check_key_irq(0, old_key, self.key_input);
+        self.check_key_irq(1, old_key, self.key_input);
+    }
+
+    #[must_use]
+    pub const fn is_lid_closed(&self) -> bool {
+        self.key_input & (1 << 23) != 0
+    }
+
+    pub fn set_lid_closed(&mut self, closed: bool) {
+        if closed {
+            self.key_input |= 1 << 23;
+        } else {
+            self.key_input &= !(1 << 23);
+            self.set_irq(1, IRQ_LID_OPEN);
+        }
+    }
+
+    // ---- Memory control ----------------------
+
+    pub fn set_ex_mem_cnt(&mut self, cpu: u32, val: u16, mask: u16) {
+        let val = val & mask;
+        if cpu == 0 {
+            let old = self.ex_mem_cnt[0];
+
+            // DSi has one extra bit (access rights for second cart slot)
+            let rw_mask = if self.console_type == 1 { 0x8CFF } else { 0x88FF };
+
+            // bit13/14 are read-only
+            self.ex_mem_cnt[0] = (old & (!mask | 0x6000)) | (val & rw_mask);
+            self.ex_mem_cnt[1] = (self.ex_mem_cnt[0] & 0xFF80) | (self.ex_mem_cnt[1] & 0x007F);
+            if (old ^ self.ex_mem_cnt[0]) & 0xFF != 0 {
+                self.set_gba_slot_timings();
+            }
+            // TODO(port): NDSCartSlot.SetCPUSelect on bits 11 and, for the DSi, 10
+        } else {
+            if mask & 0xFF == 0 {
+                return;
+            }
+            let old = self.ex_mem_cnt[1];
+            self.ex_mem_cnt[1] = (old & 0xFF80) | (val & 0x007F);
+            if (old ^ self.ex_mem_cnt[1]) & 0xFF != 0 {
+                self.set_gba_slot_timings();
+            }
+        }
+    }
+
+    pub fn map_shared_wram(&mut self, val: u8) {
+        if val == self.wram_cnt {
+            return;
+        }
+        // TODO(port): JIT.Memory.RemapSWRAM
+        self.wram_cnt = val;
+
+        let all = self.shared_wram.region();
+        let lower = MemRegion { mask: 0x3FFF, ..all };
+        // SAFETY: the block is 0x8000 bytes.
+        let upper = MemRegion { mem: unsafe { all.mem.add(0x4000) }, mask: 0x3FFF };
+        (self.swram_arm9, self.swram_arm7) = match val & 0x3 {
+            0 => (all, MemRegion::NONE),
+            1 => (upper, lower),
+            2 => (lower, upper),
+            _ => (MemRegion::NONE, all),
+        };
+    }
+
+    fn update_wifi_timings(&mut self) {
+        const N_TIMINGS: [u8; 4] = [10, 8, 6, 18];
+        if self.power_control7 & 0x0002 != 0 {
+            let val = self.wifi_wait_cnt;
+            let n0 = N_TIMINGS[(val & 0x3) as usize];
+            let s0 = if val & 0x4 != 0 { 4 } else { 6 };
+            let n1 = N_TIMINGS[((val >> 3) & 0x3) as usize];
+            let s1 = if val & 0x20 != 0 { 4 } else { 10 };
+            self.set_arm7_region_timings(0x04800, 0x04808, MEM7_WIFI0, 16, n0, s0);
+            self.set_arm7_region_timings(0x04808, 0x04810, MEM7_WIFI1, 16, n1, s1);
+        } else {
+            self.set_arm7_region_timings(0x04800, 0x04808, MEM7_WIFI0, 32, 1, 1);
+            self.set_arm7_region_timings(0x04808, 0x04810, MEM7_WIFI1, 32, 1, 1);
+        }
+    }
+
+    pub fn set_wifi_wait_cnt(&mut self, val: u16) {
+        if self.wifi_wait_cnt != val {
+            self.wifi_wait_cnt = val;
+            self.update_wifi_timings();
+        }
+    }
+
+    fn set_gba_slot_timings(&mut self) {
+        const N_TIMINGS: [u8; 4] = [10, 8, 6, 18];
+
+        let cur_cpu = (self.ex_mem_cnt[0] >> 7) & 0x1;
+        let cur_cnt = self.ex_mem_cnt[cur_cpu as usize];
+        let ram_n = N_TIMINGS[(cur_cnt & 0x3) as usize];
+        let rom_n = N_TIMINGS[((cur_cnt >> 2) & 0x3) as usize];
+        let rom_s = if cur_cnt & 0x10 != 0 { 4 } else { 6 };
+
+        // GBA slot timings only apply on the selected side
+        if cur_cpu == 0 {
+            self.set_arm9_region_timings(0x08000, 0x0A000, MEM9_GBA_ROM, 16, rom_n, rom_s);
+            self.set_arm9_region_timings(0x0A000, 0x0B000, MEM9_GBA_RAM, 8, ram_n, ram_n);
+
+            self.set_arm7_region_timings(0x08000, 0x0A000, 0, 32, 1, 1);
+            self.set_arm7_region_timings(0x0A000, 0x0B000, 0, 32, 1, 1);
+        } else {
+            self.set_arm9_region_timings(0x08000, 0x0A000, 0, 32, 1, 1);
+            self.set_arm9_region_timings(0x0A000, 0x0B000, 0, 32, 1, 1);
+
+            self.set_arm7_region_timings(0x08000, 0x0A000, MEM7_GBA_ROM, 16, rom_n, rom_s);
+            self.set_arm7_region_timings(0x0A000, 0x0B000, MEM7_GBA_RAM, 8, ram_n, ram_n);
+        }
+
+        // TODO(port): GBACartSlot.SetOpenBusDecay([0xFE08, 0, 0, 0xFFFF][(cur_cnt >> 2) & 3])
+    }
+
+    // ---- Interrupts --------------------------
+
+    pub fn update_irq(&mut self, cpu: u32) {
+        let i = cpu as usize;
+        let irq = self.ime[i] & 0x1 != 0
+            && (self.ie[i] & self.if_[i] != 0
+                || (self.console_type == 1 && cpu != 0 && self.ie2 & self.if2 != 0));
+        if cpu == 0 {
+            self.arm9.irq = irq;
+        } else {
+            self.arm7.irq = irq;
+        }
+    }
+
+    pub fn set_irq(&mut self, cpu: u32, irq: u32) {
+        let bit = 1_u32.wrapping_shl(irq);
+        self.if_[cpu as usize] |= bit;
+        self.update_irq(cpu);
+
+        if cpu == 1 && self.cpu_stop & CPU_STOP_SLEEP != 0 && self.ie[1] & bit != 0 {
+            self.cpu_stop &= !CPU_STOP_SLEEP;
+            self.cpu_stop |= CPU_STOP_WAKEUP;
+            // TODO(port): GPU.Restart3DFrame
+        }
+    }
+
+    pub fn clear_irq(&mut self, cpu: u32, irq: u32) {
+        self.if_[cpu as usize] &= !1_u32.wrapping_shl(irq);
+        self.update_irq(cpu);
+    }
+
+    pub fn set_irq2(&mut self, irq: u32) {
+        self.if2 |= 1_u32.wrapping_shl(irq);
+        self.update_irq(1);
+    }
+
+    pub fn clear_irq2(&mut self, irq: u32) {
+        self.if2 &= !1_u32.wrapping_shl(irq);
+        self.update_irq(1);
+    }
+
+    /// Whether a halted CPU should wake up.
+    #[must_use]
+    pub const fn halt_interrupted(&self, cpu: u32) -> bool {
+        if cpu == 0 && self.ime[0] & 0x1 == 0 {
+            return false;
+        }
+        self.if_[cpu as usize] & self.ie[cpu as usize] != 0
+            || (self.console_type == 1 && cpu != 0 && self.if2 & self.ie2 != 0)
+    }
+
+    pub const fn stop_cpu(&mut self, cpu: u32, mask: u32) {
+        if cpu != 0 {
+            self.cpu_stop |= mask << 16;
+            self.arm7.arm.halt(2);
+        } else {
+            self.cpu_stop |= mask;
+            self.arm9.arm.halt(2);
+        }
+    }
+
+    pub const fn resume_cpu(&mut self, cpu: u32, mask: u32) {
+        self.cpu_stop &= !(if cpu != 0 { mask << 16 } else { mask });
+    }
+
+    pub const fn gxfifo_stall(&mut self) {
+        if self.cpu_stop & CPU_STOP_GXSTALL != 0 {
+            return;
+        }
+        self.cpu_stop |= CPU_STOP_GXSTALL;
+        if self.cur_cpu == 1 {
+            self.arm9.arm.halt(2);
+        }
+        // TODO(port): else DMAs[0..4].StallIfRunning, DSi StallNDMAs
+    }
+
+    pub const fn gxfifo_unstall(&mut self) {
+        self.cpu_stop &= !CPU_STOP_GXSTALL;
+    }
+
+    pub const fn enter_sleep_mode(&mut self) {
+        if self.cpu_stop & CPU_STOP_SLEEP != 0 {
+            return;
+        }
+        self.cpu_stop |= CPU_STOP_SLEEP;
+        self.arm7.arm.halt(2);
+    }
+
+    #[must_use]
+    pub const fn pc(&self, cpu: u32) -> u32 {
+        if cpu != 0 { self.arm7.arm.r[15] } else { self.arm9.arm.r[15] }
+    }
+
+    // ---- Debugging ---------------------------
+
+    /// 0 = total, 1 = since the last such call, 2 = since the frame started.
+    pub const fn sys_clock_cycles(&mut self, num: u32) -> u64 {
+        match num {
+            1 => {
+                let last = self.last_sys_clock_cycles;
+                self.last_sys_clock_cycles = self.current_timestamp();
+                last
+            }
+            2 => self.current_timestamp().wrapping_sub(self.frame_start_timestamp),
+            _ => self.current_timestamp(),
+        }
+    }
+
+    /// Logs the string at `addr`, expanding no$gba's `%r0%`-style parameters.
+    pub fn nocash_print(&mut self, cpu: u32, addr: u32, append_newline: bool) {
+        const MAX_INPUT: u32 = 120;
+
+        // A string is at most `MAX_INPUT` long, however many commands it holds.
+        let mut pos = 0_u32;
+        let mut next = |nds: &mut Self| {
+            let at = addr.wrapping_add(pos);
+            pos = pos.wrapping_add(1);
+            let ch = if cpu != 0 { nds.arm7_read::<u8>(at) } else { nds.arm9_read::<u8>(at) };
+            (ch, pos >= MAX_INPUT)
+        };
+
+        let mut output = Vec::<u8>::new();
+        loop {
+            let (ch, mut done) = next(self);
+            if ch == b'%' {
+                let mut cmd = Vec::new();
+                while cmd.len() < 15 {
+                    let (ch, end) = next(self);
+                    done = end;
+                    if end || ch == b'%' {
+                        break;
+                    }
+                    cmd.push(ch);
+                }
+                output.extend_from_slice(self.nocash_param(cpu, &cmd).as_bytes());
+            } else if ch == 0 {
+                break;
+            } else {
+                output.push(ch);
+            }
+            if done {
+                break;
+            }
+        }
+        // The `log` crate ends every record with a newline.
+        let _ = append_newline;
+        debug!("{}", String::from_utf8_lossy(&output));
+    }
+
+    fn nocash_param(&mut self, cpu: u32, cmd: &[u8]) -> String {
+        let r = if cpu != 0 { &self.arm7.r } else { &self.arm9.r };
+        let reg = match cmd {
+            b"sp" => Some(13),
+            b"lr" => Some(14),
+            b"pc" => Some(15),
+            [b'r', num @ ..] => {
+                str::from_utf8(num).ok().and_then(|num| num.parse().ok()).filter(|r| *r < 16_usize)
+            }
+            _ => None,
+        };
+        if let Some(reg) = reg {
+            return format!("{:08X}", r[reg]);
+        }
+        match cmd {
+            b"frame" => self.num_frames.to_string(),
+            // TODO(port): "scanline", GPU.VCount
+            b"totalclks" => self.sys_clock_cycles(0).to_string(),
+            b"lastclks" => self.sys_clock_cycles(1).to_string(),
+            b"zeroclks" => {
+                self.sys_clock_cycles(1);
+                String::new()
+            }
+            _ => String::new(),
+        }
+    }
+
+    pub const fn monitor_arm9_jump(&mut self, _addr: u32) {
+        // TODO(port): set `running_game` at the cart header's entry point
+    }
+
+    // ---- Timers ------------------------------
+
+    fn handle_timer_overflow(&mut self, mut tid: usize) {
+        let timer = &mut self.timers[tid];
+        timer.counter = timer.counter.wrapping_add(u32::from(timer.reload) << 10);
+        self.timer_irq(tid);
+
+        // Count-up timers count the overflows of the one before them.
+        while tid & 0x3 != 3 {
+            tid = tid.wrapping_add(1);
+            let timer = &mut self.timers[tid];
+            if timer.cnt & 0x84 != 0x84 {
+                break;
+            }
+            timer.counter = timer.counter.wrapping_add(1 << 10);
+            if timer.counter >> 26 == 0 {
+                break;
+            }
+            timer.counter = u32::from(timer.reload) << 10;
+            self.timer_irq(tid);
+        }
+    }
+
+    fn timer_irq(&mut self, tid: usize) {
+        if self.timers[tid].cnt & (1 << 6) != 0 {
+            let tid = tid as u32;
+            self.set_irq(tid >> 2, IRQ_TIMER0.wrapping_add(tid & 0x3));
+        }
+    }
+
+    fn run_timer(&mut self, tid: usize, cycles: i32) {
+        let timer = &mut self.timers[tid];
+        let count = cycles.cast_unsigned().wrapping_shl(timer.cycle_shift);
+        timer.counter = timer.counter.wrapping_add(count);
+        while self.timers[tid].counter >> 26 != 0 {
+            self.timers[tid].counter = self.timers[tid].counter.wrapping_sub(1 << 26);
+            self.handle_timer_overflow(tid);
+        }
+    }
+
+    /// Brings a CPU's timers up to its current time.
+    pub fn run_timers(&mut self, cpu: u32) {
+        let now = if cpu == 0 {
+            self.arm9_timestamp.wrapping_shr(self.arm9_clock_shift)
+        } else {
+            self.arm7_timestamp
+        };
+        let i = cpu as usize;
+        let cycles = now.wrapping_sub(self.timer_timestamp[i]) as i32;
+
+        let mask = self.timer_check_mask[i];
+        for timer in 0..4_usize {
+            if mask.wrapping_shr(timer as u32) & 1 != 0 {
+                self.run_timer((i << 2) | timer, cycles);
+            }
+        }
+        self.timer_timestamp[i] = self.timer_timestamp[i].wrapping_add_signed(cycles.into());
+    }
+
+    pub fn timer_get_counter(&mut self, timer: usize) -> u16 {
+        self.run_timers((timer >> 2) as u32);
+        (self.timers[timer].counter >> 10) as u16
+    }
+
+    pub fn timer_start(&mut self, id: usize, cnt: u16) {
+        /// Counter units per cycle for prescalers 1, 64, 256 and 1024.
+        const CYCLE_SHIFTS: [u32; 4] = [10, 4, 2, 0];
+
+        let was_started = self.timers[id].cnt & (1 << 7) != 0;
+        self.run_timers((id >> 2) as u32);
+
+        let timer = &mut self.timers[id];
+        timer.cnt = cnt;
+        timer.cycle_shift = CYCLE_SHIFTS[(cnt & 0x03) as usize];
+        if !was_started && cnt & (1 << 7) != 0 {
+            timer.counter = u32::from(timer.reload) << 10;
+        }
+
+        let bit = 1_u8.wrapping_shl((id & 0x3) as u32);
+        if cnt & 0x84 == 0x80 {
+            self.timer_check_mask[id >> 2] |= bit;
+        } else {
+            self.timer_check_mask[id >> 2] &= !bit;
+        }
+    }
+
+    // ---- Maths hardware ----------------------
+
+    fn div_done(&mut self, _param: u32) {
+        self.div_cnt &= !0xC000;
+
+        if self.div_cnt & 0x0003 == 0 {
+            let num = (self.div_numerator as u32).cast_signed();
+            let den = (self.div_denominator as u32).cast_signed();
+            match (num.checked_div(den), num.checked_rem(den)) {
+                (Some(quotient), Some(remainder)) => {
+                    self.div_quotient = sign_extended(quotient);
+                    self.div_remainder = sign_extended(remainder);
+                }
+                _ if den == 0 => {
+                    // ±1, its upper half inverted
+                    self.div_quotient =
+                        if num < 0 { 0xFFFF_FFFF_0000_0001 } else { 0x0000_0000_FFFF_FFFF };
+                    self.div_remainder = sign_extended(num);
+                }
+                // -0x80000000 / -1; the remainder stays what it was
+                _ => self.div_quotient = 0x8000_0000,
+            }
+        } else {
+            let num = self.div_numerator.cast_signed();
+            let den = if self.div_cnt & 0x0003 == 2 {
+                self.div_denominator.cast_signed()
+            } else {
+                i64::from((self.div_denominator as u32).cast_signed())
+            };
+            let (quotient, remainder) = match (num.checked_div(den), num.checked_rem(den)) {
+                (Some(quotient), Some(remainder)) => (quotient, remainder),
+                _ if den == 0 => (if num < 0 { 1 } else { -1 }, num),
+                // the lowest number / -1
+                _ => (num, 0),
+            };
+            self.div_quotient = quotient.cast_unsigned();
+            self.div_remainder = remainder.cast_unsigned();
+        }
+
+        if self.div_denominator == 0 {
+            self.div_cnt |= 0x4000;
+        }
+    }
+
+    pub fn start_div(&mut self) {
+        self.cancel_event(EVENT_DIV);
+        self.div_cnt |= 0x8000;
+        let delay = if self.div_cnt & 0x3 == 0 { 18 } else { 34 };
+        self.schedule_event(EVENT_DIV, false, delay, 0, 0);
+    }
+
+    // melonDS computes it bit by bit; both give the integer part.
+    fn sqrt_done(&mut self, _param: u32) {
+        self.sqrt_cnt &= !0x8000;
+        let val =
+            if self.sqrt_cnt & 0x0001 != 0 { self.sqrt_val } else { self.sqrt_val & 0xFFFF_FFFF };
+        self.sqrt_res = val.isqrt() as u32;
+    }
+
+    pub fn start_sqrt(&mut self) {
+        self.cancel_event(EVENT_SQRT);
+        self.sqrt_cnt |= 0x8000;
+        self.schedule_event(EVENT_SQRT, false, 13, 0, 0);
+    }
+
+    // ---- ARM9 memory map ---------------------
+
+    // melonDS writes each access size out; the only differences are in IO and
+    // the buses narrower than 32 bits. Addresses need not be aligned.
+
+    pub fn arm9_read<T: BusWord>(&mut self, addr: u32) -> T {
+        let addr = T::align(addr);
+
+        if addr & 0xFFFF_F000 == 0xFFFF_0000 {
+            return unsafe { self.arm9_bios.region().read(addr) };
+        }
+
+        match addr & 0xFF00_0000 {
+            0x0200_0000 => return unsafe { self.main_ram_region().read(addr) },
+            0x0300_0000 if !self.swram_arm9.mem.is_null() => {
+                return unsafe { self.swram_arm9.read(addr) };
+            }
+            0x0400_0000 => return self.arm9_io_read(addr),
+            0x0500_0000 | 0x0600_0000 | 0x0700_0000 => {} // TODO(port): GPU
+            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
+            _ => debug!("unknown arm9 read{} {addr:08X}", size_of::<T>() << 3),
+        }
+        T::from_u32(0)
+    }
+
+    pub fn arm9_write<T: BusWord>(&mut self, addr: u32, val: T) {
+        let addr = T::align(addr);
+
+        // TODO(port): JIT.CheckAndInvalidate
+        match addr & 0xFF00_0000 {
+            0x0200_0000 => unsafe { self.main_ram_region().write(addr, val) },
+            0x0300_0000 => {
+                if !self.swram_arm9.mem.is_null() {
+                    unsafe { self.swram_arm9.write(addr, val) };
+                }
+            }
+            0x0400_0000 => self.arm9_io_write(addr, val),
+            0x0500_0000 | 0x0600_0000 | 0x0700_0000 => {} // TODO(port): GPU
+            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
+            _ => {
+                debug!("unknown arm9 write{} {addr:08X} {:X}", size_of::<T>() << 3, val.into());
+            }
+        }
+    }
+
+    /// The block behind `addr`, if it is plain memory.
+    #[must_use]
+    pub const fn arm9_get_mem_region(&self, addr: u32, write: bool) -> Option<MemRegion> {
+        match addr & 0xFF00_0000 {
+            0x0200_0000 => Some(self.main_ram_region()),
+            0x0300_0000 if !self.swram_arm9.mem.is_null() => Some(self.swram_arm9),
+            _ if addr & 0xFFFF_F000 == 0xFFFF_0000 && !write => Some(self.arm9_bios.region()),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    const fn main_ram_region(&self) -> MemRegion {
+        MemRegion { mem: self.main_ram.region().mem, mask: self.main_ram_mask }
+    }
+
+    // ---- ARM7 memory map ---------------------
+
+    /// Only code in the BIOS can read it, and its start only from there.
+    const fn arm7_bios_readable(&self, addr: u32) -> bool {
+        let pc = self.arm7.arm.r[15];
+        let prot = self.arm7_bios_prot as u32;
+        pc < ARM7_BIOS_SIZE as u32 && (addr >= prot || pc < prot)
+    }
+
+    /// What is at 03000000 for the ARM7.
+    #[inline(always)]
+    const fn arm7_lower_wram(&self) -> MemRegion {
+        if self.swram_arm7.mem.is_null() { self.arm7_wram.region() } else { self.swram_arm7 }
+    }
+
+    pub fn arm7_read<T: BusWord>(&mut self, addr: u32) -> T {
+        let addr = T::align(addr);
+
+        if addr < ARM7_BIOS_SIZE as u32 {
+            // TODO: check the boundary? is it 4000 or higher on regular DS?
+            if !self.arm7_bios_readable(addr) {
+                return T::from_u32(0xFFFF_FFFF);
+            }
+            return unsafe { self.arm7_bios.region().read(addr) };
+        }
+
+        match addr & 0xFF80_0000 {
+            0x0200_0000 | 0x0280_0000 => return unsafe { self.main_ram_region().read(addr) },
+            0x0300_0000 => return unsafe { self.arm7_lower_wram().read(addr) },
+            0x0380_0000 => return unsafe { self.arm7_wram.region().read(addr) },
+            0x0400_0000 => return self.arm7_io_read(addr),
+            0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
+            0x0600_0000 | 0x0680_0000 => {}         // TODO(port): GPU
+            0x0800_0000..=0x0A80_0000 => {}         // TODO(port): GBACartSlot
+            _ => {
+                debug!(
+                    "unknown arm7 read{} {addr:08X} {:08X}",
+                    size_of::<T>() << 3,
+                    self.arm7.r[15]
+                );
+            }
+        }
+        T::from_u32(0)
+    }
+
+    pub fn arm7_write<T: BusWord>(&mut self, addr: u32, val: T) {
+        let addr = T::align(addr);
+
+        // TODO(port): JIT.CheckAndInvalidate
+        match addr & 0xFF80_0000 {
+            0x0200_0000 | 0x0280_0000 => unsafe { self.main_ram_region().write(addr, val) },
+            0x0300_0000 => unsafe { self.arm7_lower_wram().write(addr, val) },
+            0x0380_0000 => unsafe { self.arm7_wram.region().write(addr, val) },
+            0x0400_0000 => self.arm7_io_write(addr, val),
+            0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
+            0x0600_0000 | 0x0680_0000 => {}         // TODO(port): GPU
+            0x0800_0000..=0x0A80_0000 => {}         // TODO(port): GBACartSlot
+            // The ARM7 BIOS itself writes there.
+            0x0000_0000 | 0x0080_0000 => {}
+            _ => debug!(
+                "unknown arm7 write{} {addr:08X} {:X} @ {:08X}",
+                size_of::<T>() << 3,
+                val.into(),
+                self.arm7.r[15]
+            ),
+        }
+    }
+
+    #[must_use]
+    pub const fn arm7_get_mem_region(&self, addr: u32, write: bool) -> Option<MemRegion> {
+        match addr & 0xFF80_0000 {
+            0x0200_0000 | 0x0280_0000 => Some(self.main_ram_region()),
+            // note on this, and why we can only cover it in one particular case:
+            // it is typical for games to map all shared WRAM to the ARM7
+            // then access all the WRAM as one contiguous block starting at 0x037F8000
+            // this case needs a bit of a hack to cover
+            // it's not really worth bothering anyway
+            0x0300_0000 if self.swram_arm7.mem.is_null() => Some(self.arm7_wram.region()),
+            0x0380_0000 => Some(self.arm7_wram.region()),
+            // BIOS. ARM7 PC has to be within range.
+            _ if addr < ARM7_BIOS_SIZE as u32 && !write && self.arm7_bios_readable(addr) => {
+                Some(self.arm7_bios.region())
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lets the ARM9 idle until `time` and runs the events up to it.
+    fn advance(nds: &mut Nds, time: u64) {
+        nds.arm9_timestamp = time << 1;
+        nds.run_system(time);
+    }
+
+    #[test]
+    fn division_results_and_delay() {
+        let cases: [(u16, u64, u64, u64, u64); 7] = [
+            (0, 0xFFFF_FFF9, 2, 0xFFFF_FFFF_FFFF_FFFD, 0xFFFF_FFFF_FFFF_FFFF), // -7 / 2
+            (0, 5, 0, 0x0000_0000_FFFF_FFFF, 5),
+            (0, 0xFFFF_FFFB, 0, 0xFFFF_FFFF_0000_0001, 0xFFFF_FFFF_FFFF_FFFB), // -5 / 0
+            (0, 0x8000_0000, 0xFFFF_FFFF, 0x8000_0000, 0x55), // keeps the remainder
+            (1, 0x1_0000_0000, 0x7_0000_0003, 0x5555_5555, 1),
+            (2, 1 << 63, u64::MAX, 1 << 63, 0),
+            (3, 10, 0, u64::MAX, 10),
+        ];
+        for (mode, num, den, quotient, remainder) in cases {
+            let mut nds = Nds::new_for_test();
+            nds.div_cnt = mode;
+            (nds.div_numerator, nds.div_denominator, nds.div_remainder) = (num, den, 0x55);
+            nds.start_div();
+            let (busy, done) = if mode == 0 { (17, 18) } else { (33, 34) };
+            advance(&mut nds, busy);
+            assert_eq!(nds.div_cnt, 0x8000 | mode, "still busy");
+            advance(&mut nds, done);
+            assert_eq!((nds.div_quotient, nds.div_remainder), (quotient, remainder), "mode {mode}");
+            assert_eq!(nds.div_cnt, mode | if den == 0 { 0x4000 } else { 0 });
+        }
+    }
+
+    #[test]
+    fn square_root() {
+        for (cnt, val, res) in [(0, 0xFFFF_FFFF_0000_0010, 4), (1, u64::MAX, u32::MAX), (1, 99, 9)]
+        {
+            let mut nds = Nds::new_for_test();
+            (nds.sqrt_cnt, nds.sqrt_val) = (cnt, val);
+            nds.start_sqrt();
+            advance(&mut nds, 13);
+            assert_eq!((nds.sqrt_cnt, nds.sqrt_res), (cnt, res));
+        }
+    }
+
+    #[test]
+    fn timers_cascade_and_interrupt() {
+        let mut nds = Nds::new_for_test();
+        nds.ime[0] = 1;
+        nds.ie[0] = 1 << IRQ_TIMER0.wrapping_add(1);
+        nds.timers[0].reload = 0xFFFF;
+        nds.timers[1].reload = 0xFFFE;
+        nds.timer_start(0, 0x80 | 1); // every 64 cycles
+        nds.timer_start(1, 0x80 | 0x40 | 0x04); // count-up, IRQ
+
+        nds.arm9_timestamp = 127 << 1;
+        nds.run_timers(0);
+        assert_eq!(nds.timer_get_counter(1), 0xFFFF);
+        assert!(!nds.arm9.irq);
+        nds.arm9_timestamp = 128 << 1;
+        nds.run_timers(0);
+        assert_eq!(nds.timer_get_counter(1), 0xFFFE);
+        assert!(nds.arm9.irq);
+    }
+
+    #[test]
+    fn shared_wram_mapping() {
+        let mut nds = Nds::new_for_test();
+        nds.map_shared_wram(0);
+        nds.arm9_write(0x0300_0000, 0x1111_u16);
+        nds.arm9_write(0x0300_4000, 0x2222_u16);
+        nds.arm7_write(0x0300_0000, 0x3333_u16); // its own WRAM
+        assert_eq!(nds.arm7_read::<u16>(0x0380_0000), 0x3333);
+
+        nds.map_shared_wram(1);
+        assert_eq!(nds.arm9_read::<u16>(0x0300_0000), 0x2222);
+        assert_eq!(nds.arm7_read::<u16>(0x0300_4000), 0x1111);
+        nds.map_shared_wram(3);
+        assert_eq!(nds.arm9_read::<u16>(0x0300_0000), 0);
+        assert_eq!(nds.arm7_read::<u16>(0x0300_4000), 0x2222);
+    }
+
+    #[test]
+    fn arm7_bios_is_protected() {
+        let mut nds = Nds::new_for_test();
+        nds.set_arm7_bios(&[0x12; ARM7_BIOS_SIZE]);
+        nds.arm7_bios_prot = 0x1204;
+        nds.arm7.r[15] = 0x2000;
+        assert_eq!(nds.arm7_read::<u32>(0x1200), u32::MAX);
+        assert_eq!(nds.arm7_read::<u32>(0x1204), 0x1212_1212);
+        nds.arm7.r[15] = 0x0200_0000;
+        assert_eq!(nds.arm7_read::<u8>(0x1204), 0xFF);
+    }
+
+    #[test]
+    fn keypad_interrupt() {
+        let mut nds = Nds::new_for_test();
+        nds.key_cnt = [0x4001, 0xC003]; // A; A and B
+        nds.set_key_mask(0xFFE);
+        assert_eq!(nds.if_, [1 << IRQ_KEYPAD, 0]);
+        nds.set_key_mask(0xFFC);
+        assert_eq!(nds.if_[1], 1 << IRQ_KEYPAD);
+    }
+
+    #[test]
+    fn halted_cpu_wakes_up_for_an_interrupt() {
+        let mut nds = Nds::new_for_test();
+        nds.ie = [1 << IRQ_RTC; 2];
+        nds.ime = [1; 2];
+        nds.arm9.halt(1);
+        nds.arm9.cpsr = 0x1F;
+        nds.arm9_target = 100;
+        nds.arm9.execute();
+        assert_eq!(nds.arm9_timestamp, 100, "slept through");
+
+        nds.set_irq(0, IRQ_RTC);
+        nds.arm9_target = 101;
+        nds.arm9.execute();
+        assert_eq!((nds.arm9.cpsr & 0xFF, nds.arm9.r_irq[2]), (0xD2, 0x1F));
+        assert_eq!(nds.arm9.halted, 0);
+    }
+
+    #[test]
+    fn savestate_round_trip() {
+        let mut nds = Nds::new_for_test();
+        nds.arm9_write(0x0200_1234, 0xCAFE_F00D_u32);
+        nds.map_shared_wram(2);
+        nds.arm9.cp15_write(0x910, 0x0300_000A);
+        nds.arm9.cp15_write(0x100, 0x0001_2078);
+        nds.arm9.r[5] = 77;
+        nds.start_sqrt();
+        let mut file = Savestate::new_saving();
+        assert!(nds.do_savestate(&mut file));
+        let state = file.finish().expect("saved");
+
+        let mut nds = Nds::new_for_test();
+        assert!(nds.do_savestate(&mut Savestate::new_loading(state)));
+        assert_eq!(nds.arm9_read::<u32>(0x0200_1234), 0xCAFE_F00D);
+        assert_eq!((nds.arm9.r[5], nds.arm9.dtcm_base, nds.wram_cnt), (77, 0x0300_0000, 2));
+        advance(&mut nds, 13);
+        assert_eq!(nds.sqrt_cnt, 0, "the event came along");
+    }
+}

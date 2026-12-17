@@ -1,0 +1,41 @@
+//! `Platform.h`: what the core asks of the frontend. Logging goes through
+//! `logging.rs` instead.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    /// Unspecified, not necessarily an error.
+    Unknown,
+    /// An external call to `Nds::stop`.
+    External,
+    /// It tried to enter GBA mode, which melonDS does not support.
+    GbaModeNotSupported,
+    /// An error in the emulated console.
+    BadExceptionRegion,
+    /// The console shut itself down normally.
+    PowerOff,
+}
+
+/// The frontend's callbacks; every method defaults to doing nothing.
+#[allow(unused_variables)]
+pub trait Platform {
+    /// No more frames should be requested.
+    fn signal_stop(&mut self, reason: StopReason) {}
+
+    /// The console changed its clock.
+    fn write_date_time(&mut self, date_time: DateTime) {}
+}
+
+/// A platform that ignores everything.
+pub struct NullPlatform;
+
+impl Platform for NullPlatform {}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DateTime {
+    pub year: i32,
+    pub month: i32,
+    pub day: i32,
+    pub hour: i32,
+    pub minute: i32,
+    pub second: i32,
+}
