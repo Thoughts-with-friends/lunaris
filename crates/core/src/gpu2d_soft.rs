@@ -1101,7 +1101,7 @@ mod tests {
         let drawn = |screen: &mut Screen, line| {
             let (pixels, _) = screen.draw(line);
             let mut xs = (0..256).filter(|x| pixels[*x] >> 24 == 0x10);
-            (xs.next(), xs.last())
+            (xs.next(), xs.next_back())
         };
         assert_eq!(drawn(&mut screen, 3), (None, None));
         assert_eq!(drawn(&mut screen, 4), (Some(104), Some(111)));

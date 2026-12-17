@@ -17,6 +17,8 @@
 pub mod arm;
 pub mod arm_interpreter;
 pub mod bitfield;
+#[cfg(test)]
+mod bus_script;
 mod cp15;
 pub mod crc32;
 pub mod dma;
@@ -28,6 +30,8 @@ pub mod gpu2d_soft;
 pub mod gpu3d;
 pub mod gpu3d_soft;
 mod gpu_color_op;
+#[cfg(test)]
+mod gpu_reference_tests;
 pub mod gpu_soft;
 mod logging;
 pub mod mem;

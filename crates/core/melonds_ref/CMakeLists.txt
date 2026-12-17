@@ -22,3 +22,6 @@ add_subdirectory("${MELONDS}" melonDS EXCLUDE_FROM_ALL)
 
 add_executable(cpu_reference cpu_reference.cpp platform.cpp)
 target_link_libraries(cpu_reference PRIVATE core)
+
+add_executable(bus_replay bus_replay.cpp platform.cpp)
+target_link_libraries(bus_replay PRIVATE core)

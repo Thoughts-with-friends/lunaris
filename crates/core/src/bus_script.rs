@@ -1,0 +1,148 @@
+//! Tests that compare the hardware with melonDS's: a script of bus accesses is
+//! run here with both CPUs halted, and what it sees is hashed.
+//!
+//! The expected hashes come from `melonds_ref/bus_replay.cpp`, which runs the
+//! same scripts on the original:
+//!
+//! ```text
+//! SCRIPT_DIR=<dir> cargo test -q -p melon_core reference
+//! bus_replay <dir>/<name>_*.bin > src/reference/<name>.txt
+//! ```
+//!
+//! With `SCRIPT_DIR` each test also writes everything it hashed, for comparing
+//! that with the output of `bus_replay -d`.
+
+use std::{fs, path::Path};
+
+use crate::nds::Nds;
+
+/// xorshift64
+pub struct Rng(pub u64);
+
+impl Rng {
+    pub fn new(seed: u32) -> Self {
+        Self(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(u64::from(seed).wrapping_add(1)))
+    }
+
+    pub const fn next(&mut self) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 32) as u32
+    }
+
+    /// `0..end`
+    pub fn below(&mut self, end: u32) -> u32 {
+        self.next().checked_rem(end).expect("not 0")
+    }
+
+    /// True once in `n`.
+    pub fn one_in(&mut self, n: u32) -> bool {
+        self.below(n) == 0
+    }
+
+    pub fn pick<T: Copy>(&mut self, vals: &[T]) -> T {
+        vals[self.below(vals.len() as u32) as usize]
+    }
+
+    /// `-range..=range`
+    pub fn around(&mut self, range: i32) -> i32 {
+        let width = range.cast_unsigned().wrapping_mul(2).wrapping_add(1);
+        self.below(width).cast_signed().wrapping_sub(range)
+    }
+}
+
+#[derive(Default)]
+pub struct BusScript {
+    ops: Vec<[u32; 3]>,
+}
+
+impl BusScript {
+    pub fn write8(&mut self, addr: u32, val: u32) {
+        self.ops.push([0, addr, val & 0xFF]);
+    }
+
+    pub fn write16(&mut self, addr: u32, val: u32) {
+        self.ops.push([1, addr, val & 0xFFFF]);
+    }
+
+    pub fn write32(&mut self, addr: u32, val: u32) {
+        self.ops.push([2, addr, val]);
+    }
+
+    pub fn read32(&mut self, addr: u32) {
+        self.ops.push([8, addr, 0]);
+    }
+
+    pub fn frame(&mut self) {
+        self.ops.push([12, 0, 0]);
+    }
+
+    /// The hash after each frame, and everything hashed.
+    fn run(&self) -> (Vec<u64>, Vec<u32>) {
+        let mut nds = Nds::new_for_test();
+        (nds.arm9.halted, nds.arm7.halted) = (1, 1);
+        nds.start();
+
+        let (mut frames, mut words) = (Vec::new(), Vec::new());
+        let (mut hash, mut hashed) = (0xCBF2_9CE4_8422_2325_u64, 0);
+        for &[op, addr, val] in &self.ops {
+            match op {
+                0 => nds.arm9_write(addr, val as u8),
+                1 => nds.arm9_write(addr, val as u16),
+                2 => nds.arm9_write(addr, val),
+                3 => nds.arm7_write(addr, val as u8),
+                4 => nds.arm7_write(addr, val as u16),
+                5 => nds.arm7_write(addr, val),
+                6 => words.push(nds.arm9_read::<u8>(addr).into()),
+                7 => words.push(nds.arm9_read::<u16>(addr).into()),
+                8 => words.push(nds.arm9_read(addr)),
+                9 => words.push(nds.arm7_read::<u8>(addr).into()),
+                10 => words.push(nds.arm7_read::<u16>(addr).into()),
+                11 => words.push(nds.arm7_read(addr)),
+                _ => {
+                    words.push(nds.run_frame());
+                    words.extend([nds.arm9_timestamp as u32, nds.arm7_timestamp as u32]);
+                    let screens = nds.gpu.framebuffers().expect("the software renderer");
+                    screens.iter().for_each(|screen| words.extend_from_slice(screen));
+                    for word in &words[hashed..] {
+                        hash = (hash ^ u64::from(*word)).wrapping_mul(0x0100_0000_01B3);
+                    }
+                    hashed = words.len();
+                    frames.push(hash);
+                }
+            }
+        }
+        (frames, words)
+    }
+}
+
+/// Runs `script(0)`, `script(1)`… against the lines of `expected`.
+///
+/// # Panics
+/// If a hash differs.
+pub fn compare(name: &str, count: u32, expected: &str, script: impl Fn(u32) -> BusScript) {
+    let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+    let dir = std::env::var_os("SCRIPT_DIR");
+    let mut lines = expected.lines();
+    let mut wrong = Vec::new();
+    // All of them take too long without optimisation.
+    let step = if cfg!(debug_assertions) && dir.is_none() { 8 } else { 1 };
+    for i in (0..count).step_by(step) {
+        let line = if i == 0 { lines.next() } else { lines.nth(step.wrapping_sub(1)) };
+        let script = script(i);
+        let (frames, words) = script.run();
+        if let Some(dir) = &dir {
+            let path = |ext| Path::new(dir).join(format!("{name}_{i:03}.{ext}"));
+            fs::write(path("bin"), bytes(script.ops.as_flattened())).expect("a writable directory");
+            fs::write(path("out"), bytes(&words)).expect("a writable directory");
+        }
+        let expected = line.unwrap_or_default().split_whitespace();
+        let expected: Vec<_> = expected.map(|hash| u64::from_str_radix(hash, 16)).collect();
+        let right = frames.iter().zip(&expected).take_while(|(a, b)| Ok(**a) == **b).count();
+        if right != frames.len() || right != expected.len() {
+            wrong.push((i, right));
+        }
+    }
+    assert!(wrong.is_empty(), "{name}: (script, frame) differing from melonDS: {wrong:?}");
+}

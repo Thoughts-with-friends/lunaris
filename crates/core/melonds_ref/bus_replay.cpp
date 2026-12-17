@@ -1,0 +1,101 @@
+// Replays the scripts written by ../src/bus_script.rs on melonDS, with both
+// CPUs halted, and prints the hashes seen by each script on one line.
+//
+// bus_replay <script>...            the hashes, for ../src/reference/*.txt
+// bus_replay -d <script> <out>      also writes everything hashed to <out>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <vector>
+#include "NDS.h"
+
+using namespace melonDS;
+
+// Some members are left uninitialised; have them start as 0.
+void* operator new(size_t len)
+{
+    if (void* mem = calloc(1, len)) return mem;
+    abort();
+}
+void operator delete(void* mem) noexcept { free(mem); }
+void operator delete(void* mem, size_t) noexcept { free(mem); }
+
+struct Replay
+{
+    std::unique_ptr<NDS> Nds;
+    FILE* Dump = nullptr;
+    u64 Hash = 0xCBF29CE484222325;
+
+    void Add(u32 word)
+    {
+        Hash = (Hash ^ word) * 0x100000001B3;
+        if (Dump) fwrite(&word, 4, 1, Dump);
+    }
+
+    void Frame()
+    {
+        Add(Nds->RunFrame());
+        Add((u32)Nds->ARM9Timestamp);
+        Add((u32)Nds->ARM7Timestamp);
+        void* screens[2];
+        Nds->GPU.GetFramebuffers(&screens[0], &screens[1]);
+        for (void* screen : screens)
+            for (u32 i = 0; i < 256 * 192; i++) Add(((u32*)screen)[i]);
+    }
+
+    void Op(u32 op, u32 addr, u32 val)
+    {
+        switch (op)
+        {
+        case 0: Nds->ARM9Write8(addr, val); break;
+        case 1: Nds->ARM9Write16(addr, val); break;
+        case 2: Nds->ARM9Write32(addr, val); break;
+        case 3: Nds->ARM7Write8(addr, val); break;
+        case 4: Nds->ARM7Write16(addr, val); break;
+        case 5: Nds->ARM7Write32(addr, val); break;
+        case 6: Add(Nds->ARM9Read8(addr)); break;
+        case 7: Add(Nds->ARM9Read16(addr)); break;
+        case 8: Add(Nds->ARM9Read32(addr)); break;
+        case 9: Add(Nds->ARM7Read8(addr)); break;
+        case 10: Add(Nds->ARM7Read16(addr)); break;
+        case 11: Add(Nds->ARM7Read32(addr)); break;
+        case 12:
+            Frame();
+            printf(" %016llX", (unsigned long long)Hash);
+            break;
+        default: abort();
+        }
+    }
+
+    void Run(const char* path)
+    {
+        FILE* file = fopen(path, "rb");
+        if (!file) { perror(path); exit(1); }
+        Nds = std::make_unique<NDS>();
+        Nds->SetARM9BIOS({});
+        Nds->SetARM7BIOS({});
+        Nds->MapSharedWRAM(3);
+        Nds->Reset();
+        Nds->ARM9.Halted = 1;
+        Nds->ARM7.Halted = 1;
+        Nds->Start();
+        u32 op[3];
+        while (fread(op, 4, 3, file) == 3) Op(op[0], op[1], op[2]);
+        fclose(file);
+        printf("\n");
+    }
+};
+
+int main(int argc, char** argv)
+{
+    if (argc == 4 && !strcmp(argv[1], "-d"))
+    {
+        FILE* dump = fopen(argv[3], "wb");
+        Replay {nullptr, dump}.Run(argv[2]);
+        fclose(dump);
+        return 0;
+    }
+    for (int i = 1; i < argc; i++) Replay {}.Run(argv[i]);
+}
