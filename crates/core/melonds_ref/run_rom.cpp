@@ -7,6 +7,7 @@
 #include <new>
 #include "NDS.h"
 #include "NDSCart.h"
+#include "Savestate.h"
 
 using namespace melonDS;
 
@@ -26,6 +27,23 @@ template <typename T> u64 Hash(u64 hash, const T* data, u32 len)
 }
 
 constexpr u64 HashStart = 0xCBF29CE484222325;
+
+std::unique_ptr<Savestate> SaveState(NDS& nds)
+{
+    auto state = std::make_unique<Savestate>();
+    Savestate& file = *state;
+    nds.DoSavestate(&file);
+    file.Finish();
+    fprintf(stderr, "state: %u bytes, %016llX\n", file.Length(),
+        (unsigned long long)Hash(HashStart, (u8*)file.Buffer(), file.Length()));
+    if (const char* path = getenv("SAVESTATE_FILE"))
+    {
+        FILE* out = fopen(path, "wb");
+        fwrite(file.Buffer(), 1, file.Length(), out);
+        fclose(out);
+    }
+    return state;
+}
 
 int main(int argc, char** argv)
 {
@@ -48,9 +66,18 @@ int main(int argc, char** argv)
     nds->SetupDirectBoot("rom.nds");
     nds->Start();
 
+    const char* stateframe = getenv("SAVESTATE_FRAME");
+    std::unique_ptr<Savestate> state;
+
     auto start = std::chrono::steady_clock::now();
     for (u32 frame = 0; frame < frames; frame++)
     {
+        if (stateframe && (u32)atoi(stateframe) == frame) state = SaveState(*nds);
+        if (stateframe && (u32)atoi(stateframe) + 30 == frame)
+        {
+            Savestate load(state->Buffer(), state->Length(), false);
+            if (load.Error || !nds->DoSavestate(&load)) { fprintf(stderr, "cannot load the state\n"); return 1; }
+        }
         u32 phase = frame % 120;
         nds->SetKeyMask(phase >= 20 && phase < 30 ? 0xFFE : phase >= 60 && phase < 70 ? 0xFF7 : 0xFFF);
         if (phase >= 90 && phase < 100) nds->TouchScreen(128, 96);

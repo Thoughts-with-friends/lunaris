@@ -6,6 +6,9 @@
 //! run_rom <rom> <frames> [<file> <frame>...]     also writes these frames
 //! ```
 //!
+//! With `SAVESTATE_FRAME` set, the state is saved before that frame and loaded
+//! back 30 frames later; its hash goes to stderr, and `SAVESTATE_FILE` gets it.
+//!
 //! The file gets both screens of each as 256x384 pixels of 4 bytes.
 
 use std::{fs, io::Write};
@@ -14,6 +17,7 @@ use melon_core::{
     nds::Nds,
     nds_cart::{NdsCartArgs, parse_rom},
     platform::NullPlatform,
+    savestate::Savestate,
 };
 
 fn hash(words: impl Iterator<Item = u32>) -> u64 {
@@ -37,6 +41,14 @@ fn input(nds: &mut Nds, frame: u32) {
     }
 }
 
+fn save_state(nds: &mut Nds) -> Result<Vec<u8>, &'static str> {
+    let mut file = Savestate::new_saving();
+    nds.do_savestate(&mut file);
+    let state = file.finish().ok_or("cannot save the state")?;
+    eprintln!("state: {} bytes, {:016X}", state.len(), hash(state.iter().copied().map(u32::from)));
+    Ok(state)
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [rom, frames, dump @ ..] = &args[..] else {
@@ -53,8 +65,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     nds.setup_direct_boot("rom.nds");
     nds.start();
 
+    let state_frame: Option<u32> =
+        std::env::var("SAVESTATE_FRAME").ok().map(|frame| frame.parse()).transpose()?;
+    let mut state = Vec::new();
+
     let start = std::time::Instant::now();
     for frame in 0..frames {
+        if state_frame == Some(frame) {
+            state = save_state(&mut nds)?;
+            if let Ok(path) = std::env::var("SAVESTATE_FILE") {
+                fs::write(path, &state)?;
+            }
+        } else if state_frame == frame.checked_sub(30)
+            && state_frame.is_some()
+            && !nds.do_savestate(&mut Savestate::new_loading(std::mem::take(&mut state)))
+        {
+            return Err("cannot load the state".into());
+        }
         input(&mut nds, frame);
         nds.run_frame();
 

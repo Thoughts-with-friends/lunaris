@@ -144,6 +144,7 @@ impl Rtc {
         file.var(&mut state.clock_adjust);
         file.var(&mut state.free_reg);
         file.var(&mut state.irq_flag);
+        file.var(&mut [0_u8; 2]); // melonDS saves the struct, with its padding
         file.var(&mut state.minute_count);
         file.var(&mut state.fout1);
         file.var(&mut state.fout2);

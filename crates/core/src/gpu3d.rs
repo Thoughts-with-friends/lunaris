@@ -754,7 +754,7 @@ impl Gpu3d {
             num_vertices: 0,
             num_polygons: 0,
             cur_ram_bank: 0,
-            render_polygon_ram: [0; POLYGON_RAM_SIZE as usize],
+            render_polygon_ram: [NONE; POLYGON_RAM_SIZE as usize],
             render_num_polygons: 0,
             flush_request: 0,
             flush_attributes: 0,
