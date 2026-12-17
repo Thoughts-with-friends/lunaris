@@ -15,6 +15,7 @@
 use std::{fs, path::Path};
 
 use crate::{
+    gba_cart::{GbaAddon, load_addon, parse_gba_rom},
     nds::Nds,
     nds_cart::{NdsCartArgs, parse_rom},
     spu::AudioInterpolation,
@@ -64,17 +65,41 @@ pub const INTERPOLATIONS: [AudioInterpolation; 5] = [
     AudioInterpolation::SnesGaussian,
 ];
 
+/// By melonDS's numbers, from 1 on.
+const GBA_ADDONS: [GbaAddon; 8] = [
+    GbaAddon::RamExpansion,
+    GbaAddon::RumblePak,
+    GbaAddon::SolarSensorBoktai1,
+    GbaAddon::SolarSensorBoktai2,
+    GbaAddon::SolarSensorBoktai3,
+    GbaAddon::MotionPakHomebrew,
+    GbaAddon::MotionPakRetail,
+    GbaAddon::GuitarGrip,
+];
+
 #[derive(Default)]
 pub struct BusScript {
     ops: Vec<[u32; 3]>,
     /// Whether to boot it directly, and the ROM.
     nds_rom: Option<(bool, Vec<u8>)>,
+    /// The ROM and its save memory.
+    gba_rom: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 impl BusScript {
     /// Starts with `rom` in the DS slot.
     pub fn insert_nds_rom(&mut self, rom: Vec<u8>, direct_boot: bool) {
         self.nds_rom = Some((direct_boot, rom));
+    }
+
+    /// Starts with `rom` in the GBA slot.
+    pub fn insert_gba_rom(&mut self, rom: Vec<u8>, sram: Vec<u8>) {
+        self.gba_rom = Some((rom, sram));
+    }
+
+    /// Replaces what is in the GBA slot with an accessory; 0 for none.
+    pub fn insert_gba_addon(&mut self, addon: u32) {
+        self.ops.push([18, addon, 0]);
     }
 
     /// The registers of both CPUs.
@@ -90,7 +115,7 @@ impl BusScript {
         self.ops.push([6, addr, 0]);
     }
 
-    /// The operations after the cartridge: op 15, its size, then its bytes.
+    /// The operations after the cartridges: op 15 or 17, the sizes, then the bytes.
     fn file(&self) -> Vec<u8> {
         let mut words = Vec::new();
         let mut rom: &[u8] = &[];
@@ -100,7 +125,18 @@ impl BusScript {
         }
         let ops = self.ops.as_flattened();
         let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
-        [bytes(&words), rom.into(), bytes(ops)].concat()
+        let gba = self.gba_rom.as_ref().map_or(Vec::new(), |(rom, sram)| {
+            [&bytes(&[17, rom.len() as u32, sram.len() as u32]), &rom[..], sram].concat()
+        });
+        [bytes(&words), rom.into(), gba, bytes(ops)].concat()
+    }
+
+    pub fn read16(&mut self, addr: u32) {
+        self.ops.push([7, addr, 0]);
+    }
+
+    pub fn read16_7(&mut self, addr: u32) {
+        self.ops.push([10, addr, 0]);
     }
 
     pub fn write8(&mut self, addr: u32, val: u32) {
@@ -159,6 +195,9 @@ impl BusScript {
                 nds.setup_direct_boot("test.nds");
             }
         }
+        if let Some((rom, sram)) = &self.gba_rom {
+            nds.set_gba_cart(Some(parse_gba_rom(rom, sram.clone()).expect("a valid ROM")));
+        }
         (nds.arm9.halted, nds.arm7.halted) = (1, 1);
         nds.start();
 
@@ -179,6 +218,10 @@ impl BusScript {
                 10 => words.push(nds.arm7_read::<u16>(addr).into()),
                 11 => words.push(nds.arm7_read(addr)),
                 14 => nds.spu.set_interpolation(INTERPOLATIONS[val as usize]),
+                18 => {
+                    let addon = addr.checked_sub(1).map(|i| GBA_ADDONS[i as usize]);
+                    nds.set_gba_cart(addon.map(load_addon));
+                }
                 16 => {
                     let (arm9, arm7) = (&nds.arm9, &nds.arm7);
                     for arm in [&arm9.arm, &arm7.arm] {

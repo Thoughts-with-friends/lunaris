@@ -25,6 +25,7 @@ pub mod dma;
 mod dma_timings;
 pub mod fifo;
 pub mod free_bios;
+pub mod gba_cart;
 pub mod gpu;
 pub mod gpu2d;
 pub mod gpu2d_soft;
@@ -53,3 +54,7 @@ pub mod spu;
 #[cfg(test)]
 mod spu_reference_tests;
 pub mod utils;
+pub mod wifi;
+pub mod wifi_ap;
+#[cfg(test)]
+mod wifi_reference_tests;

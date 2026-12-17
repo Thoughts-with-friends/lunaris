@@ -14,24 +14,6 @@ using namespace melonDS;
 constexpr u32 Chunks = 24;
 constexpr u32 Cases = 4096;
 
-// What lies on the bus besides memory is not under test.
-struct TestNDS : NDS
-{
-    static bool Skip(u32 addr) { return (addr >> 24) >= 0x04 && (addr >> 24) <= 0x0A; }
-    u8 ARM9Read8(u32 a) override { return Skip(a) ? 0 : NDS::ARM9Read8(a); }
-    u16 ARM9Read16(u32 a) override { return Skip(a) ? 0 : NDS::ARM9Read16(a); }
-    u32 ARM9Read32(u32 a) override { return Skip(a) ? 0 : NDS::ARM9Read32(a); }
-    void ARM9Write8(u32 a, u8 v) override { if (!Skip(a)) NDS::ARM9Write8(a, v); }
-    void ARM9Write16(u32 a, u16 v) override { if (!Skip(a)) NDS::ARM9Write16(a, v); }
-    void ARM9Write32(u32 a, u32 v) override { if (!Skip(a)) NDS::ARM9Write32(a, v); }
-    u8 ARM7Read8(u32 a) override { return Skip(a) ? 0 : NDS::ARM7Read8(a); }
-    u16 ARM7Read16(u32 a) override { return Skip(a) ? 0 : NDS::ARM7Read16(a); }
-    u32 ARM7Read32(u32 a) override { return Skip(a) ? 0 : NDS::ARM7Read32(a); }
-    void ARM7Write8(u32 a, u8 v) override { if (!Skip(a)) NDS::ARM7Write8(a, v); }
-    void ARM7Write16(u32 a, u16 v) override { if (!Skip(a)) NDS::ARM7Write16(a, v); }
-    void ARM7Write32(u32 a, u32 v) override { if (!Skip(a)) NDS::ARM7Write32(a, v); }
-};
-
 struct Rng
 {
     u64 S;
@@ -83,7 +65,7 @@ void SetupCP15(ARMv5& cpu, Rng& rng, u32 chunk)
 
 struct Runner
 {
-    TestNDS& Nds;
+    NDS& Nds;
     bool Trace;
     u64 Hash = 0xCBF29CE484222325;
 
@@ -191,7 +173,7 @@ struct Runner
 
 int main(int argc, char** argv)
 {
-    auto nds = std::make_unique<TestNDS>();
+    auto nds = std::make_unique<NDS>();
     if (argc == 3)
     {
         Runner {*nds, true}.Chunk(atoi(argv[1]), atoi(argv[2]));

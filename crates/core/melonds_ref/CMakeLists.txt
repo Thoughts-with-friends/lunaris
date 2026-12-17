@@ -25,3 +25,6 @@ target_link_libraries(cpu_reference PRIVATE core)
 
 add_executable(bus_replay bus_replay.cpp platform.cpp)
 target_link_libraries(bus_replay PRIVATE core)
+
+add_executable(run_rom run_rom.cpp platform.cpp)
+target_link_libraries(run_rom PRIVATE core)

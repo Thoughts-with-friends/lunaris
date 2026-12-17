@@ -11,6 +11,7 @@
 #include <vector>
 #include "NDS.h"
 #include "NDSCart.h"
+#include "GBACart.h"
 
 using namespace melonDS;
 
@@ -68,6 +69,15 @@ struct Replay
         Nds->Start();
     }
 
+    void InsertGBAROM(FILE* file, u32 len, u32 sramlen)
+    {
+        auto rom = std::make_unique<u8[]>(len);
+        auto sram = std::make_unique<u8[]>(sramlen);
+        if (fread(rom.get(), 1, len, file) != len) abort();
+        if (fread(sram.get(), 1, sramlen, file) != sramlen) abort();
+        Nds->SetGBACart(GBACart::ParseROM(std::move(rom), len, std::move(sram), sramlen));
+    }
+
     void CPURegisters()
     {
         for (ARM* arm : {(ARM*)&Nds->ARM9, (ARM*)&Nds->ARM7})
@@ -102,6 +112,9 @@ struct Replay
         case 13: AudioFrame(); break;
         case 14: Nds->SPU.SetInterpolation((AudioInterpolation)val); break;
         case 16: CPURegisters(); break;
+        case 18:
+            Nds->SetGBACart(addr ? GBACart::LoadAddon(addr, nullptr) : nullptr);
+            break;
         default: abort();
         }
     }
@@ -122,6 +135,7 @@ struct Replay
         while (fread(op, 4, 3, file) == 3)
         {
             if (op[0] == 15) InsertNDSROM(file, op[1], op[2]);
+            else if (op[0] == 17) InsertGBAROM(file, op[1], op[2]);
             else Op(op[0], op[1], op[2]);
         }
         fclose(file);

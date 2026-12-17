@@ -22,6 +22,7 @@ use crate::{
     dma::Dma,
     fifo::Fifo,
     free_bios,
+    gba_cart::{GbaCart, GbaCartSlot},
     gpu::Gpu,
     logging::{debug, error, info, warn},
     mem::{
@@ -37,6 +38,7 @@ use crate::{
     spi::SpiHost,
     spi_firmware::Firmware,
     spu::Spu,
+    wifi::Wifi,
 };
 
 pub const EVENT_LCD: usize = 0;
@@ -262,6 +264,8 @@ pub struct Nds {
     pub spi: SpiHost,
     pub rtc: Rtc,
     pub nds_cart_slot: NdsCartSlot,
+    pub gba_cart_slot: GbaCartSlot,
+    pub wifi: Wifi,
 
     _pin: PhantomPinned,
 }
@@ -372,6 +376,8 @@ impl Nds {
                 spi: SpiHost::new(ptr, Firmware::new(console_type)),
                 rtc: Rtc::new(ptr),
                 nds_cart_slot: NdsCartSlot::new(ptr, 0),
+                gba_cart_slot: GbaCartSlot::new(ptr),
+                wifi: Wifi::new(ptr),
                 _pin: PhantomPinned,
             },
         );
@@ -381,6 +387,7 @@ impl Nds {
         Spu::register_events(&mut nds);
         SpiHost::register_events(&mut nds);
         NdsCartSlot::register_events(&mut nds);
+        Wifi::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds.set_arm9_bios(&free_bios::NTR_ARM9);
         nds.set_arm7_bios(&free_bios::NTR_ARM7);
@@ -569,18 +576,25 @@ impl Nds {
         self.rcnt = 0;
 
         self.nds_cart_slot.reset();
-        // TODO(port): GBACartSlot
+        self.gba_cart_slot.reset();
         self.gpu.reset();
         self.spu.reset();
         self.mic.reset();
         self.spi.reset();
         self.rtc.reset();
-        // TODO(port): Wifi
+        self.wifi.reset();
     }
 
-    pub const fn start(&mut self) {
+    pub fn start(&mut self) {
         self.running = true;
-        // TODO(port): solar sensor stub, with the carts
+
+        if self.console_type == 0
+            && let Some(cart) = self.nds_cart_slot.cart()
+        {
+            // Copy the Nintendo logo from the NDS ROM to a stub GBA ROM, if there is one.
+            // Otherwise, the GBA cart won't be recognized.
+            self.gba_cart_slot.set_stub_logo(cart.common().header.nintendo_logo());
+        }
     }
 
     #[must_use]
@@ -702,18 +716,20 @@ impl Nds {
         self.arm9.do_savestate(file);
         self.arm7.do_savestate(file);
         self.nds_cart_slot.do_savestate(file);
-        // TODO(port): GBACartSlot
+        if self.console_type == 0 {
+            self.gba_cart_slot.do_savestate(file);
+        }
         self.gpu.do_savestate(file);
         self.spu.do_savestate(file);
         self.mic.do_savestate(file);
         self.spi.do_savestate(file);
         self.rtc.do_savestate(file);
-        // TODO(port): Wifi
+        self.wifi.do_savestate(file);
 
         if !file.saving() {
             self.gpu.set_power_cnt(self.power_control9);
             self.spu.set_power_cnt(self.power_control7 & 0x0001 != 0);
-            // TODO(port): Wifi.SetPowerCnt
+            self.wifi.set_power_cnt(self.power_control7 & 0x0002 != 0);
         }
 
         !file.error
@@ -758,6 +774,20 @@ impl Nds {
     pub fn set_nds_save(&mut self, save: &[u8]) {
         if !save.is_empty() {
             self.nds_cart_slot.set_save_memory(save);
+        }
+    }
+
+    /// Replaces what is in the GBA slot; `None` only ejects it. Does nothing on
+    /// the `DSi`, which has no such slot.
+    pub fn set_gba_cart(&mut self, cart: Option<Box<dyn GbaCart>>) {
+        if self.console_type == 0 {
+            self.gba_cart_slot.set_cart(cart);
+        }
+    }
+
+    pub fn set_gba_save(&mut self, save: &[u8]) {
+        if self.console_type == 0 && !save.is_empty() {
+            self.gba_cart_slot.set_save_memory(save);
         }
     }
 
@@ -898,7 +928,7 @@ impl Nds {
 
         self.power_control7 = 0x0001;
         self.spu.set_power_cnt(true);
-        // TODO(port): Wifi.SetPowerCnt(false)
+        self.wifi.set_power_cnt(false);
 
         // checkme
         self.rcnt = 0x8000;
@@ -1280,6 +1310,7 @@ impl Nds {
 
     fn set_gba_slot_timings(&mut self) {
         const N_TIMINGS: [u8; 4] = [10, 8, 6, 18];
+        const OPEN_BUS: [u16; 4] = [0xFE08, 0x0000, 0x0000, 0xFFFF];
 
         let cur_cpu = (self.ex_mem_cnt[0] >> 7) & 0x1;
         let cur_cnt = self.ex_mem_cnt[cur_cpu as usize];
@@ -1302,7 +1333,12 @@ impl Nds {
             self.set_arm7_region_timings(0x0A000, 0x0B000, MEM7_GBA_RAM, 8, ram_n, ram_n);
         }
 
-        // TODO(port): GBACartSlot.SetOpenBusDecay([0xFE08, 0, 0, 0xFFFF][(cur_cnt >> 2) & 3])
+        // this open-bus implementation is a rough way of simulating the way values
+        // lingering on the bus decay after a while, which is visible at higher waitstates
+        // for example, the Cartridge Construction Kit relies on this to determine that
+        // the GBA slot is empty
+        let decay = OPEN_BUS[((cur_cnt >> 2) & 0x3) as usize];
+        self.gba_cart_slot.set_open_bus_decay(decay);
     }
 
     // ---- Interrupts --------------------------
@@ -1680,6 +1716,80 @@ impl Nds {
         self.schedule_event(EVENT_SQRT, false, 13, 0, 0);
     }
 
+    // ---- 16-bit buses ------------------------
+
+    /// An access of any size to a bus that only has 16-bit ones.
+    #[inline(always)]
+    fn read_halves<T: BusWord>(addr: u32, mut read: impl FnMut(u32) -> u16) -> T {
+        T::from_u32(match size_of::<T>() {
+            1 => u32::from(read(addr & !1)).wrapping_shr((addr & 1) << 3),
+            2 => read(addr).into(),
+            _ => {
+                let low = u32::from(read(addr));
+                low | (u32::from(read(addr | 2)) << 16)
+            }
+        })
+    }
+
+    /// 8-bit writes have no effect.
+    #[inline(always)]
+    fn write_halves<T: BusWord>(addr: u32, val: T, mut write: impl FnMut(u32, u16)) {
+        let val = val.into();
+        match size_of::<T>() {
+            1 => debug!("8-bit write to a 16-bit bus {addr:08X} {val:02X}"),
+            2 => write(addr, val as u16),
+            _ => {
+                write(addr, val as u16);
+                write(addr | 2, (val >> 16) as u16);
+            }
+        }
+    }
+
+    /// Whether the GBA slot belongs to `cpu`.
+    const fn gba_slot_selected(&self, cpu: u16) -> bool {
+        (self.ex_mem_cnt[0] >> 7) & 1 == cpu
+    }
+
+    fn gba_slot_read<T: BusWord>(&mut self, cpu: u16, addr: u32) -> T {
+        if !self.gba_slot_selected(cpu) {
+            return T::from_u32(0); // deselected CPU is 00h-filled
+        }
+        let slot = &mut self.gba_cart_slot;
+        if addr & 0x0F00_0000 == 0x0A00_0000 {
+            let bytes = (0..size_of::<T>() as u32)
+                .map(|i| u32::from(slot.sram_read(addr | i)).wrapping_shl(i << 3));
+            return T::from_u32(bytes.fold(0, |val, byte| val | byte));
+        }
+        Self::read_halves(addr, |addr| slot.rom_read(addr))
+    }
+
+    fn gba_slot_write<T: BusWord>(&mut self, cpu: u16, addr: u32, val: T) {
+        if !self.gba_slot_selected(cpu) {
+            return; // deselected CPU, skip the write
+        }
+        let slot = &mut self.gba_cart_slot;
+        if addr & 0x0F00_0000 == 0x0A00_0000 {
+            for i in 0..size_of::<T>() as u32 {
+                slot.sram_write(addr | i, val.into().wrapping_shr(i << 3) as u8);
+            }
+        } else {
+            Self::write_halves(addr, val, |addr, val| slot.rom_write(addr, val));
+        }
+    }
+
+    fn wifi_read<T: BusWord>(&mut self, addr: u32) -> T {
+        if self.power_control7 & (1 << 1) == 0 {
+            return T::from_u32(0);
+        }
+        Self::read_halves(addr, |addr| self.wifi.read(addr))
+    }
+
+    fn wifi_write<T: BusWord>(&mut self, addr: u32, val: T) {
+        if self.power_control7 & (1 << 1) != 0 {
+            Self::write_halves(addr, val, |addr, val| self.wifi.write(addr, val));
+        }
+    }
+
     // ---- ARM9 memory map ---------------------
 
     // melonDS writes each access size out; the only differences are in IO and
@@ -1715,7 +1825,7 @@ impl Nds {
                     return self.gpu.read_oam(addr);
                 }
             }
-            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
+            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => return self.gba_slot_read(0, addr),
             _ => debug!("unknown arm9 read{} {addr:08X}", size_of::<T>() << 3),
         }
         T::from_u32(0)
@@ -1746,7 +1856,7 @@ impl Nds {
                     self.gpu.write_oam(addr, val);
                 }
             }
-            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
+            0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => self.gba_slot_write(0, addr, val),
             _ => {
                 debug!("unknown arm9 write{} {addr:08X} {:X}", size_of::<T>() << 3, val.into());
             }
@@ -1800,9 +1910,9 @@ impl Nds {
             0x0300_0000 => return unsafe { self.arm7_lower_wram().read(addr) },
             0x0380_0000 => return unsafe { self.arm7_wram.region().read(addr) },
             0x0400_0000 => return self.arm7_io_read(addr),
-            0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
+            0x0480_0000 if addr < 0x0481_0000 => return self.wifi_read(addr),
             0x0600_0000 | 0x0680_0000 => return self.gpu.read_vram_arm7(addr),
-            0x0800_0000..=0x0A80_0000 => {} // TODO(port): GBACartSlot
+            0x0800_0000..=0x0A80_0000 => return self.gba_slot_read(1, addr),
             _ => {
                 debug!(
                     "unknown arm7 read{} {addr:08X} {:08X}",
@@ -1823,9 +1933,9 @@ impl Nds {
             0x0300_0000 => unsafe { self.arm7_lower_wram().write(addr, val) },
             0x0380_0000 => unsafe { self.arm7_wram.region().write(addr, val) },
             0x0400_0000 => self.arm7_io_write(addr, val),
-            0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
+            0x0480_0000 if addr < 0x0481_0000 => self.wifi_write(addr, val),
             0x0600_0000 | 0x0680_0000 => self.gpu.write_vram_arm7(addr, val),
-            0x0800_0000..=0x0A80_0000 => {} // TODO(port): GBACartSlot
+            0x0800_0000..=0x0A80_0000 => self.gba_slot_write(1, addr, val),
             // The ARM7 BIOS itself writes there.
             0x0000_0000 | 0x0080_0000 => {}
             _ => debug!(

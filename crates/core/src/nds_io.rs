@@ -750,7 +750,7 @@ impl Nds {
         let change = self.power_control7 ^ val;
         self.power_control7 = val & 0x0003;
         self.spu.set_power_cnt(val & 0x0001 != 0);
-        // TODO(port): Wifi.SetPowerCnt(val & 2)
+        self.wifi.set_power_cnt(val & 0x0002 != 0);
         if change & 0x0002 != 0 {
             self.update_wifi_timings();
         }
