@@ -1,7 +1,9 @@
 # The Lunaris egui front end: gui/melon_egui's sources (same windows, menus,
-# panes and settings) built against `lunaris_melonds`, which puts this
-# repository's core behind the `melonds` API. Whatever the core lacks (the
-# OpenGL renderers) is reported as unavailable and disabled in the UI.
+# panes and settings) built against `melon_core_api`, which puts `melon_core`
+# (melonDS ported to Rust) behind the `melonds` API.
+# `lunaris_melonds` does the same for the previous core (`core/*`); to go back
+# to it, name it here and in gui/lunaris_melon_lan. Whatever the core lacks
+# (the OpenGL renderers) is reported as unavailable and disabled in the UI.
 #
 # The previous Lunaris-only front end is still in `src/` but not built
 # (`autobins = false`).
@@ -46,7 +48,7 @@ serde_json = "1.0.149"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 # The core behind the melonds API, and melon_lan built against it.
-melonds = { package = "lunaris_melonds", path = "../lunaris_melonds" }
+melonds = { package = "melon_core_api", path = "../melon_core_api" }
 melon_lan = { package = "lunaris_melon_lan", path = "../lunaris_melon_lan" }
 remote = { path = "../remote" }
 gilrs = "0.11"

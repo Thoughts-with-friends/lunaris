@@ -2375,8 +2375,8 @@ dependencies = [
  "indexmap",
  "log",
  "lunaris_melon_lan",
- "lunaris_melonds",
  "lunaris_rom_library",
+ "melon_core_api",
  "pollster 1.0.1",
  "remote",
  "rfd",
@@ -2411,7 +2411,7 @@ name = "lunaris_melon_lan"
 version = "0.11.0"
 dependencies = [
  "log",
- "lunaris_melonds",
+ "melon_core_api",
  "serde",
 ]
 
@@ -2485,6 +2485,13 @@ dependencies = [
  "log",
  "melon_blip_buf",
  "melon_fatfs",
+]
+
+[[package]]
+name = "melon_core_api"
+version = "0.11.0"
+dependencies = [
+ "melon_core",
 ]
 
 [[package]]

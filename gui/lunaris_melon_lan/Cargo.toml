@@ -1,4 +1,4 @@
-# gui/melon_lan's sources built against `lunaris_melonds` instead of the
+# gui/melon_lan's sources built against `melon_core_api` instead of the
 # melonDS bindings, for the Lunaris build of the melon_egui front end
 # (gui/egui). Same code, same wire format: a Lunaris console and a melonDS
 # console speak the same LAN protocol.
@@ -19,6 +19,6 @@ rust-version.workspace = true
 path = "../melon_lan/src/lib.rs"
 
 [dependencies]
-melonds = { package = "lunaris_melonds", path = "../lunaris_melonds" }
+melonds = { package = "melon_core_api", path = "../melon_core_api" }
 serde.workspace = true
 log = "0.4"

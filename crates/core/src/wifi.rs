@@ -632,6 +632,13 @@ impl Wifi {
         }
     }
 
+    /// `USTimestamp`: microseconds since the last reset, which local multiplayer
+    /// is timed by.
+    #[must_use]
+    pub const fn us_timestamp(&self) -> u64 {
+        self.us_timestamp
+    }
+
     pub fn set_power_cnt(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.update_power_on();
