@@ -17,10 +17,11 @@ use std::{
 };
 
 use crate::{
-    arm::{Armv4, Armv5},
+    arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
     fifo::Fifo,
+    free_bios,
     gpu::Gpu,
     logging::{debug, error, info, warn},
     mem::{
@@ -28,6 +29,8 @@ use crate::{
         HeapMem, MAIN_RAM_MAX_SIZE, MemRegion, SHARED_WRAM_SIZE, boxed_array,
     },
     mic::Mic,
+    nds_cart::{NdsCartSlot, common::Cart},
+    nds_header::read_u32_padded,
     platform::{Platform, StopReason},
     rtc::Rtc,
     savestate::Savestate,
@@ -258,6 +261,7 @@ pub struct Nds {
     pub mic: Mic,
     pub spi: SpiHost,
     pub rtc: Rtc,
+    pub nds_cart_slot: NdsCartSlot,
 
     _pin: PhantomPinned,
 }
@@ -277,7 +281,7 @@ const fn sign_extended(val: i32) -> u64 {
 }
 
 impl Nds {
-    /// A powered-off console without BIOS images; see [`Self::set_arm9_bios`],
+    /// A powered-off console with replacement BIOS images; see [`Self::set_arm9_bios`],
     /// [`Self::set_arm7_bios`] and [`Self::reset`].
     #[must_use]
     pub fn new(console_type: u32, platform: Box<dyn Platform>) -> Box<Self> {
@@ -367,6 +371,7 @@ impl Nds {
                 mic: Mic::new(ptr),
                 spi: SpiHost::new(ptr, Firmware::new(console_type)),
                 rtc: Rtc::new(ptr),
+                nds_cart_slot: NdsCartSlot::new(ptr, 0),
                 _pin: PhantomPinned,
             },
         );
@@ -375,7 +380,10 @@ impl Nds {
         Gpu::register_events(&mut nds);
         Spu::register_events(&mut nds);
         SpiHost::register_events(&mut nds);
+        NdsCartSlot::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
+        nds.set_arm9_bios(&free_bios::NTR_ARM9);
+        nds.set_arm7_bios(&free_bios::NTR_ARM7);
         nds
     }
 
@@ -388,6 +396,8 @@ impl Nds {
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Box<Self> {
         let mut nds = Self::new(0, Box::new(crate::platform::NullPlatform));
+        nds.set_arm9_bios(&[0; ARM9_BIOS_SIZE]);
+        nds.set_arm7_bios(&[0; ARM7_BIOS_SIZE]);
         nds.reset();
         nds
     }
@@ -558,7 +568,8 @@ impl Nds {
         self.key_cnt = [0; 2];
         self.rcnt = 0;
 
-        // TODO(port): NDSCartSlot, GBACartSlot
+        self.nds_cart_slot.reset();
+        // TODO(port): GBACartSlot
         self.gpu.reset();
         self.spu.reset();
         self.mic.reset();
@@ -690,7 +701,8 @@ impl Nds {
         }
         self.arm9.do_savestate(file);
         self.arm7.do_savestate(file);
-        // TODO(port): NDSCartSlot, GBACartSlot
+        self.nds_cart_slot.do_savestate(file);
+        // TODO(port): GBACartSlot
         self.gpu.do_savestate(file);
         self.spu.do_savestate(file);
         self.mic.do_savestate(file);
@@ -726,6 +738,178 @@ impl Nds {
     pub fn set_arm7_bios(&mut self, bios: &[u8; ARM7_BIOS_SIZE]) {
         self.arm7_bios.bytes_mut().copy_from_slice(bios);
         self.arm7_bios_native = crc32(bios, 0) == ARM7_BIOS_CRC32;
+    }
+
+    #[must_use]
+    pub const fn arm7_bios(&self) -> &[u8] {
+        self.arm7_bios.bytes()
+    }
+
+    // ---- Cartridges --------------------------
+
+    /// Replaces the DS cartridge; `None` only ejects it.
+    pub fn set_nds_cart(&mut self, cart: Option<Box<dyn Cart>>) {
+        self.nds_cart_slot.set_cart(cart);
+        // The existing cart will always be ejected;
+        // if cart is null, then that's equivalent to ejecting a cart
+        // without inserting a new one.
+    }
+
+    pub fn set_nds_save(&mut self, save: &[u8]) {
+        if !save.is_empty() {
+            self.nds_cart_slot.set_save_memory(save);
+        }
+    }
+
+    /// Whether the firmware cannot be used to boot.
+    #[must_use]
+    pub fn needs_direct_boot(&self) -> bool {
+        // DSi/3DS firmwares aren't bootable, neither is the generated firmware
+        // FreeBIOS requires direct boot (it can't boot firmware)
+        !self.spi.firmware_mem.firmware.is_bootable()
+            || !self.arm9_bios_native
+            || !self.arm7_bios_native
+    }
+
+    /// What the BIOS and the firmware do to memory and the protection unit.
+    fn setup_direct_boot_memory(&mut self, cart: &dyn Cart) {
+        const CP15_REGISTERS: [(u32, u32); 24] = [
+            (0x100, 0x0005_2078),
+            (0x200, 0x0000_0042),
+            (0x201, 0x0000_0042),
+            (0x300, 0x0000_0002),
+            (0x502, 0x1511_1011),
+            (0x503, 0x0510_0011),
+            (0x600, 0x0400_0033),
+            (0x601, 0x0400_0033),
+            (0x610, 0x0200_002B),
+            (0x611, 0x0200_002B),
+            (0x620, 0x0000_0000),
+            (0x621, 0x0000_0000),
+            (0x630, 0x0800_0035),
+            (0x631, 0x0800_0035),
+            (0x640, 0x0300_001B),
+            (0x641, 0x0300_001B),
+            (0x650, 0x0000_0000),
+            (0x651, 0x0000_0000),
+            (0x660, 0xFFFF_001D),
+            (0x661, 0xFFFF_001D),
+            (0x670, 0x027F_F017),
+            (0x671, 0x027F_F017),
+            (0x910, 0x0300_000A),
+            (0x911, 0x0000_0020),
+        ];
+
+        let cart = cart.common();
+        let (header, rom, cart_id) = (&cart.header, &cart.rom, cart.chip_id);
+        self.map_shared_wram(3);
+
+        // Copy the Nintendo logo from the NDS ROM header to the ARM9 BIOS if using FreeBIOS
+        // Games need this for DS<->GBA comm to work
+        if !self.arm9_bios_native {
+            let logo = header.nintendo_logo();
+            self.arm9_bios.bytes_mut()[0x20..][..logo.len()].copy_from_slice(logo);
+        }
+
+        // setup main RAM data
+
+        for i in (0..0x170).step_by(4) {
+            let word = read_u32_padded(rom, i as usize);
+            self.arm9_write(0x027F_FE00_u32.wrapping_add(i), word);
+        }
+
+        for base in [0x027F_F800_u32, 0x027F_FC00] {
+            self.arm9_write(base, cart_id);
+            self.arm9_write(base | 0x4, cart_id);
+            self.arm9_write(base | 0x8, header.header_crc16());
+            self.arm9_write(base | 0xA, header.secure_area_crc16());
+        }
+        self.arm9_write(0x027F_F850, 0x5835_u16);
+        self.arm9_write(0x027F_FC10, 0x5835_u16);
+        self.arm9_write(0x027F_FC30, 0xFFFF_u16);
+        self.arm9_write(0x027F_FC40, 0x0001_u16);
+
+        // load the ARM9 secure area
+        let (arm9_rom, arm9_ram) = (header.arm9_rom_offset(), header.arm9_ram_address());
+        let mut arm9_start = 0;
+        if (0x4000..0x8000).contains(&arm9_rom) {
+            let secure_area = self.nds_cart_slot.decrypt_secure_area();
+            for word in secure_area.as_chunks().0 {
+                self.arm9_write(arm9_ram.wrapping_add(arm9_start), u32::from_le_bytes(*word));
+                arm9_start = arm9_start.wrapping_add(4);
+            }
+        }
+
+        // CHECKME: firmware seems to load this in 0x200 byte chunks
+
+        for i in (arm9_start..header.arm9_size()).step_by(4) {
+            let word = read_u32_padded(rom, arm9_rom.wrapping_add(i) as usize);
+            self.arm9_write(arm9_ram.wrapping_add(i), word);
+        }
+        for i in (0..header.arm7_size()).step_by(4) {
+            let word = read_u32_padded(rom, header.arm7_rom_offset().wrapping_add(i) as usize);
+            self.arm7_write(header.arm7_ram_address().wrapping_add(i), word);
+        }
+
+        self.arm7_bios_prot = 0x1204;
+
+        self.spi.firmware_mem.setup_direct_boot();
+
+        for (id, val) in CP15_REGISTERS {
+            self.arm9.cp15_write(id, val);
+        }
+    }
+
+    /// Starts the game without the BIOS and the firmware. Does nothing without
+    /// a cartridge; call it after [`Self::reset`].
+    pub fn setup_direct_boot(&mut self, rom_name: &str) {
+        // melonDS reads the cart in the slot while changing the rest.
+        let this = NdsPtr(self);
+        let Some(cart) = this.nds_cart_slot.cart() else { return };
+        self.setup_direct_boot_memory(cart);
+        let header = &cart.common().header;
+        let (entry9, entry7) = (header.arm9_entry_address(), header.arm7_entry_address());
+
+        self.nds_cart_slot.setup_direct_boot(rom_name);
+
+        self.arm9.r[12] = entry9;
+        self.arm9.r[13] = 0x0300_2F7C;
+        self.arm9.r[14] = entry9;
+        self.arm9.r_irq[0] = 0x0300_3F80;
+        self.arm9.r_svc[0] = 0x0300_3FC0;
+
+        self.arm7.r[12] = entry7;
+        self.arm7.r[13] = 0x0380_FD80;
+        self.arm7.r[14] = entry7;
+        self.arm7.r_irq[0] = 0x0380_FF80;
+        self.arm7.r_svc[0] = 0x0380_FFC0;
+
+        self.arm9.jump_to(entry9, false);
+        self.arm7.jump_to(entry7, false);
+
+        self.set_ex_mem_cnt(0, 0xE880, 0xFFFF);
+        self.set_ex_mem_cnt(1, 0x0080, 0x00FF);
+
+        self.post_flag9 = 0x01;
+        self.post_flag7 = 0x01;
+
+        self.power_control9 = 0x820F;
+        self.gpu.set_power_cnt(self.power_control9);
+
+        self.power_control7 = 0x0001;
+        self.spu.set_power_cnt(true);
+        // TODO(port): Wifi.SetPowerCnt(false)
+
+        // checkme
+        self.rcnt = 0x8000;
+
+        // TODO CHECK ME
+        self.nds_cart_slot.write_spi_cnt(0, 0x8000, 0xFFFF);
+        self.nds_cart_slot.write_spi_cnt(1, 0x8000, 0xFFFF);
+
+        self.spu.set_bias(0x200);
+
+        self.set_wifi_wait_cnt(0x0030);
     }
 
     // ---- Scheduler ---------------------------
@@ -1036,7 +1220,10 @@ impl Nds {
             if (old ^ self.ex_mem_cnt[0]) & 0xFF != 0 {
                 self.set_gba_slot_timings();
             }
-            // TODO(port): NDSCartSlot.SetCPUSelect on bits 11 and, for the DSi, 10
+            if (old ^ self.ex_mem_cnt[0]) & (1 << 11) != 0 {
+                self.nds_cart_slot.set_cpu_select((self.ex_mem_cnt[0] >> 11) as u8 & 0x1);
+            }
+            // TODO(port): DSi, the second slot on bit 10
         } else {
             if mask & 0xFF == 0 {
                 return;
@@ -1298,8 +1485,16 @@ impl Nds {
         }
     }
 
-    pub const fn monitor_arm9_jump(&mut self, _addr: u32) {
-        // TODO(port): set `running_game` at the cart header's entry point
+    pub fn monitor_arm9_jump(&mut self, addr: u32) {
+        // checkme: can the entrypoint addr be THUMB?
+        // also TODO: make it work in DSi mode
+        if !self.running_game
+            && let Some(cart) = self.nds_cart_slot.cart()
+            && addr == cart.common().header.arm9_entry_address()
+        {
+            info!("Game is now booting");
+            self.running_game = true;
+        }
     }
 
     // ---- Timers ------------------------------
@@ -1665,7 +1860,6 @@ impl Nds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arm::ArmCpu;
 
     /// Both CPUs looping in main RAM.
     fn running_console() -> Box<Nds> {

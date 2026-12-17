@@ -14,7 +14,11 @@
 
 use std::{fs, path::Path};
 
-use crate::{nds::Nds, spu::AudioInterpolation};
+use crate::{
+    nds::Nds,
+    nds_cart::{NdsCartArgs, parse_rom},
+    spu::AudioInterpolation,
+};
 
 /// xorshift64
 pub struct Rng(pub u64);
@@ -63,9 +67,42 @@ pub const INTERPOLATIONS: [AudioInterpolation; 5] = [
 #[derive(Default)]
 pub struct BusScript {
     ops: Vec<[u32; 3]>,
+    /// Whether to boot it directly, and the ROM.
+    nds_rom: Option<(bool, Vec<u8>)>,
 }
 
 impl BusScript {
+    /// Starts with `rom` in the DS slot.
+    pub fn insert_nds_rom(&mut self, rom: Vec<u8>, direct_boot: bool) {
+        self.nds_rom = Some((direct_boot, rom));
+    }
+
+    /// The registers of both CPUs.
+    pub fn cpu_registers(&mut self) {
+        self.ops.push([16, 0, 0]);
+    }
+
+    pub fn read8_7(&mut self, addr: u32) {
+        self.ops.push([9, addr, 0]);
+    }
+
+    pub fn read8(&mut self, addr: u32) {
+        self.ops.push([6, addr, 0]);
+    }
+
+    /// The operations after the cartridge: op 15, its size, then its bytes.
+    fn file(&self) -> Vec<u8> {
+        let mut words = Vec::new();
+        let mut rom: &[u8] = &[];
+        if let Some((direct_boot, bytes)) = &self.nds_rom {
+            words.extend([15, bytes.len() as u32, u32::from(*direct_boot)]);
+            rom = bytes;
+        }
+        let ops = self.ops.as_flattened();
+        let bytes = |words: &[u32]| words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        [bytes(&words), rom.into(), bytes(ops)].concat()
+    }
+
     pub fn write8(&mut self, addr: u32, val: u32) {
         self.ops.push([0, addr, val & 0xFF]);
     }
@@ -114,6 +151,14 @@ impl BusScript {
     /// The hash after each frame, and everything hashed.
     fn run(&self) -> (Vec<u64>, Vec<u32>) {
         let mut nds = Nds::new_for_test();
+        if let Some((direct_boot, rom)) = &self.nds_rom {
+            let cart = parse_rom(rom.clone(), NdsCartArgs::default()).expect("a valid ROM");
+            nds.set_nds_cart(Some(cart));
+            nds.reset();
+            if *direct_boot {
+                nds.setup_direct_boot("test.nds");
+            }
+        }
         (nds.arm9.halted, nds.arm7.halted) = (1, 1);
         nds.start();
 
@@ -134,6 +179,13 @@ impl BusScript {
                 10 => words.push(nds.arm7_read::<u16>(addr).into()),
                 11 => words.push(nds.arm7_read(addr)),
                 14 => nds.spu.set_interpolation(INTERPOLATIONS[val as usize]),
+                16 => {
+                    let (arm9, arm7) = (&nds.arm9, &nds.arm7);
+                    for arm in [&arm9.arm, &arm7.arm] {
+                        words.extend(arm.r);
+                        words.extend([arm.cpsr, arm.r_irq[0], arm.r_svc[0]]);
+                    }
+                }
                 _ => {
                     let frame = nds.run_frame();
                     if op == 13 {
@@ -179,7 +231,7 @@ pub fn compare(name: &str, count: u32, expected: &str, script: impl Fn(u32) -> B
         let (frames, words) = script.run();
         if let Some(dir) = &dir {
             let path = |ext| Path::new(dir).join(format!("{name}_{i:03}.{ext}"));
-            fs::write(path("bin"), bytes(script.ops.as_flattened())).expect("a writable directory");
+            fs::write(path("bin"), script.file()).expect("a writable directory");
             fs::write(path("out"), bytes(&words)).expect("a writable directory");
         }
         let expected = line.unwrap_or_default().split_whitespace();

@@ -217,6 +217,13 @@ impl Nds {
         self.update_irq(CPU as u32);
     }
 
+    /// Sets bytes of the cartridge command, from 040001A8 to 040001AF.
+    fn write_rom_command<const CPU: usize>(&mut self, addr: u32, bytes: &[u8]) {
+        for (index, byte) in ((addr & 0x7) as usize..).zip(bytes) {
+            self.nds_cart_slot.write_rom_command(CPU, index, *byte);
+        }
+    }
+
     fn io_read8<const CPU: usize>(&mut self, addr: u32) -> u8 {
         match addr {
             0x0400_0004 | 0x0400_0005 => byte_at(self.gpu.disp_stat[CPU].into(), addr),
@@ -227,7 +234,9 @@ impl Nds {
 
             0x0400_0180 | 0x0400_0181 => byte_at(self.ipc_sync[CPU].into(), addr),
 
-            0x0400_01A0..=0x0400_01A7 => 0, // TODO(port): NDSCartSlot
+            0x0400_01A0 | 0x0400_01A1 => byte_at(self.nds_cart_slot.read_spi_cnt(CPU).into(), addr),
+            0x0400_01A2 => self.nds_cart_slot.read_spi_data(CPU),
+            0x0400_01A4..=0x0400_01A7 => byte_at(self.nds_cart_slot.read_rom_cnt(CPU), addr),
 
             0x0400_0208 => self.ime[CPU] as u8,
 
@@ -261,7 +270,10 @@ impl Nds {
             0x0400_0180 => self.ipc_sync[CPU],
             0x0400_0184 => self.ipc_fifo_status::<CPU>(),
 
-            0x0400_01A0..=0x0400_01A6 => 0, // TODO(port): NDSCartSlot
+            0x0400_01A0 => self.nds_cart_slot.read_spi_cnt(CPU),
+            0x0400_01A2 => self.nds_cart_slot.read_spi_data(CPU).into(),
+            0x0400_01A4 => low(self.nds_cart_slot.read_rom_cnt(CPU)),
+            0x0400_01A6 => high(self.nds_cart_slot.read_rom_cnt(CPU)),
 
             0x0400_0204 => self.ex_mem_cnt[CPU],
             0x0400_0208 => low(self.ime[CPU]),
@@ -297,14 +309,18 @@ impl Nds {
             0x0400_0180 => self.ipc_sync[CPU].into(),
             0x0400_0184 => self.ipc_fifo_status::<CPU>().into(),
 
-            0x0400_01A0 | 0x0400_01A4 => 0, // TODO(port): NDSCartSlot
+            0x0400_01A0 => set_high(
+                self.nds_cart_slot.read_spi_cnt(CPU).into(),
+                self.nds_cart_slot.read_spi_data(CPU).into(),
+            ),
+            0x0400_01A4 => self.nds_cart_slot.read_rom_cnt(CPU),
 
             0x0400_0208 => self.ime[CPU],
             0x0400_0210 => self.ie[CPU],
             0x0400_0214 => self.if_[CPU],
 
             0x0410_0000 => self.ipc_fifo_receive::<CPU>(),
-            0x0410_0010 => 0, // TODO(port): NDSCartSlot.ReadROMData
+            0x0410_0010 => self.nds_cart_slot.read_rom_data(CPU),
 
             _ if CPU == 0 => self.arm9_io_read32(addr),
             _ => self.arm7_io_read32(addr),
@@ -324,7 +340,15 @@ impl Nds {
             0x0400_0181 => self.write_ipc_sync::<CPU>(wide << 8),
             0x0400_0188 => self.ipc_fifo_send::<CPU>(u32::from_le_bytes([val; 4])),
 
-            0x0400_01A0..=0x0400_01AF => {} // TODO(port): NDSCartSlot
+            0x0400_01A0 => self.nds_cart_slot.write_spi_cnt(CPU, wide, 0x00FF),
+            0x0400_01A1 => self.nds_cart_slot.write_spi_cnt(CPU, wide << 8, 0xFF00),
+            0x0400_01A2 => self.nds_cart_slot.write_spi_data(CPU, val),
+            0x0400_01A4..=0x0400_01A7 => {
+                let shift = (addr & 0x3) << 3;
+                let mask = 0xFF_u32.wrapping_shl(shift);
+                self.nds_cart_slot.write_rom_cnt(CPU, u32::from(val).wrapping_shl(shift), mask);
+            }
+            0x0400_01A8..=0x0400_01AF => self.write_rom_command::<CPU>(addr, &[val]),
 
             0x0400_0208 => self.write_ime::<CPU>(val.into()),
 
@@ -360,7 +384,21 @@ impl Nds {
             0x0400_0184 => self.write_ipc_fifo_cnt::<CPU>(val),
             0x0400_0188 => self.ipc_fifo_send::<CPU>(set_high(val.into(), val)),
 
-            0x0400_01A0..=0x0400_01AE | 0x0400_01B8 | 0x0400_01BA => {} // TODO(port): NDSCartSlot
+            0x0400_01A0 => self.nds_cart_slot.write_spi_cnt(CPU, val, 0xFFFF),
+            0x0400_01A2 => self.nds_cart_slot.write_spi_data(CPU, val as u8),
+            0x0400_01A4 => self.nds_cart_slot.write_rom_cnt(CPU, val.into(), 0x0000_FFFF),
+            0x0400_01A6 => {
+                self.nds_cart_slot.write_rom_cnt(CPU, u32::from(val) << 16, 0xFFFF_0000);
+            }
+            0x0400_01A8..=0x0400_01AE => {
+                self.write_rom_command::<CPU>(addr, &val.to_le_bytes());
+            }
+            0x0400_01B8 => {
+                self.nds_cart_slot.write_key2_seed0(CPU, u64::from(val) << 32, 0x7F << 32);
+            }
+            0x0400_01BA => {
+                self.nds_cart_slot.write_key2_seed1(CPU, u64::from(val) << 32, 0x7F << 32);
+            }
 
             0x0400_0204 => self.set_ex_mem_cnt(CPU as u32, val, 0xFFFF),
 
@@ -401,13 +439,22 @@ impl Nds {
             0x0400_0184 => self.write_ipc_fifo_cnt::<CPU>(low(val)),
             0x0400_0188 => self.ipc_fifo_send::<CPU>(val),
 
-            0x0400_01A0..=0x0400_01B4 => {} // TODO(port): NDSCartSlot
+            0x0400_01A0 => {
+                self.nds_cart_slot.write_spi_cnt(CPU, low(val), 0xFFFF);
+                self.nds_cart_slot.write_spi_data(CPU, high(val) as u8);
+            }
+            0x0400_01A4 => self.nds_cart_slot.write_rom_cnt(CPU, val, 0xFFFF_FFFF),
+            0x0400_01A8 | 0x0400_01AC => {
+                self.write_rom_command::<CPU>(addr, &val.to_le_bytes());
+            }
+            0x0400_01B0 => self.nds_cart_slot.write_key2_seed0(CPU, val.into(), 0xFFFF_FFFF),
+            0x0400_01B4 => self.nds_cart_slot.write_key2_seed1(CPU, val.into(), 0xFFFF_FFFF),
 
             0x0400_0208 => self.write_ime::<CPU>(val),
             0x0400_0210 => self.write_ie::<CPU>(val),
             0x0400_0214 => self.write_if::<CPU>(val),
 
-            0x0410_0010 => {} // TODO(port): NDSCartSlot.WriteROMData
+            0x0410_0010 => self.nds_cart_slot.write_rom_data(CPU, val, 0xFFFF_FFFF),
 
             _ if CPU == 0 => self.arm9_io_write32(addr, val),
             _ => self.arm7_io_write32(addr, val),

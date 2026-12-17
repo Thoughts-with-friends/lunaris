@@ -188,7 +188,8 @@ impl Dma {
         if self.start_mode & 0x7 == 0 {
             self.start();
         } else if matches!(self.start_mode, DMA_CART | DMA7_CART) {
-            // TODO(port): NDSCartSlots[0].CheckDMA(cpu)
+            let mut nds = self.nds;
+            nds.nds_cart_slot.check_dma(self.cpu as usize);
         } else if self.start_mode == DMA_GXFIFO {
             let mut nds = self.nds;
             nds.gpu.gpu3d.check_fifo_dma();
@@ -423,7 +424,7 @@ impl Dma {
         nds.resume_cpu(self.cpu, stop_mask);
 
         if matches!(self.start_mode, DMA_CART | DMA7_CART) {
-            // TODO(port): NDSCartSlots[0].CheckDMA(cpu)
+            nds.nds_cart_slot.check_dma(self.cpu as usize);
         }
     }
 }

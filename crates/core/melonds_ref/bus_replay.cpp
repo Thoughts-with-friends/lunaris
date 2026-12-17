@@ -10,6 +10,7 @@
 #include <new>
 #include <vector>
 #include "NDS.h"
+#include "NDSCart.h"
 
 using namespace melonDS;
 
@@ -55,6 +56,29 @@ struct Replay
         printf(" %016llX", (unsigned long long)Hash);
     }
 
+    void InsertNDSROM(FILE* file, u32 len, bool directboot)
+    {
+        auto rom = std::make_unique<u8[]>(len);
+        if (fread(rom.get(), 1, len, file) != len) abort();
+        Nds->SetNDSCart(NDSCart::ParseROM(std::move(rom), len));
+        Nds->Reset();
+        if (directboot) Nds->SetupDirectBoot("test.nds");
+        Nds->ARM9.Halted = 1;
+        Nds->ARM7.Halted = 1;
+        Nds->Start();
+    }
+
+    void CPURegisters()
+    {
+        for (ARM* arm : {(ARM*)&Nds->ARM9, (ARM*)&Nds->ARM7})
+        {
+            for (u32 reg : arm->R) Add(reg);
+            Add(arm->CPSR);
+            Add(arm->R_IRQ[0]);
+            Add(arm->R_SVC[0]);
+        }
+    }
+
     void Op(u32 op, u32 addr, u32 val)
     {
         switch (op)
@@ -77,6 +101,7 @@ struct Replay
             break;
         case 13: AudioFrame(); break;
         case 14: Nds->SPU.SetInterpolation((AudioInterpolation)val); break;
+        case 16: CPURegisters(); break;
         default: abort();
         }
     }
@@ -94,7 +119,11 @@ struct Replay
         Nds->ARM7.Halted = 1;
         Nds->Start();
         u32 op[3];
-        while (fread(op, 4, 3, file) == 3) Op(op[0], op[1], op[2]);
+        while (fread(op, 4, 3, file) == 3)
+        {
+            if (op[0] == 15) InsertNDSROM(file, op[1], op[2]);
+            else Op(op[0], op[1], op[2]);
+        }
         fclose(file);
         printf("\n");
     }

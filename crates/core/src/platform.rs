@@ -29,6 +29,9 @@ pub trait Platform {
     /// The console changed its firmware, at `offset` or after it.
     fn write_firmware(&mut self, firmware: &Firmware, offset: usize) {}
 
+    /// The cartridge changed `len` bytes of its save memory from `offset` on.
+    fn write_nds_save(&mut self, save: &[u8], offset: usize, len: usize) {}
+
     fn mic_start(&mut self) {}
     fn mic_stop(&mut self) {}
 
