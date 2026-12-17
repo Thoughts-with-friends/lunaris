@@ -3,6 +3,8 @@
 
 use std::ptr;
 
+use crate::gpu::VramWord;
+
 pub const MAIN_RAM_MAX_SIZE: usize = 0x100_0000;
 pub const SHARED_WRAM_SIZE: usize = 0x8000;
 pub const ARM7_WRAM_SIZE: usize = 0x1_0000;
@@ -15,7 +17,7 @@ pub const ARM7_BIOS_CRC32: u32 = 0x1280_F0D5;
 pub const ARM9_BIOS_CRC32: u32 = 0x2AB2_3573;
 
 /// What the CPUs read and write at once; little-endian in memory.
-pub trait BusWord: Copy + Into<u32> {
+pub trait BusWord: VramWord + Into<u32> {
     /// Keeps the low bits.
     fn from_u32(val: u32) -> Self;
     /// `addr` without the bits below this size.

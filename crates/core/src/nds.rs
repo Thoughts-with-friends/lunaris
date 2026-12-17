@@ -9,8 +9,7 @@
 //!     run_system()                events that are due
 //! ```
 //!
-//! TODO(port): `RunFrame`, which needs the GPU, and everything else marked
-//! below with the component it waits for.
+//! What is marked TODO(port) below waits for the component it names.
 
 use std::{
     marker::PhantomPinned,
@@ -22,6 +21,7 @@ use crate::{
     crc32::crc32,
     dma::Dma,
     fifo::Fifo,
+    gpu::Gpu,
     logging::{debug, error, info, warn},
     mem::{
         ARM7_BIOS_CRC32, ARM7_BIOS_SIZE, ARM7_WRAM_SIZE, ARM9_BIOS_CRC32, ARM9_BIOS_SIZE, BusWord,
@@ -230,13 +230,10 @@ pub struct Nds {
     pub key_cnt: [u16; 2],
     pub rcnt: u16,
 
-    pub ipc_sync9: u16,
-    pub ipc_sync7: u16,
-    pub ipc_fifo_cnt9: u16,
-    pub ipc_fifo_cnt7: u16,
-    /// FIFO in which the ARM9 writes
-    pub ipc_fifo9: Fifo<u32, 16>,
-    pub ipc_fifo7: Fifo<u32, 16>,
+    pub ipc_sync: [u16; 2],
+    pub ipc_fifo_cnt: [u16; 2],
+    /// By the CPU that writes to it.
+    pub ipc_fifo: [Fifo<u32, 16>; 2],
 
     pub div_cnt: u16,
     pub div_numerator: u64,
@@ -252,6 +249,7 @@ pub struct Nds {
 
     pub arm9: Armv5,
     pub arm7: Armv4,
+    pub gpu: Gpu,
     pub rtc: Rtc,
 
     _pin: PhantomPinned,
@@ -342,12 +340,9 @@ impl Nds {
                 key_input: 0,
                 key_cnt: [0; 2],
                 rcnt: 0,
-                ipc_sync9: 0,
-                ipc_sync7: 0,
-                ipc_fifo_cnt9: 0,
-                ipc_fifo_cnt7: 0,
-                ipc_fifo9: Fifo::default(),
-                ipc_fifo7: Fifo::default(),
+                ipc_sync: [0; 2],
+                ipc_fifo_cnt: [0; 2],
+                ipc_fifo: [Fifo::default(), Fifo::default()],
                 div_cnt: 0,
                 div_numerator: 0,
                 div_denominator: 0,
@@ -360,14 +355,22 @@ impl Nds {
                 running_game: false,
                 arm9: Armv5::new(ptr),
                 arm7: Armv4::new(ptr),
+                gpu: Gpu::new(ptr),
                 rtc: Rtc::new(ptr),
                 _pin: PhantomPinned,
             },
         );
         nds.register_event_funcs(EVENT_DIV, &[Self::div_done]);
         nds.register_event_funcs(EVENT_SQRT, &[Self::sqrt_done]);
+        Gpu::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds
+    }
+
+    /// What the components have.
+    #[cfg(test)]
+    pub(crate) const fn test_ptr(&mut self) -> NdsPtr {
+        NdsPtr(self)
     }
 
     #[cfg(test)]
@@ -509,12 +512,11 @@ impl Nds {
 
         self.arm7_bios_prot = 0;
 
-        self.ipc_sync9 = 0;
-        self.ipc_sync7 = 0;
-        self.ipc_fifo_cnt9 = 0;
-        self.ipc_fifo_cnt7 = 0;
-        self.ipc_fifo9.clear();
-        self.ipc_fifo7.clear();
+        self.ipc_sync = [0; 2];
+        self.ipc_fifo_cnt = [0; 2];
+        for fifo in &mut self.ipc_fifo {
+            fifo.clear();
+        }
 
         self.div_cnt = 0;
         self.sqrt_cnt = 0;
@@ -544,7 +546,9 @@ impl Nds {
         self.key_cnt = [0; 2];
         self.rcnt = 0;
 
-        // TODO(port): GPU, NDSCartSlot, GBACartSlot, SPU, Mic, SPI; Wifi after the RTC
+        // TODO(port): NDSCartSlot, GBACartSlot
+        self.gpu.reset();
+        // TODO(port): SPU, Mic, SPI; Wifi after the RTC
         self.rtc.reset();
     }
 
@@ -571,7 +575,8 @@ impl Nds {
         }
         self.running = false;
         self.platform.signal_stop(reason);
-        // TODO(port): GPU.Stop, SPU.Stop, Mic.StopAll
+        self.gpu.stop();
+        // TODO(port): SPU.Stop, Mic.StopAll
     }
 
     /// Saves or loads everything, returning whether that worked.
@@ -606,12 +611,11 @@ impl Nds {
 
         file.var(&mut self.arm7_bios_prot);
 
-        file.var(&mut self.ipc_sync9);
-        file.var(&mut self.ipc_sync7);
-        file.var(&mut self.ipc_fifo_cnt9);
-        file.var(&mut self.ipc_fifo_cnt7);
-        self.ipc_fifo9.do_savestate(file);
-        self.ipc_fifo7.do_savestate(file);
+        file.var(&mut self.ipc_sync);
+        file.var(&mut self.ipc_fifo_cnt);
+        for fifo in &mut self.ipc_fifo {
+            fifo.do_savestate(file);
+        }
 
         file.var(&mut self.div_cnt);
         file.var(&mut self.sqrt_cnt);
@@ -670,8 +674,15 @@ impl Nds {
         }
         self.arm9.do_savestate(file);
         self.arm7.do_savestate(file);
-        // TODO(port): NDSCartSlot, GBACartSlot, GPU, SPU, Mic, SPI; Wifi after the RTC
+        // TODO(port): NDSCartSlot, GBACartSlot
+        self.gpu.do_savestate(file);
+        // TODO(port): SPU, Mic, SPI; Wifi after the RTC
         self.rtc.do_savestate(file);
+
+        if !file.saving() {
+            self.gpu.set_power_cnt(self.power_control9);
+            // TODO(port): SPU.SetPowerCnt, Wifi.SetPowerCnt
+        }
 
         !file.error
     }
@@ -818,6 +829,122 @@ impl Nds {
         self.sched_list_mask &= !1_u32.wrapping_shl(id as u32);
     }
 
+    // ---- Frames ------------------------------
+
+    /// Runs until the GPU finishes a frame, or the console stops. Returns the
+    /// number of scanlines.
+    pub fn run_frame(&mut self) -> u32 {
+        self.frame_start_timestamp = self.sys_timestamp;
+
+        self.gpu.total_scanlines = 0;
+
+        self.lag_frame_flag = true;
+        while self.running {
+            if self.cpu_stop & CPU_STOP_SLEEP != 0 {
+                self.run_sleep();
+            } else {
+                if self.cpu_stop & CPU_STOP_WAKEUP == 0 {
+                    self.gpu.start_frame();
+                }
+                self.cpu_stop &= !CPU_STOP_WAKEUP;
+
+                while self.running && self.gpu.total_scanlines == 0 {
+                    self.run_iteration();
+                    if self.cpu_stop & CPU_STOP_SLEEP != 0 {
+                        break;
+                    }
+                }
+            }
+
+            if self.gpu.total_scanlines != 0 {
+                break;
+            }
+        }
+
+        // TODO(port): SPU.BufferAudio
+
+        // In the context of TASes, frame count is traditionally the primary measure of emulated time,
+        // so it needs to be tracked even if NDS is powered off.
+        self.num_frames = self.num_frames.wrapping_add(1);
+        if self.lag_frame_flag {
+            self.num_lag_frames = self.num_lag_frames.wrapping_add(1);
+        }
+
+        if self.running { self.gpu.total_scanlines.into() } else { 263 }
+    }
+
+    /// we are running in sleep mode
+    /// we still need to run the RTC during this mode
+    /// we also keep outputting audio, so that frontends using audio sync don't skyrocket to 1000+FPS
+    fn run_sleep(&mut self) {
+        let frametarget = self.sys_timestamp.wrapping_add(560_190);
+        while self.running && self.sys_timestamp < frametarget {
+            let target = self.next_target_sleep().min(frametarget);
+
+            self.arm9_timestamp = target.wrapping_shl(self.arm9_clock_shift);
+            self.arm7_timestamp = target;
+            self.timer_timestamp = [target; 2];
+            self.gpu.gpu3d.timestamp = target;
+            self.run_system_sleep(target);
+
+            if self.cpu_stop & CPU_STOP_SLEEP == 0 {
+                break;
+            }
+        }
+
+        if self.sys_timestamp >= frametarget {
+            self.gpu.blank_frame();
+        }
+    }
+
+    /// Both CPUs up to the next event.
+    fn run_iteration(&mut self) {
+        let target = self.next_target();
+        self.arm9_target = target.wrapping_shl(self.arm9_clock_shift);
+        self.cur_cpu = 0;
+
+        if self.cpu_stop & CPU_STOP_GXSTALL != 0 {
+            // GXFIFO stall
+            let cycles = u64::from(self.gpu.gpu3d.cycles_to_run_for().cast_unsigned());
+            self.arm9_timestamp = self
+                .arm9_timestamp
+                .wrapping_add(cycles.wrapping_shl(self.arm9_clock_shift))
+                .min(self.arm9_target);
+        } else if self.cpu_stop & CPU_STOP_DMA9 != 0 {
+            for i in 0..4 {
+                if i == 0 || self.cpu_stop & CPU_STOP_GXSTALL == 0 {
+                    self.dmas[i].run();
+                }
+            }
+            // TODO(port): DSi RunNDMAs(0)
+        } else {
+            self.arm9.execute();
+        }
+
+        self.run_timers(0);
+        self.gpu.gpu3d.run();
+
+        let target = self.arm9_timestamp.wrapping_shr(self.arm9_clock_shift);
+        self.cur_cpu = 1;
+
+        while self.arm7_timestamp < target {
+            self.arm7_target = target; // might be changed by a reschedule
+
+            if self.cpu_stop & CPU_STOP_DMA7 != 0 {
+                for dma in &mut self.dmas[4..] {
+                    dma.run();
+                }
+                // TODO(port): DSi RunNDMAs(1)
+            } else {
+                self.arm7.execute();
+            }
+
+            self.run_timers(1);
+        }
+
+        self.run_system(target);
+    }
+
     // ---- Keys --------------------------------
 
     fn check_key_irq(&mut self, cpu: u32, old_key: u32, new_key: u32) {
@@ -913,7 +1040,7 @@ impl Nds {
         };
     }
 
-    fn update_wifi_timings(&mut self) {
+    pub(crate) fn update_wifi_timings(&mut self) {
         const N_TIMINGS: [u8; 4] = [10, 8, 6, 18];
         if self.power_control7 & 0x0002 != 0 {
             let val = self.wifi_wait_cnt;
@@ -985,7 +1112,7 @@ impl Nds {
         if cpu == 1 && self.cpu_stop & CPU_STOP_SLEEP != 0 && self.ie[1] & bit != 0 {
             self.cpu_stop &= !CPU_STOP_SLEEP;
             self.cpu_stop |= CPU_STOP_WAKEUP;
-            // TODO(port): GPU.Restart3DFrame
+            self.gpu.restart_3d_frame();
         }
     }
 
@@ -1132,7 +1259,7 @@ impl Nds {
         }
         match cmd {
             b"frame" => self.num_frames.to_string(),
-            // TODO(port): "scanline", GPU.VCount
+            b"scanline" => self.gpu.vcount.to_string(),
             b"totalclks" => self.sys_clock_cycles(0).to_string(),
             b"lastclks" => self.sys_clock_cycles(1).to_string(),
             b"zeroclks" => {
@@ -1335,6 +1462,12 @@ impl Nds {
     // melonDS writes each access size out; the only differences are in IO and
     // the buses narrower than 32 bits. Addresses need not be aligned.
 
+    /// Whether the engine whose palette or OAM is at `addr` is on.
+    #[inline(always)]
+    const fn gpu2d_powered(&self, addr: u32) -> bool {
+        self.power_control9 & if addr & 0x400 != 0 { 1 << 9 } else { 1 << 1 } != 0
+    }
+
     pub fn arm9_read<T: BusWord>(&mut self, addr: u32) -> T {
         let addr = T::align(addr);
 
@@ -1348,7 +1481,17 @@ impl Nds {
                 return unsafe { self.swram_arm9.read(addr) };
             }
             0x0400_0000 => return self.arm9_io_read(addr),
-            0x0500_0000 | 0x0600_0000 | 0x0700_0000 => {} // TODO(port): GPU
+            0x0500_0000 => {
+                if self.gpu2d_powered(addr) {
+                    return self.gpu.read_palette(addr);
+                }
+            }
+            0x0600_0000 => return self.gpu.arm9_read_vram(addr),
+            0x0700_0000 => {
+                if self.gpu2d_powered(addr) {
+                    return self.gpu.read_oam(addr);
+                }
+            }
             0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
             _ => debug!("unknown arm9 read{} {addr:08X}", size_of::<T>() << 3),
         }
@@ -1367,7 +1510,19 @@ impl Nds {
                 }
             }
             0x0400_0000 => self.arm9_io_write(addr, val),
-            0x0500_0000 | 0x0600_0000 | 0x0700_0000 => {} // TODO(port): GPU
+            // there are no 8-bit writes
+            0x0500_0000 | 0x0600_0000 | 0x0700_0000 if size_of::<T>() == 1 => {}
+            0x0500_0000 => {
+                if self.gpu2d_powered(addr) {
+                    self.gpu.write_palette(addr, val);
+                }
+            }
+            0x0600_0000 => self.gpu.arm9_write_vram(addr, val),
+            0x0700_0000 => {
+                if self.gpu2d_powered(addr) {
+                    self.gpu.write_oam(addr, val);
+                }
+            }
             0x0800_0000 | 0x0900_0000 | 0x0A00_0000 => {} // TODO(port): GBACartSlot
             _ => {
                 debug!("unknown arm9 write{} {addr:08X} {:X}", size_of::<T>() << 3, val.into());
@@ -1423,8 +1578,8 @@ impl Nds {
             0x0380_0000 => return unsafe { self.arm7_wram.region().read(addr) },
             0x0400_0000 => return self.arm7_io_read(addr),
             0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
-            0x0600_0000 | 0x0680_0000 => {}         // TODO(port): GPU
-            0x0800_0000..=0x0A80_0000 => {}         // TODO(port): GBACartSlot
+            0x0600_0000 | 0x0680_0000 => return self.gpu.read_vram_arm7(addr),
+            0x0800_0000..=0x0A80_0000 => {} // TODO(port): GBACartSlot
             _ => {
                 debug!(
                     "unknown arm7 read{} {addr:08X} {:08X}",
@@ -1446,8 +1601,8 @@ impl Nds {
             0x0380_0000 => unsafe { self.arm7_wram.region().write(addr, val) },
             0x0400_0000 => self.arm7_io_write(addr, val),
             0x0480_0000 if addr < 0x0481_0000 => {} // TODO(port): Wifi
-            0x0600_0000 | 0x0680_0000 => {}         // TODO(port): GPU
-            0x0800_0000..=0x0A80_0000 => {}         // TODO(port): GBACartSlot
+            0x0600_0000 | 0x0680_0000 => self.gpu.write_vram_arm7(addr, val),
+            0x0800_0000..=0x0A80_0000 => {} // TODO(port): GBACartSlot
             // The ARM7 BIOS itself writes there.
             0x0000_0000 | 0x0080_0000 => {}
             _ => debug!(
@@ -1482,6 +1637,38 @@ impl Nds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::arm::ArmCpu;
+
+    /// Both CPUs looping in main RAM.
+    fn running_console() -> Box<Nds> {
+        let mut nds = Nds::new_for_test();
+        nds.arm9_write::<u32>(0x0200_0000, 0xEAFF_FFFE); // B .
+        nds.arm9.jump_to(0x0200_0000, false);
+        nds.arm7.jump_to(0x0200_0000, false);
+        nds.start();
+        nds
+    }
+
+    #[test]
+    fn frames_have_263_scanlines_and_interrupt() {
+        let mut nds = running_console();
+        nds.arm9_write::<u16>(0x0400_0304, 0x820F);
+        nds.arm9_write::<u16>(0x0400_0004, 1 << 3); // VBlank interrupt
+        nds.arm9_write::<u32>(0x0400_0000, 0x1_0000);
+        nds.arm9_write::<u16>(0x0500_0000, 0x001F);
+        for frame in 1..=3_u32 {
+            assert_eq!(nds.run_frame(), 263);
+            assert_eq!((nds.num_frames, nds.num_lag_frames), (frame, frame));
+            assert_eq!(nds.if_, [1, 0]);
+            nds.arm9_write::<u32>(0x0400_0214, 1);
+        }
+        // 263 lines of 355 dots, 6 cycles each
+        assert!(nds.sys_clock_cycles(0).abs_diff(3 * 263 * 355 * 6) < 100);
+
+        let [top, bottom] = nds.gpu.framebuffers().expect("software renderer");
+        assert!(top.iter().all(|pixel| *pixel == 0xFFFB_0000), "{:08X}", top[0]);
+        assert!(bottom.iter().all(|pixel| *pixel == 0xFFFF_FFFF), "{:08X}", bottom[0]);
+    }
 
     /// Lets the ARM9 idle until `time` and runs the events up to it.
     fn advance(nds: &mut Nds, time: u64) {

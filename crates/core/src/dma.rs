@@ -190,7 +190,8 @@ impl Dma {
         } else if matches!(self.start_mode, DMA_CART | DMA7_CART) {
             // TODO(port): NDSCartSlots[0].CheckDMA(cpu)
         } else if self.start_mode == DMA_GXFIFO {
-            // TODO(port): GPU3D.CheckFIFODMA
+            let mut nds = self.nds;
+            nds.gpu.gpu3d.check_fifo_dma();
         }
 
         if matches!(self.start_mode, DMA_GBA_SLOT | DMA7_WIFI) {
@@ -404,7 +405,7 @@ impl Dma {
                 nds.resume_cpu(self.cpu, stop_mask);
 
                 if self.start_mode == DMA_GXFIFO {
-                    // TODO(port): GPU3D.CheckFIFODMA
+                    nds.gpu.gpu3d.check_fifo_dma();
                 }
             }
             return;

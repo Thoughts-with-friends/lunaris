@@ -6,7 +6,7 @@
 //! ```text
 //!   Nds (nds.rs) owns every component
 //!    ├─ Armv5, Armv4 ──┐
-//!    ├─ Rtc            ├── each keeps an NdsPtr back to its owner, as
+//!    ├─ Gpu, Rtc, Dma  ├── each keeps an NdsPtr back to its owner, as
 //!    └─ ...          ──┘   melonDS's components keep `NDS&`
 //! ```
 //!
@@ -16,11 +16,19 @@
 
 pub mod arm;
 pub mod arm_interpreter;
+pub mod bitfield;
 mod cp15;
 pub mod crc32;
 pub mod dma;
 mod dma_timings;
 pub mod fifo;
+pub mod gpu;
+pub mod gpu2d;
+pub mod gpu2d_soft;
+pub mod gpu3d;
+pub mod gpu3d_soft;
+mod gpu_color_op;
+pub mod gpu_soft;
 mod logging;
 pub mod mem;
 pub mod nds;
