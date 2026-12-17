@@ -2471,6 +2471,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "melon_aes"
+version = "0.11.0"
+
+[[package]]
+name = "melon_blip_buf"
+version = "0.11.0"
+
+[[package]]
+name = "melon_core"
+version = "0.11.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "melon_egui"
 version = "0.11.0"
 dependencies = [
@@ -2506,6 +2521,10 @@ dependencies = [
  "melonds",
  "serde",
 ]
+
+[[package]]
+name = "melon_sha1"
+version = "0.11.0"
 
 [[package]]
 name = "melonds"

@@ -1,0 +1,18 @@
+[package]
+name = "melon_blip_buf"
+description = "Port of blip_buf, the band-limited resampler bundled with melonDS"
+license = "LGPL-2.1-or-later"
+version.workspace = true
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# Every integer operation states what happens on overflow: `wrapping_*`,
+# `checked_*` or `saturating_*`.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+integer_division_remainder_used = "deny"
