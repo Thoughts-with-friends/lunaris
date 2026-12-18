@@ -21,6 +21,7 @@ use crate::{
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
+    dsi_i2c::DsiI2cHost,
     dsi_i2s::DsiI2s,
     dsi_ndma::DsiNdma,
     fifo::Fifo,
@@ -275,6 +276,8 @@ pub struct Nds {
     pub ndmas: [DsiNdma; 8],
     /// DSi: `DSi::I2S`; idle on a DS.
     pub i2s: DsiI2s,
+    /// DSi: `DSi::I2C`; idle on a DS.
+    pub i2c: DsiI2cHost,
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -433,6 +436,7 @@ impl Nds {
                 dmas: std::array::from_fn(|i| Dma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
                 ndmas: std::array::from_fn(|i| DsiNdma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
                 i2s: DsiI2s::new(ptr),
+                i2c: DsiI2cHost::new(ptr),
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -682,6 +686,7 @@ impl Nds {
             ndma.reset();
         }
         self.i2s.reset();
+        self.i2c.reset();
         for dma in &mut self.dmas {
             dma.reset();
         }
