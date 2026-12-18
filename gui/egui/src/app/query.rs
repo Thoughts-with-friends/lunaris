@@ -254,10 +254,50 @@ impl MelonEgui {
 
     /// Open or close one of the auxiliary windows.
     pub fn toggle_pane(&mut self, pane: Pane) {
+        // A settings page: switch the one dialog to it, or close it if it is
+        // the page already showing.
+        if pane.is_settings() {
+            if self.settings_page_open() == Some(pane) {
+                self.close_settings();
+            } else {
+                self.show_settings_page(pane);
+            }
+            return;
+        }
         if let Some(at) = self.panes.iter().position(|open| *open == pane) {
             self.panes.remove(at);
         } else {
             self.panes.push(pane);
+        }
+    }
+
+    /// The settings dialog's page, if the dialog is open.
+    pub fn settings_page_open(&self) -> Option<Pane> {
+        // The last one: an older settings file may hold several.
+        self.panes.iter().rev().copied().find(|pane| pane.is_settings())
+    }
+
+    /// Open the settings dialog on `page` (or switch it there).
+    pub fn show_settings_page(&mut self, page: Pane) {
+        self.panes.retain(|open| !open.is_settings());
+        self.panes.push(page);
+        self.settings_page = page;
+    }
+
+    /// Close the settings dialog, remembering its page for next time.
+    pub fn close_settings(&mut self) {
+        if let Some(page) = self.settings_page_open() {
+            self.settings_page = page;
+        }
+        self.panes.retain(|open| !open.is_settings());
+    }
+
+    /// Emulation ▸ Settings: open the dialog where it was left, or close it.
+    pub fn toggle_settings(&mut self) {
+        if self.settings_page_open().is_some() {
+            self.close_settings();
+        } else {
+            self.show_settings_page(self.settings_page);
         }
     }
 

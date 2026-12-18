@@ -1,4 +1,4 @@
-//! The Config menu's settings dialogs.
+//! The settings dialog's pages (melonDS's Config menu dialogs).
 //!
 //! Each function takes `tr` from `app.translations` — the one field — rather
 //! than calling `app.i18n()`, so the checkboxes can hold `&mut app.<setting>`

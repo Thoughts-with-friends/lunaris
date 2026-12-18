@@ -4,6 +4,26 @@
 //! one each repaint and drops those the user closed. Unlike melonDS's modal Qt
 //! dialogs these never block emulation, and the open set is saved between runs.
 //!
+//! The settings panes ([`Pane::SETTINGS`]) are not windows of their own: they
+//! are the pages of one settings dialog, laid out like Azahar's (pages down
+//! the left, the open page beside them), and at most one of them is open.
+//!
+//! ```text
+//!  ┌ Settings ─────────────────────────────┐
+//!  │ Emulation │ (the open page,           │
+//!  │ General   │  scrolled)                │
+//!  │ Graphics  │                           │
+//!  │ Audio     │                           │
+//!  │ Controls  │                           │
+//!  │ Interface │                           │
+//!  │ Paths     ├───────────────────────────┤
+//!  │           │ applies at once   [Close] │
+//!  └───────────┴───────────────────────────┘
+//! ```
+//!
+//! Every window opens at the middle of the window it belongs to, not in a
+//! corner, so it appears where the eye already is.
+//!
 //! | file             | panes                                                |
 //! |------------------|------------------------------------------------------|
 //! | `settings.rs`    | Emu, Preferences, Video, Audio, Input                |
@@ -70,6 +90,36 @@ pub enum Pane {
 }
 
 impl Pane {
+    /// The settings dialog's pages, in the order its sidebar lists them.
+    pub const SETTINGS: [Self; 7] = [
+        Self::EmuSettings,
+        Self::Preferences,
+        Self::VideoSettings,
+        Self::AudioSettings,
+        Self::Input,
+        Self::Interface,
+        Self::Paths,
+    ];
+
+    /// Whether this is a page of the settings dialog rather than a window.
+    pub fn is_settings(self) -> bool {
+        Self::SETTINGS.contains(&self)
+    }
+
+    /// A settings page's name in the dialog's sidebar.
+    const fn page_label(self) -> K {
+        match self {
+            Self::EmuSettings => K::PageEmulation,
+            Self::Preferences => K::PageGeneral,
+            Self::VideoSettings => K::PageGraphics,
+            Self::AudioSettings => K::PageAudio,
+            Self::Input => K::PageControls,
+            Self::Interface => K::PageInterface,
+            Self::Paths => K::PagePaths,
+            _ => self.title(),
+        }
+    }
+
     /// The window title's key.
     pub const fn title(self) -> K {
         match self {
@@ -100,12 +150,22 @@ impl Pane {
 
 /// Draw every open pane, closing any whose window was dismissed.
 pub fn show(app: &mut MelonEgui, ctx: &Context) {
+    // The middle of this viewport: where every window first appears.
+    let centre = ctx.content_rect().center();
+    if let Some(page) = app.settings_page_open() {
+        settings_dialog(app, ctx, page, centre);
+    }
     for pane in app.open_panes() {
+        if pane.is_settings() {
+            continue;
+        }
         let mut open = true;
         let title = app.i18n().s(pane.title());
         egui::Window::new(title)
             .id(pane.id())
             .open(&mut open)
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(centre)
             .resizable(matches!(
                 pane,
                 Pane::RamSearch | Pane::Wireless | Pane::Cheats | Pane::Crash | Pane::Input
@@ -122,6 +182,60 @@ pub fn show(app: &mut MelonEgui, ctx: &Context) {
         if !open {
             app.close_pane(pane);
         }
+    }
+}
+
+/// The one settings dialog, showing `page`.
+fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui::Pos2) {
+    let mut open = true;
+    let mut picked = None;
+    let mut close = false;
+    let title = app.i18n().s(K::SettingsTitle);
+    egui::Window::new(title)
+        .id(egui::Id::unique("lunaris-settings"))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(true)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(centre)
+        .default_size([620.0, 460.0])
+        .show(ctx, |ui| {
+            let tr = app.translations.get(&app.language);
+            egui::Panel::left("settings-pages").resizable(false).exact_size(150.0).show(ui, |ui| {
+                ui.add_space(4.0);
+                for choice in Pane::SETTINGS {
+                    let label = tr.t(choice.page_label());
+                    let button = egui::Button::selectable(choice == page, label)
+                        .min_size(egui::vec2(ui.available_width(), 26.0));
+                    if ui.add(button).clicked() {
+                        picked = Some(choice);
+                    }
+                }
+            });
+            egui::Panel::bottom("settings-buttons").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.weak(tr.t(K::SettingsApplyLive));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let button =
+                            egui::Button::new(tr.t(K::CloseButton)).min_size(egui::vec2(90.0, 0.0));
+                        close = ui.add(button).clicked();
+                    });
+                });
+            });
+            let heading = tr.s(page.title());
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.heading(heading);
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt(("settings-page", page))
+                    .auto_shrink(false)
+                    .show(ui, |ui| body(app, page, ui));
+            });
+        });
+    if !open || close {
+        app.close_settings();
+    } else if let Some(choice) = picked {
+        app.show_settings_page(choice);
     }
 }
 

@@ -8,7 +8,7 @@
 //! # What it maps to
 //!
 //! Whatever [`crate::bindings`] says, which starts as melonDS's own map and is
-//! editable in `Config ▸ Input and hotkeys`. The one thing not in that map is
+//! editable in `Settings ▸ Controls`. The one thing not in that map is
 //! the left stick: it stands in for the D-pad unconditionally, because a cart
 //! cannot tell the two apart and nobody wants to bind a stick to four
 //! directions by hand.

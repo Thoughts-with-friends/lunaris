@@ -1,4 +1,4 @@
-//! The settings behind **Config ▸ Video settings** ([`VideoOptions`]).
+//! The settings behind **Settings ▸ Graphics** ([`VideoOptions`]).
 //!
 //! | setting                          | goes to                               |
 //! |----------------------------------|---------------------------------------|

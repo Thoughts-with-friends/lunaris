@@ -1,15 +1,17 @@
 //! The status bar at the bottom of the window: every item
 //! is a chip that changes what it shows, or opens where it is set.
 //!
+//! The settings a chip shows open as a pop-up just above it (volume, speed,
+//! renderer and internal resolution, xBRZ), the way Azahar's status bar
+//! works, rather than as a window somewhere else.
+//!
 //! ```text
 //!  ● Running · Pause  ⇄ Remote…  game.nds ……  59.8 fps  ♪ 100%  1x  1024×768  xBRZ 2x  ⚙ melonDS  instance1
-//!   pause / resume    Wireless   ROM info     limiter   Audio   speed  internal  off,2..6x Emu       folder
-//!                                                                      res 1..16x
+//!   pause / resume    Wireless   ROM info     limiter   ╰──── pop-ups ─────────────╯  Settings  folder
 //! ```
 //!
 //! What a click asks of the app is returned as an [`Action`] like a menu
-//! entry's; the settings it only toggles (speed, limiter, internal
-//! resolution, xBRZ) are changed in place.
+//! entry's; what a pop-up sets is changed in place.
 
 use egui::{Color32, RichText, Ui};
 
@@ -38,20 +40,28 @@ fn speed_label(speed: f32) -> String {
     format!("{speed}x")
 }
 
-/// The internal resolution after `scale`, wrapping 16x back to 1x.
-const fn next_internal_scale(scale: u32) -> u32 {
-    scale % MAX_INTERNAL_SCALE + 1
+/// Each xBRZ choice the pop-up lists: off, then 2x .. 6x.
+fn xbrz_choices() -> impl Iterator<Item = (upscale::Method, u8)> {
+    std::iter::once((upscale::Method::None, 0)).chain(
+        (upscale::MIN_FACTOR.max(2)..=upscale::MAX_FACTOR).map(|f| (upscale::Method::Xbrz, f)),
+    )
 }
 
-/// xBRZ off → 2x → … → 6x → off.
-fn next_xbrz(method: upscale::Method, factor: u8) -> (upscale::Method, u8) {
-    match method {
-        upscale::Method::None => (upscale::Method::Xbrz, 2),
-        upscale::Method::Xbrz if factor < upscale::MAX_FACTOR => {
-            (upscale::Method::Xbrz, (factor + 1).max(2))
-        }
-        upscale::Method::Xbrz => (upscale::Method::None, factor),
-    }
+/// A pop-up anchored just above `chip`, opened and closed by clicking it and
+/// closed by a click anywhere else. Returns what `add` returned while open.
+fn popup_above<R>(chip: &egui::Response, add: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+    egui::Popup::from_toggle_button_response(chip)
+        .align(egui::RectAlign::TOP)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(add)
+        .map(|inner| inner.inner)
+}
+
+/// Whether a slider's change should be written to disk now: when a drag ends,
+/// or for a change that was not a drag (a click, a key), but not every frame
+/// of a drag.
+fn settled(slider: &egui::Response) -> bool {
+    slider.drag_stopped() || slider.changed() && !slider.dragged()
 }
 
 /// A tinted, rounded button.
@@ -73,11 +83,15 @@ impl MelonEgui {
             // Tight enough for everything to fit the default window.
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().button_padding.x = 4.0;
-            action = self.status_left(ui);
+            // The right-hand chips first (right to left, so the last chip
+            // first), then the left-hand items in whatever room is left: drawn
+            // the other way round, a long game name ran under the chips.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Right to left: the last chip first.
-                let right = self.status_right(ui);
-                action = action.take().or(right);
+                action = self.status_right(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let left = self.status_left(ui);
+                    action = left.or(action.take());
+                });
             });
         });
         action
@@ -132,8 +146,8 @@ impl MelonEgui {
         action
     }
 
-    /// fps, volume, speed, internal resolution, xBRZ, core, instance — laid
-    /// out right to left, so in reverse.
+    /// fps, volume, speed, internal resolution, xBRZ, settings, instance —
+    /// laid out right to left, so in reverse.
     fn status_right(&mut self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
         let mut changed = false;
@@ -142,7 +156,7 @@ impl MelonEgui {
             action = Some(Action::OpenDirectory);
         }
         if chip(ui, crate::backend::CORE_CHIP, ACCENT_2).clicked() {
-            action = Some(Action::TogglePane(Pane::EmuSettings));
+            action = Some(Action::OpenSettings);
         }
 
         // xBRZ (off, 2x .. 6x): the 2D under either renderer.
@@ -151,42 +165,22 @@ impl MelonEgui {
             upscale::Method::Xbrz => (format!("xBRZ {}x", video.upscale_factor()), ACCENT_2),
             upscale::Method::None => (self.i18n().s(K::StatusXbrzOff), FAINT),
         };
-        if chip(ui, text, color).clicked() {
-            (self.video.upscale, self.video.upscale_factor) =
-                next_xbrz(video.upscale, video.upscale_factor());
-            changed = true;
-        }
+        let xbrz = chip(ui, text, color);
+        changed |= popup_above(&xbrz, |ui| self.xbrz_popup(ui)).unwrap_or(false);
 
-        // The OpenGL renderer's internal resolution (1x .. 16x): the 3D gains
-        // detail. The software renderer has none, so a step above 1x moves to
-        // OpenGL where it can.
-        let gl = video.renderer.is_gl();
-        let scale = if gl { video.scale() } else { 1 };
+        // The 3D renderer and, under OpenGL, its internal resolution.
+        let scale = if video.renderer.is_gl() { video.scale() } else { 1 };
         let res = format!(
             "{}×{}",
             crate::app::SCREEN_WIDTH * scale as usize,
             crate::app::SCREEN_HEIGHT * scale as usize
         );
-        let gl_ok = self.gl_available();
-        let res = ui.add_enabled_ui(gl_ok, |ui| chip(ui, res, ACCENT_2)).inner;
-        if res.clicked() {
-            let next = next_internal_scale(scale);
-            self.video.internal_scale = next;
-            if !gl && next > 1 {
-                self.video.renderer = Renderer::OpenGl;
-            }
-            changed = true;
-        }
+        let res = chip(ui, res, ACCENT_2);
+        changed |= popup_above(&res, |ui| self.resolution_popup(ui)).unwrap_or(false);
 
         // Real time while a second console or a LAN link needs it.
-        let speed = self.effective_speed();
-        let speed = ui
-            .add_enabled_ui(!self.speed_locked(), |ui| chip(ui, speed_label(speed), ACCENT))
-            .inner;
-        if speed.clicked() {
-            self.cycle_speed();
-            changed = true;
-        }
+        let speed = chip(ui, speed_label(self.effective_speed()), ACCENT);
+        changed |= popup_above(&speed, |ui| self.speed_popup(ui)).unwrap_or(false);
 
         let volume = (self.volume() * 100.0).round() as u32;
         let (text, color) = if volume == 0 {
@@ -194,9 +188,8 @@ impl MelonEgui {
         } else {
             (format!("♪ {volume}%"), ACCENT)
         };
-        if chip(ui, text, color).clicked() {
-            action = Some(Action::TogglePane(Pane::AudioSettings));
-        }
+        let volume = chip(ui, text, color);
+        changed |= popup_above(&volume, |ui| self.volume_popup(ui)).unwrap_or(false);
 
         // View > Show FPS; a click toggles the framerate limiter.
         if self.is_loaded() && self.view.show_fps {
@@ -220,6 +213,165 @@ impl MelonEgui {
         }
         action
     }
+
+    /// Volume: a slider, mute, and the way to the rest of the audio settings.
+    /// Returns whether something worth saving changed.
+    fn volume_popup(&mut self, ui: &mut Ui) -> bool {
+        ui.set_min_width(220.0);
+        let tr = self.i18n();
+        let [no_device, label, boost, mute, unmute, more] =
+            [K::NoAudioDevice, K::Volume, K::VolumeBoost, K::Mute, K::Unmute, K::MoreSettings]
+                .map(|key| tr.s(key));
+        let has_audio = self.has_audio();
+        if !has_audio {
+            ui.label(no_device);
+        }
+        let mut volume = self.volume();
+        let slider = egui::Slider::new(&mut volume, 0.0..=2.0)
+            .text(label)
+            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
+        let slider = ui.add_enabled(has_audio, slider);
+        let mut changed = settled(&slider);
+        if slider.changed() {
+            self.set_volume(volume);
+        }
+        if volume > 1.0 {
+            ui.small(boost);
+        }
+        ui.horizontal(|ui| {
+            let muted = volume <= 0.0;
+            let label = if muted { &unmute } else { &mute };
+            if ui.add_enabled(has_audio, egui::Button::new(label)).clicked() {
+                if muted {
+                    let back =
+                        if self.volume_before_mute > 0.0 { self.volume_before_mute } else { 1.0 };
+                    self.set_volume(back);
+                } else {
+                    self.volume_before_mute = volume;
+                    self.set_volume(0.0);
+                }
+                changed = true;
+            }
+            if ui.button(&more).clicked() {
+                self.show_settings_page(Pane::AudioSettings);
+                ui.close();
+            }
+        });
+        changed
+    }
+
+    /// Emulation speed: a slider, the pad's steps, and the limiter.
+    fn speed_popup(&mut self, ui: &mut Ui) -> bool {
+        ui.set_min_width(240.0);
+        let tr = self.i18n();
+        let [speed_text, held, limit] =
+            [K::Speed, K::SpeedHeld, K::LimitFramerate].map(|key| tr.s(key));
+        let locked = self.speed_locked();
+        let mut changed = false;
+        let mut speed = self.speed;
+        let slider = egui::Slider::new(&mut speed, crate::speed::MIN..=crate::speed::MAX)
+            .step_by(0.05)
+            .text(speed_text)
+            .custom_formatter(|v, _| crate::speed::label(v as f32));
+        let slider = ui.add_enabled(!locked, slider);
+        if slider.changed() {
+            self.set_speed(speed);
+        }
+        changed |= settled(&slider);
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for step in crate::speed::STEPS {
+                    let selected = (self.speed - step).abs() < 0.001;
+                    if ui.selectable_label(selected, crate::speed::label(step)).clicked() {
+                        self.set_speed(step);
+                        changed = true;
+                    }
+                }
+            });
+        });
+        if locked {
+            ui.colored_label(WARNING, held);
+        }
+        ui.separator();
+        changed |= ui.checkbox(&mut self.limit_framerate, limit).changed();
+        changed
+    }
+
+    /// The 3D renderer and the OpenGL renderers' internal resolution.
+    fn resolution_popup(&mut self, ui: &mut Ui) -> bool {
+        ui.set_min_width(200.0);
+        let tr = self.translations.get(&self.language);
+        let gl_ok = self.gl_available();
+        let compute_ok = gl_ok && melon_core_api::gl_supports_compute();
+        let mut changed = false;
+        ui.strong(tr.t(K::Renderer3d));
+        for renderer in Renderer::ALL {
+            let available = match renderer {
+                Renderer::Software => true,
+                Renderer::OpenGl => gl_ok,
+                Renderer::Compute => compute_ok,
+            };
+            let button = ui.add_enabled(
+                available,
+                egui::RadioButton::new(self.video.renderer == renderer, renderer.label(tr)),
+            );
+            if button.clicked() {
+                self.video.renderer = renderer;
+                changed = true;
+            }
+            if !available {
+                button.on_disabled_hover_text(tr.t(if gl_ok { K::NoCompute } else { K::NoGl }));
+            }
+        }
+        ui.separator();
+        ui.strong(tr.t(K::InternalResolution));
+        // A resolution above 1x moves the software renderer to OpenGL, which
+        // is the only way to have one.
+        ui.add_enabled_ui(gl_ok, |ui| {
+            egui::Grid::new("status-internal-resolution").num_columns(4).show(ui, |ui| {
+                let current = if self.video.renderer.is_gl() { self.video.scale() } else { 1 };
+                for scale in 1..=MAX_INTERNAL_SCALE {
+                    if ui.selectable_label(current == scale, format!("{scale}x")).clicked() {
+                        self.video.internal_scale = scale;
+                        if !self.video.renderer.is_gl() && scale > 1 {
+                            self.video.renderer = Renderer::OpenGl;
+                        }
+                        changed = true;
+                    }
+                    if scale % 4 == 0 {
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        changed
+    }
+
+    /// xBRZ for the 2D layers: off, or 2x .. 6x.
+    fn xbrz_popup(&mut self, ui: &mut Ui) -> bool {
+        let tr = self.translations.get(&self.language);
+        let mut changed = false;
+        ui.strong(tr.t(K::Upscaling2d));
+        ui.horizontal(|ui| {
+            let (method, factor) = (self.video.upscale, self.video.upscale_factor());
+            for (choice, f) in xbrz_choices() {
+                let selected = method == choice && (choice == upscale::Method::None || factor == f);
+                let label = if choice == upscale::Method::None {
+                    tr.s(K::StatusXbrzOff)
+                } else {
+                    format!("{f}x")
+                };
+                if ui.selectable_label(selected, label).clicked() {
+                    self.video.upscale = choice;
+                    if choice == upscale::Method::Xbrz {
+                        self.video.upscale_factor = f;
+                    }
+                    changed = true;
+                }
+            }
+        });
+        changed
+    }
 }
 
 #[cfg(test)]
@@ -227,22 +379,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn internal_resolution_steps_to_16x_and_wraps() {
-        assert_eq!(next_internal_scale(1), 2);
-        assert_eq!(next_internal_scale(15), 16);
-        assert_eq!(next_internal_scale(16), 1);
-    }
-
-    #[test]
-    fn xbrz_steps_off_2x_to_6x_off() {
+    fn xbrz_offers_off_then_2x_to_6x() {
         use upscale::Method::{None, Xbrz};
-        let mut state = (None, 2);
-        let mut seen = Vec::new();
-        for _ in 0..6 {
-            state = next_xbrz(state.0, state.1);
-            seen.push(if state.0 == Xbrz { state.1 } else { 0 });
-        }
-        assert_eq!(seen, [2, 3, 4, 5, 6, 0]);
+        let seen: Vec<_> = xbrz_choices().collect();
+        assert_eq!(seen, [(None, 0), (Xbrz, 2), (Xbrz, 3), (Xbrz, 4), (Xbrz, 5), (Xbrz, 6)]);
     }
 
     #[test]

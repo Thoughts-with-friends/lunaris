@@ -49,7 +49,7 @@ const HOLD_TO_DRAG: f64 = 0.4;
 /// Below this the three boxes are too narrow to read a code in.
 const EDITOR_MIN_WIDTH: f32 = 260.0;
 
-/// melonDS's **System ▸ Setup cheat codes**, laid out the way azahar's cheat
+/// melonDS's **System ▸ Setup cheat codes** (here Tools ▸), laid out the way azahar's cheat
 /// dialog is: the list of codes on the left with a checkbox and a type beside
 /// each name, and the selected code's name, notes and words on the right.
 ///

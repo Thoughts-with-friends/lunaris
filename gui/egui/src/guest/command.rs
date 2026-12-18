@@ -8,7 +8,7 @@ use super::*;
 /// console must run on *its* thread, between frames (see `orders.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Reboot the cart, as `System ▸ Reset` does.
+    /// Reboot the cart, as `Emulation ▸ Reset` does.
     Reset,
     /// Advance exactly one frame while paused.
     FrameStep,

@@ -84,6 +84,8 @@ impl MelonEgui {
             launcher: Default::default(),
             launcher_dirty: true,
             panes: settings.open_panes,
+            settings_page: Pane::EmuSettings,
+            volume_before_mute: 1.0,
             second_window: false,
             airwaves: Airwaves::new(),
             guest: None,
@@ -151,7 +153,7 @@ impl MelonEgui {
         app.lan_room = app.i18n().s(K::LanNoRoom);
         app.report_translation_problems();
         // Logged at startup because a missing sound card is otherwise only
-        // visible if the user opens Config > Audio settings.
+        // visible if the user opens Settings ▸ Audio.
         log::info!("{}", app.audio_status().text);
         // Before the theme, so the first frame drawn already has it: a ROM
         // title in kana is otherwise a row of boxes until something else

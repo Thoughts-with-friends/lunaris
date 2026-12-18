@@ -41,10 +41,28 @@ macro_rules! i18n_keys {
 i18n_keys! {
     // -- menu bar ------------------------------------------------------------
     FileLabel => "File",
-    SystemLabel => "System",
+    EmulationLabel => "Emulation",
     ViewLabel => "View",
-    ConfigLabel => "Config",
+    ToolsLabel => "Tools",
     HelpLabel => "Help",
+    OpenSettings => "Settings...",
+
+    // -- the settings dialog -------------------------------------------------
+    SettingsTitle => "Settings",
+    PageEmulation => "Emulation",
+    PageGeneral => "General",
+    PageGraphics => "Graphics",
+    PageAudio => "Audio",
+    PageControls => "Controls",
+    PageInterface => "Interface",
+    PagePaths => "Paths",
+    CloseButton => "Close",
+    SettingsApplyLive => "Changes take effect immediately.",
+
+    // -- the status bar's pop-ups ----------------------------------------------
+    Mute => "Mute",
+    Unmute => "Unmute",
+    MoreSettings => "More settings...",
 
     // -- File menu -----------------------------------------------------------
     OpenRom => "Open ROM...",
@@ -63,7 +81,7 @@ i18n_keys! {
     OpenDirectory => "Open instance folder",
     Quit => "Quit",
 
-    // -- System menu ---------------------------------------------------------
+    // -- Emulation, Tools and Multiplayer menus ---------------------------------------------------------
     Pause => "Pause",
     Reset => "Reset",
     Stop => "Stop",
@@ -140,15 +158,13 @@ i18n_keys! {
     ShowOsd => "Show OSD",
     ShowFps => "Show FPS",
 
-    // -- Config menu ---------------------------------------------------------
+    // -- settings pages ---------------------------------------------------------
     EmuSettings => "Emu settings",
     Preferences => "Preferences...",
     InputAndHotkeys => "Input and hotkeys",
     VideoSettings => "Video settings",
     CameraSettings => "Camera settings",
     AudioSettings => "Audio settings",
-    MultiplayerSettings => "Multiplayer settings",
-    WifiSettings => "Wifi settings",
     FirmwareSettings => "Firmware settings",
     InterfaceSettings => "Interface settings",
     PathSettings => "Path settings",
@@ -563,7 +579,7 @@ i18n_keys! {
     PerInstanceDirs => "Per-instance directories",
     PerInstanceExplained =>
         "Each console gets saves/, states/, cheats/ and its own settings.json. Instance 2 is \
-        the console System ▸ Multiplayer ▸ Launch new instance opens.",
+        the console Multiplayer ▸ Launch new instance opens.",
     OpenInstancesFolder => "Open the instances folder",
     PathsNextCart => "These take effect for the next cart loaded.",
 
@@ -610,7 +626,7 @@ i18n_keys! {
     // -- Wireless status --------------------------------------------------------------
     Status => "Status",
     SecondConsoleRunning => "Second console: running, frame {0}",
-    NoSecondConsoleHint => "No second console. System ▸ Multiplayer ▸ Launch new instance.",
+    NoSecondConsoleHint => "No second console. Multiplayer ▸ Launch new instance.",
     NobodyOnAir =>
         "No console is on the air yet. A cart only joins when it opens its wireless menu, so \
         this stays empty until then.",

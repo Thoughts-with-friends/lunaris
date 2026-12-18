@@ -310,6 +310,10 @@ pub struct MelonEgui {
     pub(crate) launcher_dirty: bool,
     /// Which auxiliary windows are open.
     pub(crate) panes: Vec<Pane>,
+    /// The settings dialog's page when it was last open, to reopen it there.
+    pub(crate) settings_page: Pane,
+    /// The volume before the status bar's Mute, which Unmute goes back to.
+    pub(crate) volume_before_mute: f32,
     /// Whether the second view of this console is open.
     pub(crate) second_window: bool,
     /// The shared wireless medium every console here sits on.

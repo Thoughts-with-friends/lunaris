@@ -4,7 +4,7 @@
 //! # Flow
 //!
 //! ```text
-//!  System ▸ Multiplayer ▸ Host / Join LAN game
+//!  Multiplayer ▸ Host / Join LAN game
 //!    start_lan(host)
 //!      host:  Lan::start_host (at once; beacons go out on port 7063)
 //!      guest: worker thread: Lan::start_client (up to 5 s)
@@ -113,7 +113,9 @@ impl MelonEgui {
             self.lan_discovery = Some(discovery);
         } else {
             let port = melon_net::lan::DISCOVERY_PORT;
-            self.post_error(self.i18n().f(K::LanCannotStart, &[&format!("UDP port {port} is busy")]));
+            self.post_error(
+                self.i18n().f(K::LanCannotStart, &[&format!("UDP port {port} is busy")]),
+            );
         }
     }
 

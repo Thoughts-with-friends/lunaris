@@ -1,4 +1,4 @@
-//! The cart's Action Replay cheat codes (System ▸ Setup cheat codes).
+//! The cart's Action Replay cheat codes (Tools ▸ Setup cheat codes).
 //!
 //! ```text
 //!  instance1/cheats/<rom>.mch ── load at boot ──→ app.cheats (the list)

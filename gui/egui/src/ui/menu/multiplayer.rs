@@ -1,58 +1,28 @@
-//! The **System** menu: running the console, and the links to another one.
+//! The **Multiplayer** menu (Azahar's place for it): the second console, LAN
+//! play, and Remote Desktop.
 
 use egui::Ui;
 
-use super::{Action, Picked, Unavailable, unavailable};
+use super::{Action, Picked};
 use crate::{
     app::{MelonEgui, Pane},
     i18n::I18nKey as K,
 };
 
-pub(super) fn system_menu(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
+pub(super) fn multiplayer_menu(app: &MelonEgui, ui: &mut Ui) -> Option<Action> {
     let mut m = Picked::default();
-    ui.menu_button(app.i18n().s(K::SystemLabel), |ui| {
-        let loaded = app.is_loaded();
-
-        // Pause is a checkbox in melonDS, and reads as one here too.
-        let mut paused = app.is_paused();
-        let pause_label = app.i18n().s(K::Pause);
-        if ui.add_enabled(loaded, egui::Checkbox::new(&mut paused, pause_label)).clicked() {
-            ui.close();
-            m.0 = Some(Action::TogglePause);
-        }
-        m.item(app, ui, loaded, K::Reset, Action::Reset);
-        m.item(app, ui, loaded, K::Stop, Action::Stop);
-        m.item(app, ui, loaded, K::FrameStep, Action::FrameStep);
+    ui.menu_button(app.i18n().s(K::Multiplayer), |ui| {
+        local_menu(app, ui, &mut m);
         ui.separator();
-
-        m.pane(app, ui, loaded, K::PowerManagement, Pane::Power);
-        m.pane(app, ui, loaded, K::DateAndTime, Pane::DateTime);
-        ui.separator();
-
-        // melonDS's Action Replay engine (runs from the ARM7's VBlank IRQ).
-        let mut cheats_on = app.cheats_enabled;
-        let cheats_label = app.i18n().s(K::EnableCheats);
-        if ui.checkbox(&mut cheats_on, cheats_label).clicked() {
-            app.cheats_enabled = cheats_on;
-        }
-        m.pane(app, ui, true, K::SetupCheats, Pane::Cheats);
-        ui.separator();
-
-        m.pane(app, ui, loaded, K::RomInfo, Pane::RomInfo);
-        m.pane(app, ui, loaded, K::RamSearch, Pane::RamSearch);
-        unavailable(app, ui, K::ManageDsiTitles, Unavailable::NotYet);
-        ui.separator();
-
-        ui.menu_button(app.i18n().s(K::Multiplayer), |ui| multiplayer_menu(app, ui, &mut m));
-        // A menu of its own rather than inside Multiplayer: it is a different
-        // arrangement of the machines, not another way to carry the wireless.
+        // A menu of its own: it is a different arrangement of the machines,
+        // not another way to carry the wireless.
         ui.menu_button(app.i18n().s(K::RemoteDesktop), |ui| remote_menu(app, ui, &mut m));
     });
     m.0
 }
 
-/// **Multiplayer**: the second console, and LAN play with its live status.
-fn multiplayer_menu(app: &MelonEgui, ui: &mut Ui, m: &mut Picked) {
+/// The second console, and LAN play with its live status.
+fn local_menu(app: &MelonEgui, ui: &mut Ui, m: &mut Picked) {
     let loaded = app.is_loaded();
     let label = if app.has_guest() { K::CloseInstance } else { K::LaunchInstance };
     m.item(app, ui, loaded, label, Action::LaunchInstance);

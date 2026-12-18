@@ -7,7 +7,7 @@
 //! a pad whose face buttons are labelled the other way round needs the two
 //! swapped — neither of which a fixed table can answer. So the whole map is
 //! saved with the rest of the instance's settings and edited in
-//! `Config ▸ Input and hotkeys`, laid out the way melonDS lays it out.
+//! `Settings ▸ Controls`, laid out the way melonDS lays it out.
 //!
 //! # How it is stored
 //!

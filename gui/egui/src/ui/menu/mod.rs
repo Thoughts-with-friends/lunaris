@@ -1,10 +1,12 @@
-//! The menu bar, laid out like melonDS's own (`frontend/qt_sdl/Window.cpp`).
+//! The menu bar. melonDS's entries (`frontend/qt_sdl/Window.cpp`), grouped the
+//! way Azahar groups its own: File, Emulation, View, Multiplayer, Tools, Help,
+//! with every setting in one dialog behind Emulation ▸ Settings.
 //!
 //! # How a click becomes work
 //!
 //! ```text
 //!  bar(app, ui)
-//!   ├ file_menu / system_menu / view_menu / config_menu / help_menu
+//!   ├ file / emulation / view / multiplayer / tools / help menus
 //!   │    each entry: Picked::item(...) → records the clicked Action
 //!   └ returns Option<Action>
 //!  update() then calls app.apply(action)        (app/commands.rs)
@@ -21,16 +23,18 @@ use egui::Ui;
 
 use crate::{app::MelonEgui, i18n::I18nKey as K, ui::panes::Pane};
 
-mod config;
+mod emulation;
 mod file;
 mod help;
-mod system;
+mod multiplayer;
+mod tools;
 mod view;
 
-use config::config_menu;
+use emulation::emulation_menu;
 use file::file_menu;
 use help::help_menu;
-use system::system_menu;
+use multiplayer::multiplayer_menu;
+use tools::tools_menu;
 use view::view_menu;
 
 /// Why a menu entry is disabled.
@@ -93,6 +97,8 @@ pub enum Action {
     StopRemoteDesktop,
     /// Show or hide one of the auxiliary windows.
     TogglePane(Pane),
+    /// Show or hide the settings dialog, on the page it last showed.
+    OpenSettings,
 }
 
 /// Draw the bar, returning whichever entry was clicked.
@@ -100,9 +106,10 @@ pub fn bar(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
     let mut action = None;
     egui::MenuBar::new().ui(ui, |ui| {
         action = file_menu(app, ui)
-            .or_else(|| system_menu(app, ui))
+            .or_else(|| emulation_menu(app, ui))
             .or_else(|| view_menu(app, ui))
-            .or_else(|| config_menu(app, ui))
+            .or_else(|| multiplayer_menu(app, ui))
+            .or_else(|| tools_menu(app, ui))
             .or_else(|| help_menu(app, ui));
     });
     action
