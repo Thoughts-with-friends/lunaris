@@ -35,4 +35,5 @@ melon_core_api.workspace = true
 all = "warn"
 
 [features]
-release = []
+# Windows only: no console window beside the app (the GUI subsystem).
+gui_subsystem = []

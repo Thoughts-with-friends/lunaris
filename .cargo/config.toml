@@ -1,3 +1,6 @@
 [alias]
 # `cargo xtask <build|run|check> [--gui egui|designer]` — see xtask/src/main.rs.
 xtask = "run -p xtask --quiet --"
+# `cargo install-bin <dir> [--gui egui|designer] [--release]`: the program and what it
+# needs beside it (lunaris: locales/) in <dir>. See xtask/src/main.rs.
+install-bin = "run -p xtask --quiet -- install-bin"

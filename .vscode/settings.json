@@ -1,6 +1,5 @@
 {
   "editor.formatOnSave": true,
-  "evenBetterToml.formatter.alignComments": true,
   "files.associations": {
     "**/dummy/mods/**/*.txt": "xml"
   },
@@ -8,16 +7,6 @@
     "**/.git/objects/**": true,
     "**/target/**": true
   },
-  "rust-analyzer.cargo.targetDir": true,
-  "rust-analyzer.check.command": "clippy",
-  "rust-analyzer.runnables.extraTestBinaryArgs": [
-    "--show-output",
-    "--nocapture"
-  ],
-  "liveshare.connectionMode": "auto",
-  "rust-analyzer.imports.granularity.group": "module",
-  "rust-analyzer.imports.prefix": "crate",
-  "rust-analyzer.completion.autoimport.enable": true,
   "git-graph.repository.sign.commits": true,
   "git.allowForcePush": true,
   "git.autofetch": true,
@@ -45,5 +34,16 @@
     "stashes": true,
     "tags": true,
     "worktrees": false
-  }
+  },
+  "liveshare.connectionMode": "auto",
+  "rust-analyzer.cargo.targetDir": true,
+  "rust-analyzer.check.command": "clippy",
+  "rust-analyzer.completion.autoimport.enable": true,
+  "rust-analyzer.imports.granularity.group": "module",
+  "rust-analyzer.imports.prefix": "crate",
+  "rust-analyzer.runnables.extraTestBinaryArgs": [
+    "--show-output",
+    "--nocapture"
+  ],
+  "toml.formatter.alignEntries": true
 }

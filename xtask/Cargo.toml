@@ -10,5 +10,8 @@ license.workspace = true
 publish = false
 rust-version.workspace = true
 
+[dependencies]
+serde_json.workspace = true # reads cargo's --message-format=json
+
 [lints.clippy]
 all = "warn"

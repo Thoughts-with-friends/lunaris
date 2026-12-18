@@ -58,17 +58,19 @@ to Rust, including the C libraries it uses. No C or C++ compiler is needed.
 ## Quick Start
 
 ```shell
-# The emulator
-cargo run --release --features release --package lunaris
+# The emulator (the dev profile is opt-level 3: full speed without LTO's build time)
+cargo run --package lunaris
 
-# With melonDS's JIT recompiler (x86-64; switched on in Config > Emu settings)
-cargo run --release --features release,jit --package lunaris
+# With melonDS's JIT recompiler (x86-64; switched on in Emulation > Settings > Emulation)
+cargo run --features jit --package lunaris
 
 # The block-design debugger (see gui/designer/README.md)
-cargo run --release --features release --package designer
+cargo run --package designer
 
-# One .exe to hand to someone (no Visual C++ runtime needed)
-cargo xtask build --gui egui --release
+# The emulator with its locales/ in a folder, as a package ships it (JIT, no console
+# window); --release adds LTO and drops the Visual C++ runtime dependency
+cargo install-bin ./lunaris
+cargo install-bin ./lunaris --release
 ```
 
 ## Crates

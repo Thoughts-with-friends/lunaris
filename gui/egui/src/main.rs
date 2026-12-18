@@ -1,6 +1,6 @@
 // Suppress the console window that Windows otherwise attaches to a distributed
 // build. Left on for ordinary builds so that `--selftest` and `--shot` still have somewhere to print.
-#![cfg_attr(feature = "release", windows_subsystem = "windows")]
+#![cfg_attr(feature = "gui_subsystem", windows_subsystem = "windows")]
 
 //! egui front end for `melon_core`, melonDS ported to Rust.
 //!

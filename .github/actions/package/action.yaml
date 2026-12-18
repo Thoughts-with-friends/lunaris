@@ -1,0 +1,45 @@
+name: Package
+description: >
+  Build lunaris and designer and pack each with what it needs beside it
+  (lunaris: locales/) into dist/<app>-<os>-<arch>.zip (Windows) or .tar.gz.
+
+inputs:
+  release:
+    description: >
+      "true" for a release build (`cargo install-bin --release`: LTO, and on Windows no
+      MSVC runtime dependency). Otherwise the dev profile, which is opt-level 3 and
+      minutes faster to build.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # `cargo install-bin` (xtask) builds with the distributed features and puts each
+    # program in its folder with what it needs beside it (lunaris: locales/).
+    - name: Build
+      shell: bash
+      env:
+        RELEASE: ${{ inputs.release }}
+      run: |
+        profile=()
+        if [ "$RELEASE" = "true" ]; then profile=(--release); fi
+        cargo install-bin stage/lunaris --gui egui "${profile[@]}" --locked
+        cargo install-bin stage/designer --gui designer "${profile[@]}" --locked
+
+    - name: Pack
+      shell: bash
+      run: |
+        arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')
+        os=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
+        mkdir -p dist
+        for app in lunaris designer; do
+          stage="stage/$app"
+          name="$app-$os-$arch"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            (cd "$stage" && 7z a -tzip "../../dist/$name.zip" . > /dev/null)
+          else
+            tar -C "$stage" -czf "dist/$name.tar.gz" .
+          fi
+        done
+        ls -l dist

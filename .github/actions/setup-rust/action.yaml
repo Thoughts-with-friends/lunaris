@@ -1,0 +1,40 @@
+name: Setup Rust
+description: System libraries, the Rust toolchain and the cargo cache.
+
+inputs:
+  cache_key:
+    description: Cache key suffix
+    required: false
+    default: ""
+  components:
+    description: Extra rustup components (comma separated)
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # eframe's windowing (X11 and Wayland), cpal's ALSA and gilrs's udev.
+    - name: Install system libraries (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          build-essential pkg-config libasound2-dev libudev-dev \
+          libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxkbcommon-dev libxrandr-dev
+
+    - name: Rust setup
+      shell: bash
+      env:
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        args=(--profile minimal)
+        if [ -n "$COMPONENTS" ]; then args+=(--component "$COMPONENTS"); fi
+        rustup toolchain install stable "${args[@]}"
+        rustup default stable
+
+    - name: Rust cache
+      uses: Swatinem/rust-cache@v2.9.3
+      with:
+        prefix-key: cargo-${{ runner.os }}-${{ inputs.cache_key }}

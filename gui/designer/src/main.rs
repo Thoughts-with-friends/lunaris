@@ -14,8 +14,8 @@
 //!
 //! Emulation keeps running in both tabs. See gui/designer/README.md.
 
-// Prevents an additional console window on Windows in release.
-#![cfg_attr(feature = "release", windows_subsystem = "windows")]
+// Prevents an additional console window on Windows in a distributed build.
+#![cfg_attr(feature = "gui_subsystem", windows_subsystem = "windows")]
 #![allow(clippy::collapsible_if, reason = "as the workspace lints")]
 
 mod console;

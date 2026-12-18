@@ -50,5 +50,6 @@ all = "warn"
 core_log = ["melon_core_api/core_log"]
 # melonDS's JIT recompiler (x86-64), offered in Emu settings when built in.
 jit = ["melon_core_api/jit"]
-# Windows only: hides the console window and is what a distributed build sets.
-release = []
+# Windows only: no console window beside the app (the GUI subsystem). What a
+# distributed build sets; left off otherwise so `--selftest` and `--shot` can print.
+gui_subsystem = []

@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**/*.md"]
+  pull_request:
+    paths-ignore: ["**/*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  # Every action (also inside .github/actions/*) must be pinned in actions.lock.
+  # After changing any `uses:`, run `gh actions-lock` and commit the lockfile.
+  actions-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: github/gh-actions-lock@verify/v0.5.1
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
+      - run: cargo fmt --all --check
+
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache_key: check
+          components: clippy
+      - uses: taiki-e/install-action@v2.91.3
+        with:
+          tool: nextest
+      # --all-features: the JIT (x86-64 only; elsewhere it compiles to nothing), the
+      # OpenGL renderers and the core's log lines are all checked and tested.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      # `remote` is left out: its loopback tests can hang on a runner.
+      - name: Test
+        run: cargo nextest run --workspace --all-features --exclude remote --locked --no-tests=warn
+      - name: Doc tests
+        run: cargo test --workspace --all-features --exclude remote --doc --locked
+
+  # A development package of each platform, to try out. The dev profile is opt-level 3,
+  # so it runs at full speed; only a tag gets the LTO build (release.yaml). The same
+  # packing as a release, so a broken package shows here first.
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-latest, windows-latest] # ubuntu-22.04: links glibc 2.35
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: $/.github/actions/setup-rust
+        with:
+          cache_key: build
+      - uses: $/.github/actions/package
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lunaris-${{ runner.os }}-${{ runner.arch }}
+          path: dist/*
+          if-no-files-found: error
