@@ -120,7 +120,11 @@ overridable! {
     // -- General -------------------------------------------------------------
     speed: f32 {
         get: |a| a.speed,
-        set: |a, v| a.set_speed(v),
+        // Not `set_speed`: that also drops the pacing debt, and this runs on
+        // every repaint an instance window is drawn (its game's values are
+        // put back on top of its settings), which would starve the first
+        // console of frames.
+        set: |a, v| a.speed = crate::speed::clamp(v),
         disk: |s| s.speed,
     }
     limit_framerate: bool {
