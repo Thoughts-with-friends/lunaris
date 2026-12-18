@@ -39,35 +39,3 @@ mod remote_address_tests {
         assert!(parse_remote_address("not an address", 7065).is_err());
     }
 }
-
-pub(crate) fn parse_lan_address(
-    text: &str,
-    default_port: u16,
-) -> Result<std::net::SocketAddr, String> {
-    text.parse::<std::net::SocketAddr>()
-        .or_else(|_| {
-            text.parse::<std::net::IpAddr>().map(|ip| std::net::SocketAddr::new(ip, default_port))
-        })
-        .map_err(|error| format!("invalid LAN address {text}: {error}"))
-}
-
-#[cfg(test)]
-mod lan_address_tests {
-    use super::parse_lan_address;
-
-    #[test]
-    pub(crate) fn plain_ip_uses_the_default_lan_port() {
-        assert_eq!(
-            parse_lan_address("192.168.1.20", 7064).unwrap().to_string(),
-            "192.168.1.20:7064"
-        );
-    }
-
-    #[test]
-    pub(crate) fn explicit_port_is_preserved() {
-        assert_eq!(
-            parse_lan_address("192.168.1.20:8000", 7064).unwrap().to_string(),
-            "192.168.1.20:8000"
-        );
-    }
-}

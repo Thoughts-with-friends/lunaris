@@ -1,8 +1,7 @@
-# melonDS local wireless over UDP (measured reply budget, redundant replies,
-# link pacing). See src/lib.rs.
+# Shared airwaves for consoles in one process. See src/lib.rs.
 [package]
 name = "melon_lan"
-description = "A UDP transport for melonDS local wireless that survives a VPN"
+description = "Local wireless between consoles in one process"
 version.workspace = true
 authors.workspace = true
 categories.workspace = true
@@ -15,7 +14,6 @@ rust-version.workspace = true
 
 [dependencies]
 log.workspace = true
-serde.workspace = true
 
 melon_core_api.workspace = true
 

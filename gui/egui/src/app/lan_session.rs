@@ -1,35 +1,120 @@
-//! LAN mode: the emulated wireless of two machines carried over UDP.
+//! LAN mode: melonDS's own LAN transport (`melon_net::Lan`, ENet on port
+//! 7064), so a game here plays with melonDS on another machine as well.
 //!
 //! # Flow
 //!
 //! ```text
 //!  System ▸ Multiplayer ▸ Host / Join LAN game
 //!    start_lan(host)
-//!      1. remember the running cart, then unload it
-//!      2. worker thread: LanHost::accept (wait for a guest)
-//!                     or LanGuest::connect (say hello to the host)
-//!      3. status: "waiting for a LAN guest on ..." / "connecting to ..."
+//!      host:  Lan::start_host (at once; beacons go out on port 7063)
+//!      guest: worker thread: Lan::start_client (up to 5 s)
 //!  every repaint: poll_lan
-//!      4. handshake done → boot the same cart with the link as its wifi
-//!                        → keep the link's stats (Wireless pane) and its
-//!                          pace (frame-rate limit, see crate::lan::LinkPace)
-//!         failed         → report, back to "offline"
+//!      handshake done → boot the running cart with the session as its wifi
+//!      failed         → report, back to "offline"
+//!  every frame: the console's `mp_clock` → Lan::process (melonDS's
+//!               MPInterface::Process)
+//!  Wireless pane ▸ Search: a discovery-only Lan lists the games on the LAN
 //! ```
-//!
-//! The transport itself — measured reply budget, redundant replies, pacing —
-//! lives in [`crate::lan`]. Compare [`super::remote_session`], which answers
-//! the same wish (play over a network) by streaming the picture instead.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use melon_net::{Lan, MpInterface};
 
 use super::*;
 
-/// The LAN port used when the address box gives none.
-const LAN_PORT: u16 = 7064;
+/// The session a console's wireless runs on, shared with the UI's player
+/// list.
+pub(crate) type LanSession = Arc<Mutex<Lan>>;
+
+fn lock(lan: &LanSession) -> MutexGuard<'_, Lan> {
+    lan.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The console's wireless hooks, handed to [`melon_net::Lan`] (instance 0).
+struct LanLink(LanSession);
+
+impl melon_core_api::Host for LanLink {
+    fn mp_begin(&self) {
+        lock(&self.0).begin(0);
+    }
+
+    fn mp_end(&self) {
+        lock(&self.0).end(0);
+    }
+
+    fn mp_send_packet(&self, data: &[u8], timestamp: u64) -> i32 {
+        lock(&self.0).send_packet(0, data, timestamp)
+    }
+
+    fn mp_recv_packet(&self, data: &mut [u8], _now: u64, timestamp: &mut u64) -> Option<i32> {
+        Some(lock(&self.0).recv_packet(0, data, timestamp))
+    }
+
+    fn mp_send_cmd(&self, data: &[u8], timestamp: u64) -> i32 {
+        lock(&self.0).send_cmd(0, data, timestamp)
+    }
+
+    fn mp_send_reply(&self, data: &[u8], timestamp: u64, aid: u16) -> i32 {
+        lock(&self.0).send_reply(0, data, timestamp, aid)
+    }
+
+    fn mp_send_ack(&self, data: &[u8], timestamp: u64) -> i32 {
+        lock(&self.0).send_ack(0, data, timestamp)
+    }
+
+    /// `None` when the host is gone.
+    fn mp_recv_host_packet(&self, data: &mut [u8], _now: u64, timestamp: &mut u64) -> Option<i32> {
+        let len = lock(&self.0).recv_host_packet(0, data, timestamp);
+        (len >= 0).then_some(len)
+    }
+
+    fn mp_recv_replies(&self, data: &mut [u8], _now: u64, timestamp: u64, aidmask: u16) -> u16 {
+        lock(&self.0).recv_replies(0, data, timestamp, aidmask)
+    }
+
+    /// Once a frame, before it runs: melonDS's `MPInterface::Process`.
+    fn mp_clock(&self, _now: u64) {
+        lock(&self.0).process();
+    }
+}
+
+/// What `start_client` takes: a host name or IP, any port dropped (melonDS's
+/// is always 7064).
+fn host_name(address: &str) -> String {
+    let address = address.trim();
+    match address.parse::<std::net::SocketAddr>() {
+        Ok(socket) => socket.ip().to_string(),
+        Err(_) => address.rsplit_once(':').map_or(address, |(host, _)| host).to_owned(),
+    }
+}
 
 impl MelonEgui {
-    /// What the live LAN link is doing, for the Wireless pane.
+    /// The players of the live session, for the Wireless pane.
     #[must_use]
-    pub fn lan_stats(&self) -> Option<crate::lan::LinkStats> {
-        self.lan_stats.as_ref().map(|read| read())
+    pub fn lan_players(&self) -> Option<Vec<melon_net::lan::Player>> {
+        self.lan.as_ref().map(|lan| lock(lan).player_list())
+    }
+
+    /// The games found by [`Self::search_lan`], by IP address.
+    #[must_use]
+    pub fn lan_games(&self) -> Vec<(std::net::Ipv4Addr, melon_net::lan::DiscoveryData)> {
+        let Some(discovery) = &self.lan_discovery else { return Vec::new() };
+        discovery.discovery_list().into_iter().map(|(ip, data)| (ip.into(), data)).collect()
+    }
+
+    /// Start (or stop) listening for the games hosts announce on the LAN.
+    pub(crate) fn search_lan(&mut self, on: bool) {
+        self.lan_discovery = None;
+        if !on {
+            return;
+        }
+        let mut discovery = Lan::new();
+        if discovery.start_discovery() {
+            self.lan_discovery = Some(discovery);
+        } else {
+            let port = melon_net::lan::DISCOVERY_PORT;
+            self.post_error(self.i18n().f(K::LanCannotStart, &[&format!("UDP port {port} is busy")]));
+        }
     }
 
     /// Start hosting (`host`) or joining a LAN game, without blocking the UI.
@@ -40,60 +125,65 @@ impl MelonEgui {
         let Some(rom) = self.emu.as_ref().map(|emu| emu.rom_path.clone()) else {
             return self.post_warn(self.i18n().s(K::LoadCartFirst));
         };
-        // Checked here rather than only in the worker, so the complaint is in
-        // the UI's language and comes before the running cart is unloaded.
-        let typed = if host { &self.lan_bind_address } else { &self.lan_guest_address };
-        if parse_lan_address(typed, LAN_PORT).is_err() {
-            return self.post_error(self.i18n().f(K::InvalidAddress, &[typed]));
-        }
+        let name = self.lan_player_name.clone();
+        let address = host_name(&self.lan_guest_address);
+        self.search_lan(false);
         self.unload_cart();
         self.lan_rom = Some(rom);
 
-        let (bind, address) = (self.lan_bind_address.clone(), self.lan_guest_address.clone());
-        // Read once: a link keeps the tuning it started with.
-        let tuning = self.lan_tuning;
-        let (name, job_bind, job_address) = (
-            if host { "melon-egui-lan-host" } else { "melon-egui-lan-guest" },
-            bind.clone(),
-            address.clone(),
-        );
-        let spawned = worker::spawn(name, move || {
-            if host { lan_host(&job_bind, tuning) } else { lan_guest(&job_address, tuning) }
-        });
-        match spawned {
-            Ok(receiver) => self.lan_pending = Some(receiver),
-            Err(error) => {
-                self.lan_rom = None;
-                return self.post_error(self.i18n().f(K::LanCannotStart, &[&error]));
+        if host {
+            let mut lan = Lan::new();
+            let players = i32::from(self.lan_max_players);
+            let started = if lan.start_host(&name, players) {
+                Ok(lan)
+            } else {
+                Err(format!("UDP port {} is busy", melon_net::lan::LAN_PORT))
+            };
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let _ = sender.send(started);
+            self.lan_pending = Some(receiver);
+        } else {
+            let job_address = address.clone();
+            let spawned = worker::spawn("melon-egui-lan-client", move || {
+                let mut lan = Lan::new();
+                if lan.start_client(&name, &job_address) {
+                    Ok(lan)
+                } else {
+                    Err(format!("no LAN game answered at {job_address}"))
+                }
+            });
+            match spawned {
+                Ok(receiver) => self.lan_pending = Some(receiver),
+                Err(error) => {
+                    self.lan_rom = None;
+                    return self.post_error(self.i18n().f(K::LanCannotStart, &[&error]));
+                }
             }
         }
         // Saved on the attempt, so a retry does not mean typing it again.
         self.persist();
-        // The one field, not `self.i18n()`: `lan_room` is assigned below.
         let tr = self.translations.get(self.language);
         self.lan_room = tr.s(if host { K::LanRoomHosting } else { K::LanRoomJoining });
-        let (status, message) = if host {
-            (tr.f(K::LanCheckingHost, &[&bind]), tr.f(K::LanWaitingGuest, &[&bind]))
+        let message = if host {
+            tr.f(K::LanWaitingGuest, &[&melon_net::lan::LAN_PORT])
         } else {
-            (tr.f(K::LanCheckingGuest, &[&address]), tr.f(K::LanConnectingHost, &[&address]))
+            tr.f(K::LanConnectingHost, &[&address])
         };
-        self.lan_status = Notice::quiet(Severity::Info, status);
+        self.lan_status = Notice::quiet(Severity::Info, message.clone());
         self.post(message);
     }
 
-    /// Forget the LAN link the last console was on.
-    ///
-    /// Both handles must go: `lan_pace` would otherwise freeze at the old
-    /// link's rate (a 100 ms link left the *next* cart running at ~10 fps), and
-    /// `lan_stats` holds the transport alive, its threads pinging a peer that
-    /// has gone.
+    /// Forget the LAN session the last console was on. The session ends when
+    /// the console holding it goes too.
     pub(crate) fn drop_link(&mut self) {
-        self.lan_stats = None;
-        self.lan_pace = None;
+        self.lan = None;
     }
 
-    /// Finish a connection the worker established, and boot the cart on it.
+    /// Finish a session the worker established, and boot the cart on it.
     pub(crate) fn poll_lan(&mut self) {
+        if let Some(discovery) = &mut self.lan_discovery {
+            discovery.process();
+        }
         let Some(result) = worker::take(&mut self.lan_pending) else { return };
         let Some(result) = result else {
             return self.post_error(self.i18n().s(K::LanWorkerStopped));
@@ -101,22 +191,24 @@ impl MelonEgui {
         let Some(rom) = self.lan_rom.take() else {
             return self.post_warn(self.i18n().s(K::LanNoCart));
         };
-        let booted = result.and_then(|link| {
-            let LanConnection { host, stats, pace, local_addr, remote_addr } = link;
-            Emu::boot_lan(&rom, self.save_dir.as_ref(), self.state_dir.as_ref(), host)
-                .map(|emu| (emu, stats, pace, local_addr, remote_addr))
+        let booted = result.and_then(|lan| {
+            let session: LanSession = Arc::new(Mutex::new(lan));
+            let link = Box::new(LanLink(Arc::clone(&session)));
+            Emu::boot_lan(&rom, self.save_dir.as_ref(), self.state_dir.as_ref(), link)
+                .map(|emu| (emu, session))
         });
         match booted {
-            Ok((emu, stats, pace, local_addr, remote_addr)) => {
+            Ok((emu, session)) => {
+                let host = lock(&session).is_host();
                 self.emu = Some(emu);
-                self.lan_stats = Some(stats);
-                self.lan_pace = Some(pace);
+                self.lan = Some(session);
                 self.reload_cheats(&rom);
                 self.resume_fresh();
-                let status = self.i18n().f(K::LanConnectedStatus, &[&local_addr, &remote_addr]);
-                self.lan_status = Notice::quiet(Severity::Success, status);
-                self.lan_room = self.i18n().s(K::LanRoomConnected);
-                self.post_ok(self.i18n().f(K::LanGameConnected, &[&rom.display()]));
+                let room = if host { K::LanRoomHosting } else { K::LanRoomConnected };
+                self.lan_room = self.i18n().s(room);
+                let status = self.i18n().f(K::LanGameConnected, &[&rom.display()]);
+                self.lan_status = Notice::quiet(Severity::Success, status.clone());
+                self.post_ok(status);
             }
             Err(error) => {
                 self.drop_link();
@@ -129,86 +221,15 @@ impl MelonEgui {
     }
 }
 
-/// A link whose handshake finished on the worker thread.
-pub(crate) struct LanConnection {
-    /// The console's wireless back end (the link itself).
-    host: Box<dyn melon_core_api::Host>,
-    local_addr: String,
-    remote_addr: String,
-    /// Reads the live counters, for the Wireless pane.
-    stats: Box<dyn Fn() -> crate::lan::LinkStats + Send>,
-    /// The frame rate the link sustains, for the pacing loop.
-    pace: crate::lan::LinkPace,
-}
-
-/// Worker body for the host: bind, wait for one guest. Blocks.
-fn lan_host(bind: &str, tuning: crate::lan::Tuning) -> Result<LanConnection, String> {
-    let addr = parse_lan_address(bind, LAN_PORT)?;
-    crate::lan::LanHost::accept(addr, tuning)
-        .and_then(|link| {
-            Ok(LanConnection {
-                local_addr: link.local_addr()?.to_string(),
-                remote_addr: link.remote_addr().to_string(),
-                stats: Box::new(link.stats_reader()),
-                pace: link.pace(),
-                host: Box::new(link),
-            })
-        })
-        .map_err(|e| e.to_string())
-}
-
-/// Worker body for the guest: say hello to the host until it answers. Blocks.
-fn lan_guest(address: &str, tuning: crate::lan::Tuning) -> Result<LanConnection, String> {
-    let remote = parse_lan_address(address, LAN_PORT)?;
-    // Any local port: the host answers wherever the hello came from.
-    let local = std::net::SocketAddr::from(([0, 0, 0, 0], 0));
-    crate::lan::LanGuest::connect(local, remote, tuning)
-        .and_then(|link| {
-            Ok(LanConnection {
-                local_addr: link.local_addr()?.to_string(),
-                remote_addr: remote.to_string(),
-                stats: Box::new(link.stats_reader()),
-                pace: link.pace(),
-                host: Box::new(link),
-            })
-        })
-        .map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use super::host_name;
 
-    use super::{Emu, lan_guest, lan_host};
-
-    /// Both worker bodies yield a link a console boots and runs on, and the
-    /// stats reader stays usable beside it. Needs `MELON_TEST_ROM`.
     #[test]
-    fn a_console_boots_on_each_end_of_a_loopback_link() {
-        let Some(rom) = std::env::var_os("MELON_TEST_ROM")
-            .map(std::path::PathBuf::from)
-            .filter(|rom| rom.is_file())
-        else {
-            return;
-        };
-        let dir = std::env::temp_dir().join("lunaris-lan-boot-test");
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let tuning = crate::lan::Tuning::default();
-        let host = std::thread::spawn(move || lan_host("127.0.0.1:47064", tuning));
-        std::thread::sleep(Duration::from_millis(100));
-        let guest = lan_guest("127.0.0.1:47064", tuning).expect("the guest connects");
-        let host = host.join().unwrap().expect("the host accepts");
-        assert_eq!(host.local_addr, "127.0.0.1:47064");
-        assert_eq!(guest.remote_addr, "127.0.0.1:47064");
-
-        for link in [host, guest] {
-            let mut emu = Emu::boot_lan(&rom, Some(&dir), None, link.host).expect("boots");
-            for _ in 0..30 {
-                emu.run_frame_checked().expect("keeps running");
-            }
-            assert!((link.stats)().rtt_ms >= 0.0);
-            assert!(link.pace.frame_rate() > 0.0);
-        }
+    fn the_port_is_melonds() {
+        assert_eq!(host_name("192.168.1.20:8000"), "192.168.1.20");
+        assert_eq!(host_name(" 10.0.0.2 "), "10.0.0.2");
+        assert_eq!(host_name("box.local:7064"), "box.local");
+        assert_eq!(host_name("box.local"), "box.local");
     }
 }

@@ -70,8 +70,8 @@ mod remote_session;
 mod worker;
 
 pub(crate) use gl_screen::FULL_CLIP;
-pub(crate) use lan_session::LanConnection;
-pub(crate) use net_address::{parse_lan_address, parse_remote_address};
+pub(crate) use lan_session::LanSession;
+pub(crate) use net_address::parse_remote_address;
 
 /// Every translatable string; `self.i18n().t(K::…)` turns one into text.
 pub(crate) use crate::i18n::I18nKey as K;
@@ -313,19 +313,17 @@ pub struct MelonEgui {
     /// The second console ("Launch new instance"): a separate DS on the same
     /// airwaves, running on a thread of its own — see [`crate::guest`].
     pub(crate) guest: Option<crate::guest::Guest>,
-    /// A LAN host or guest connection being established off the UI thread.
-    pub(crate) lan_pending: Option<Receiver<Result<LanConnection, String>>>,
+    /// A LAN session being established (a client takes up to 5 s).
+    pub(crate) lan_pending: Option<Receiver<Result<melon_net::Lan, String>>>,
     pub(crate) lan_rom: Option<PathBuf>,
-    /// Reads the live link counters, once a link is up.
-    pub(crate) lan_stats: Option<Box<dyn Fn() -> crate::lan::LinkStats + Send>>,
-    /// The frame rate the link can sustain. Present only while a LAN game is
-    /// running, which is the only time emulation is paced by anything but the
-    /// wall clock.
-    pub(crate) lan_pace: Option<crate::lan::LinkPace>,
-    /// How the LAN transport behaves on a slow link, as the Wireless pane sets
-    /// it. Read when a connection is started, so a change applies to the next
-    /// link rather than the one already up.
-    pub lan_tuning: crate::lan::Tuning,
+    /// The LAN session the console runs on, once it is up.
+    pub(crate) lan: Option<LanSession>,
+    /// Listening for the games hosts announce, while the Wireless pane asks.
+    pub(crate) lan_discovery: Option<melon_net::Lan>,
+    /// The name this player shows in LAN sessions.
+    pub lan_player_name: String,
+    /// How many players a hosted LAN game takes, 2 to 16.
+    pub lan_max_players: u8,
     /// Which of the three things this window is.
     pub mode: Mode,
     /// The Remote Desktop session this window is the host of, if it is one.

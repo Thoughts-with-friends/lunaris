@@ -63,19 +63,8 @@ fn multiplayer_menu(app: &MelonEgui, ui: &mut Ui, m: &mut Picked) {
     ui.label(format!("{}: {}", app.i18n().t(K::HostBind), app.lan_bind_address));
     ui.label(format!("{}: {}", app.i18n().t(K::GuestIp), app.lan_guest_address));
     ui.small(&app.lan_status.text);
-    // The one number that says whether a link works; see `crate::lan`.
-    if let Some(stats) = app.lan_stats()
-        && let Some(success) = stats.round_success()
-    {
-        ui.small(format!(
-            "{}: {:.0}%   {}: {:.0} ms   {}: {:.0} fps",
-            app.i18n().t(K::RoundsCompleted),
-            success * 100.0,
-            app.i18n().t(K::RoundTrip),
-            stats.rtt_ms,
-            app.i18n().t(K::SustainableFps),
-            stats.sustainable_fps,
-        ));
+    for player in app.lan_players().unwrap_or_default() {
+        ui.small(format!("{}  {} ms", player.name(), player.ping));
     }
     ui.separator();
     m.item(app, ui, loaded, K::HostLanGame, Action::HostLanGame);

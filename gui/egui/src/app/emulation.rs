@@ -89,11 +89,7 @@ impl MelonEgui {
         } else if !self.limit_framerate {
             UNLIMITED_BURST
         } else {
-            // On a LAN link a round blocks inside the frame, so pacing to the
-            // native rate would only build a debt paid back as a burst that
-            // floods the peer. See `crate::lan::LinkPace`.
-            let rate = self.lan_pace.as_ref().map_or(FRAME_RATE, crate::lan::LinkPace::frame_rate)
-                * f64::from(speed);
+            let rate = FRAME_RATE * f64::from(speed);
             earn_frames(&mut self.frame_debt, elapsed.as_secs_f64(), rate, catch_up_limit(speed))
         };
 
@@ -320,7 +316,7 @@ impl MelonEgui {
     /// Whether the speed is held at real time (so the UI can say why).
     #[must_use]
     pub fn speed_locked(&self) -> bool {
-        self.lan_pace.is_some() || self.guest.is_some()
+        self.lan.is_some() || self.guest.is_some()
     }
 
     /// Step to the next speed (the pad's left-stick click) and announce it.

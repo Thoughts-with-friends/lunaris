@@ -59,8 +59,10 @@ pub struct Settings {
     /// The address the host binds. Persisted for the same reason, though it
     /// changes less often.
     pub lan_bind_address: String,
-    /// How the LAN transport behaves on a slow link. See [`crate::lan::Tuning`].
-    pub lan: crate::lan::Tuning,
+    /// The name this player shows in LAN sessions.
+    pub lan_player_name: String,
+    /// How many players a hosted LAN game takes, 2 to 16.
+    pub lan_max_players: u8,
     /// How Remote Desktop mode behaves. See [`::remote::Tuning`].
     pub remote: ::remote::Tuning,
     /// Which key and which pad button each DS button answers to. Defaults to
@@ -100,7 +102,8 @@ impl Default for Settings {
             language: crate::i18n::Language::default(),
             lan_host_address: DEFAULT_LAN_HOST.to_owned(),
             lan_bind_address: DEFAULT_LAN_BIND.to_owned(),
-            lan: crate::lan::Tuning::default(),
+            lan_player_name: "Player".to_owned(),
+            lan_max_players: 16,
             remote: ::remote::Tuning::default(),
             bindings: crate::bindings::Bindings::default(),
             window: crate::app::WindowConfig::default(),
@@ -166,7 +169,10 @@ impl Settings {
     /// produce. `lunaris` does the same to its `config.json`, for the same
     /// reason.
     pub fn normalize(&mut self) {
-        self.lan.normalize();
+        self.lan_max_players = self.lan_max_players.clamp(2, 16);
+        if self.lan_player_name.trim().is_empty() {
+            self.lan_player_name = "Player".to_owned();
+        }
         self.remote.normalize();
         if self.lan_host_address.trim().is_empty() {
             self.lan_host_address = DEFAULT_LAN_HOST.to_owned();

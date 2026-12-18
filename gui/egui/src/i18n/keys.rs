@@ -167,6 +167,58 @@ pub enum I18nKey {
     #[i18n(ja = "接続先 IP アドレス")]
     GuestIp,
 
+    /// Players
+    #[i18n(ja = "プレイヤー")]
+    LanPlayers,
+
+    /// Name
+    #[i18n(ja = "名前")]
+    ColName,
+
+    /// Status
+    #[i18n(ja = "状態")]
+    ColPlayerStatus,
+
+    /// Host
+    #[i18n(ja = "親機")]
+    PlayerHost,
+
+    /// Client
+    #[i18n(ja = "子機")]
+    PlayerClient,
+
+    /// Connecting
+    #[i18n(ja = "接続中")]
+    PlayerConnecting,
+
+    /// Disconnected
+    #[i18n(ja = "切断")]
+    PlayerDisconnected,
+
+    /// melonDS's LAN mode: plays with melonDS on other machines too (UDP ports 7063 and 7064).
+    #[i18n(ja = "melonDS の LAN モードです。別のマシンの melonDS とも遊べます (UDP ポート 7063 と 7064)。")]
+    LanMelonCompatible,
+
+    /// Player name
+    #[i18n(ja = "プレイヤー名")]
+    LanPlayerName,
+
+    /// players at most, when hosting
+    #[i18n(ja = "人まで (親機のとき)")]
+    LanMaxPlayers,
+
+    /// Search the LAN for games
+    #[i18n(ja = "LAN のゲームを探す")]
+    LanSearch,
+
+    /// No game found yet
+    #[i18n(ja = "まだ見つかっていません")]
+    LanNoGames,
+
+    /// Join
+    #[i18n(ja = "参加")]
+    LanJoin,
+
     /// Host LAN game
     #[i18n(ja = "LAN の親機になる")]
     HostLanGame,
@@ -179,10 +231,6 @@ pub enum I18nKey {
     #[i18n(ja = "切断")]
     Disconnect,
 
-    /// Link quality
-    #[i18n(ja = "回線品質")]
-    LinkQuality,
-
     /// Round trip
     #[i18n(ja = "往復遅延")]
     RoundTrip,
@@ -191,25 +239,9 @@ pub enum I18nKey {
     #[i18n(ja = "ゆらぎ")]
     Jitter,
 
-    /// Reply budget
-    #[i18n(ja = "応答待ち時間")]
-    ReplyBudget,
-
-    /// Rounds completed
-    #[i18n(ja = "成立した通信ラウンド")]
-    RoundsCompleted,
-
-    /// Sustainable frame rate
-    #[i18n(ja = "回線が支えられるフレームレート")]
-    SustainableFps,
-
     /// Duplicates discarded
     #[i18n(ja = "重複として破棄")]
     DuplicatesDropped,
-
-    /// VPN tuning
-    #[i18n(ja = "VPN 向けの調整")]
-    VpnTuning,
 
     // -- Remote Desktop ------------------------------------------------------
     /// Remote Desktop
@@ -266,30 +298,6 @@ pub enum I18nKey {
     /// Remote Desktop settings
     #[i18n(ja = "リモートデスクトップの設定")]
     RemoteDesktopSettings,
-
-    /// Minimum reply wait (ms)
-    #[i18n(ja = "応答待ちの下限 (ミリ秒)")]
-    MinBudget,
-
-    /// Maximum reply wait (ms)
-    #[i18n(ja = "応答待ちの上限 (ミリ秒)")]
-    MaxBudget,
-
-    /// Jitter allowance
-    #[i18n(ja = "ゆらぎの見込み倍率")]
-    JitterFactor,
-
-    /// Copies of each reply
-    #[i18n(ja = "応答パケットの送信回数")]
-    ReplyCopies,
-
-    /// Batch window (ms)
-    #[i18n(ja = "まとめ送りの待ち時間 (ミリ秒)")]
-    BatchWindow,
-
-    /// Follow the link's frame rate
-    #[i18n(ja = "回線に合わせてフレームレートを下げる")]
-    PaceToLink,
 
     // -- View menu -----------------------------------------------------------
     /// Screen size
@@ -581,17 +589,9 @@ pub enum I18nKey {
     #[i18n(ja = "LAN ルームはオフラインです")]
     LanStatusOffline,
 
-    /// Checking: waiting for guest on {0}
-    #[i18n(ja = "確認中: {0} で子機を待っています")]
-    LanCheckingHost,
-
     /// waiting for a LAN guest on {0}
     #[i18n(ja = "{0} で LAN の子機を待っています")]
     LanWaitingGuest,
-
-    /// Checking: connecting to {0}
-    #[i18n(ja = "確認中: {0} に接続しています")]
-    LanCheckingGuest,
 
     /// connecting to LAN host {0}
     #[i18n(ja = "LAN の親機 {0} に接続しています")]
@@ -604,10 +604,6 @@ pub enum I18nKey {
     /// LAN connected, but no cart is loaded
     #[i18n(ja = "LAN に接続しましたが、カートリッジが読み込まれていません")]
     LanNoCart,
-
-    /// Connected: local {0}, remote {1}
-    #[i18n(ja = "接続済み: 自分 {0}、相手 {1}")]
-    LanConnectedStatus,
 
     /// LAN game connected: {0}
     #[i18n(ja = "LAN 通信プレイに接続しました: {0}")]
@@ -1965,89 +1961,9 @@ pub enum I18nKey {
     #[i18n(ja = "本体 {0}  t={1} {2} {3} バイト")]
     TrafficLine,
 
-    /// {0} ms (jitter {1} ms)
-    #[i18n(ja = "{0} ms (ゆらぎ {1} ms)")]
-    RoundTripValue,
-
-    /// {0}%  ({1} of {2})
-    #[i18n(ja = "{0}%  ({2} 回中 {1} 回)")]
-    RoundsValue,
-
-    /// no round yet
-    #[i18n(ja = "まだラウンドがありません")]
-    NoRoundYet,
-
-    /// Datagrams
-    #[i18n(ja = "データグラム")]
-    Datagrams,
-
-    /// {0} sent, {1} received, {2} duplicates discarded
-    #[i18n(ja = "送信 {0}、受信 {1}、重複として破棄 {2}")]
-    DatagramsValue,
-
-    /// Wireless frames
-    #[i18n(ja = "無線フレーム")]
-    WirelessFrames,
-
-    /// {0} sent, {1} received
-    #[i18n(ja = "送信 {0}、受信 {1}")]
-    SentReceived,
-
-    /// Stale replies
-    #[i18n(ja = "期限切れの応答")]
-    StaleReplies,
-
     /// Wireless
     #[i18n(ja = "無線")]
     Wireless,
-
-    /// on (the cart has opened its wireless menu)
-    #[i18n(ja = "オン (ソフトが通信メニューを開きました)")]
-    WirelessOn,
-
-    /// off (the cart has not started multiplayer yet)
-    #[i18n(ja = "オフ (ソフトはまだ通信を始めていません)")]
-    WirelessOff,
-
-    /// Applies to the next LAN connection. The reply budget is measured from the \
-    /// link itself; these only bound and shape it.
-    #[i18n(
-        ja = "次の LAN 接続から反映されます。応答待ち時間は回線から実測し、ここではその範囲と形を決めるだけです。"
-    )]
-    VpnAppliesNext,
-
-    /// The worst link that will still be played over. Past this a game's own \
-    /// timeouts give up anyway.
-    #[i18n(
-        ja = "通信プレイを続ける最悪の回線の目安です。これを超えるとゲーム自身のタイムアウトで結局切れます。"
-    )]
-    MaxBudgetHint,
-
-    /// Multiples of the measured jitter added on top of the round trip.
-    #[i18n(ja = "往復遅延に上乗せする、実測したゆらぎの倍数です。")]
-    JitterFactorHint,
-
-    /// A lost reply is a lost round, and a lost round is a communication error. \
-    /// Sending two copies costs bandwidth and removes most single-packet losses.
-    #[i18n(ja = "応答を 1 つ失うとラウンドを失い、ラウンドを失うと通信エラーになります。\
-                 2 回送ると帯域を使う代わりに、1 パケットだけの消失はほとんど防げます。")]
-    ReplyCopiesHint,
-
-    /// How long ordinary frames (beacons, association) may wait to share one \
-    /// datagram. 0 sends each on its own. Rounds are never batched: a round has to \
-    /// finish inside its own emulated frame.
-    #[i18n(
-        ja = "通常のフレーム (ビーコンや接続手続き) を 1 つのデータグラムにまとめるために待てる時間です。\
-                 0 にすると 1 つずつ送ります。ラウンドは 1 エミュレーションフレーム内で終える必要があるため、まとめません。"
-    )]
-    BatchWindowHint,
-
-    /// Run the console at the rate the link can sustain instead of dropping the \
-    /// rounds it cannot service.
-    #[i18n(
-        ja = "回線がこなせないラウンドを落とす代わりに、回線が支えられる速さで本体を動かします。"
-    )]
-    PaceToLinkHint,
 
     // -- OSD ----------------------------------------------------------------------------
     /// [paused]

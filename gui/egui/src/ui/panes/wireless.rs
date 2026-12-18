@@ -1,9 +1,9 @@
 //! The **Wireless status** dialog, top to bottom:
 //!
 //! 1. LAN room — status and the two address boxes;
-//! 2. [`link_quality`] — the live LAN link's measurements (if one is up);
-//! 3. Remote Desktop — its numbers and settings (`remote.rs`);
-//! 4. [`vpn_tuning`] — the LAN transport's knobs;
+//! 2. [`lan_setup`] — player name, game size, and the games found on the LAN;
+//! 3. [`lan_players`] — the live session's players (if one is up);
+//! 4. Remote Desktop — its numbers and settings (`remote.rs`);
 //! 5. [`air_status`] — the verdict: is anyone on the air, are rounds running;
 //! 6. [`per_console`] — counters per console;
 //! 7. [`traffic`] — the rolling frame log.
@@ -30,9 +30,9 @@ pub(super) fn wireless(app: &mut MelonEgui, ui: &mut egui::Ui) {
         // session — see `MelonEgui::settings`.
         ui.text_edit_singleline(&mut app.lan_guest_address);
     });
-    link_quality(app, ui);
+    lan_setup(app, ui);
+    lan_players(app, ui);
     super::remote::remote_desktop(app, ui);
-    vpn_tuning(app, ui);
     ui.separator();
 
     air_status(app, ui);
@@ -166,127 +166,75 @@ fn traffic(app: &mut MelonEgui, ui: &mut egui::Ui) {
     );
 }
 
-/// What the live LAN link is measured to be doing.
-///
-/// The number to read is **rounds completed**. A DS multiplayer round has to
-/// finish inside one emulated frame, so a link that cannot deliver a reply in
-/// time produces a communication error in the game however healthy everything
-/// else looks — see [`crate::lan`].
-pub(super) fn link_quality(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let Some(stats) = app.lan_stats() else {
+/// The live LAN session's players, as melonDS's LAN dialog lists them.
+pub(super) fn lan_players(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let Some(players) = app.lan_players() else {
         return;
     };
     let tr = app.i18n();
     ui.separator();
-    ui.heading(tr.t(K::LinkQuality));
-    egui::Grid::new("link-quality").striped(true).show(ui, |ui| {
-        ui.label(tr.t(K::RoundTrip));
-        let (rtt, jitter) = (format!("{:.1}", stats.rtt_ms), format!("{:.1}", stats.jitter_ms));
-        ui.monospace(tr.f(K::RoundTripValue, &[&rtt, &jitter]));
-        ui.end_row();
-
-        ui.label(tr.t(K::ReplyBudget));
-        ui.monospace(format!("{:.0} ms", stats.budget_ms));
-        ui.end_row();
-
-        ui.label(tr.t(K::RoundsCompleted));
-        match stats.round_success() {
-            Some(fraction) => {
-                let colour = if fraction > 0.95 {
-                    egui::Color32::from_rgb(0x50, 0xC0, 0x60)
-                } else if fraction > 0.8 {
-                    egui::Color32::from_rgb(0xE0, 0xA0, 0x40)
-                } else {
-                    egui::Color32::from_rgb(0xE0, 0x60, 0x50)
-                };
-                let percent = format!("{:.1}", fraction * 100.0);
-                let total = stats.rounds_answered + stats.rounds_timed_out;
-                ui.colored_label(
-                    colour,
-                    tr.f(K::RoundsValue, &[&percent, &stats.rounds_answered, &total]),
-                );
-            }
-            None => {
-                ui.label(tr.t(K::NoRoundYet));
-            }
+    ui.heading(tr.t(K::LanPlayers));
+    egui::Grid::new("lan-players").striped(true).show(ui, |ui| {
+        for heading in ["#", tr.t(K::ColName), tr.t(K::ColPlayerStatus), "IP", "Ping"] {
+            ui.strong(heading);
         }
         ui.end_row();
-
-        ui.label(tr.t(K::SustainableFps));
-        ui.monospace(format!("{:.1} fps", stats.sustainable_fps));
-        ui.end_row();
-
-        ui.label(tr.t(K::Datagrams));
-        ui.monospace(tr.f(
-            K::DatagramsValue,
-            &[&stats.datagrams_sent, &stats.datagrams_received, &stats.duplicates_dropped],
-        ));
-        ui.end_row();
-
-        // Frames rather than datagrams: the difference between the two is what
-        // batching bought, and the difference between datagrams sent and frames
-        // sent is what redundancy cost.
-        ui.label(tr.t(K::WirelessFrames));
-        ui.monospace(tr.f(K::SentReceived, &[&stats.frames_sent, &stats.frames_received]));
-        ui.end_row();
-
-        ui.label(tr.t(K::StaleReplies));
-        ui.monospace(stats.stale_replies.to_string());
-        ui.end_row();
-
-        ui.label(tr.t(K::Wireless));
-        ui.label(tr.t(if stats.wireless_on { K::WirelessOn } else { K::WirelessOff }));
-        ui.end_row();
+        for player in players {
+            use melon_net::lan::PlayerStatus;
+            let status = match player.status {
+                PlayerStatus::Host => K::PlayerHost,
+                PlayerStatus::Client => K::PlayerClient,
+                PlayerStatus::Connecting => K::PlayerConnecting,
+                PlayerStatus::Disconnected | PlayerStatus::None => K::PlayerDisconnected,
+            };
+            ui.monospace(player.id.wrapping_add(1).to_string());
+            ui.label(player.name());
+            ui.label(tr.t(status));
+            ui.monospace(player.address().to_string());
+            ui.monospace(if player.is_local_player { "-".to_owned() } else { format!("{} ms", player.ping) });
+            ui.end_row();
+        }
     });
 }
 
-/// The knobs behind the LAN transport's behaviour on a slow link.
-///
-/// Deliberately editable rather than hidden: what a VPN needs varies enormously,
-/// and a value that is right for a 30 ms tunnel wastes a whole frame on a 3 ms
-/// one. Changes apply to the *next* connection.
-pub(super) fn vpn_tuning(app: &mut MelonEgui, ui: &mut egui::Ui) {
+/// Who this player is, and the games hosts announce on the LAN.
+pub(super) fn lan_setup(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.separator();
     let tr = app.translations.get(app.language);
-    egui::CollapsingHeader::new(tr.t(K::VpnTuning)).id_salt("vpn-tuning").default_open(false).show(
-        ui,
-        |ui| {
-            ui.label(tr.t(K::VpnAppliesNext));
-            let tuning = &mut app.lan_tuning;
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut tuning.min_budget_ms).range(1..=200));
-                ui.label(tr.t(K::MinBudget));
-            });
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut tuning.max_budget_ms).range(1..=1000));
-                ui.label(tr.t(K::MaxBudget));
-            })
-            .response
-            .on_hover_text(tr.t(K::MaxBudgetHint));
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut tuning.jitter_factor).range(0..=16));
-                ui.label(tr.t(K::JitterFactor));
-            })
-            .response
-            .on_hover_text(tr.t(K::JitterFactorHint));
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut tuning.reply_copies).range(1..=4));
-                ui.label(tr.t(K::ReplyCopies));
-            })
-            .response
-            .on_hover_text(tr.t(K::ReplyCopiesHint));
-            ui.horizontal(|ui| {
-                ui.add(egui::DragValue::new(&mut tuning.batch_window_ms).range(0..=50));
-                ui.label(tr.t(K::BatchWindow));
-            })
-            .response
-            .on_hover_text(tr.t(K::BatchWindowHint));
-            ui.checkbox(&mut tuning.pace_to_link, tr.t(K::PaceToLink))
-                .on_hover_text(tr.t(K::PaceToLinkHint));
-            if ui.button(tr.t(K::ResetToDefaults)).clicked() {
-                *tuning = crate::lan::Tuning::default();
+    ui.label(tr.t(K::LanMelonCompatible));
+    ui.horizontal(|ui| {
+        ui.label(tr.t(K::LanPlayerName));
+        ui.text_edit_singleline(&mut app.lan_player_name);
+    });
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut app.lan_max_players).range(2..=16));
+        ui.label(tr.t(K::LanMaxPlayers));
+    });
+
+    let mut searching = app.lan_discovery.is_some();
+    if ui.checkbox(&mut searching, tr.t(K::LanSearch)).changed() {
+        app.search_lan(searching);
+    }
+    if !searching {
+        return;
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+    let games = app.lan_games();
+    let tr = app.translations.get(app.language);
+    if games.is_empty() {
+        ui.label(tr.t(K::LanNoGames));
+    }
+    let mut join = None;
+    for (ip, game) in games {
+        ui.horizontal(|ui| {
+            ui.label(format!("{}  {}  {}/{}", game.session_name(), ip, game.num_players, game.max_players));
+            if ui.button(tr.t(K::LanJoin)).clicked() {
+                join = Some(ip);
             }
-            app.lan_tuning.normalize();
-        },
-    );
+        });
+    }
+    if let Some(ip) = join {
+        app.lan_guest_address = ip.to_string();
+        app.start_lan(false);
+    }
 }

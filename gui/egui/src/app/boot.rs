@@ -87,9 +87,10 @@ impl MelonEgui {
             guest: None,
             lan_pending: None,
             lan_rom: None,
-            lan_stats: None,
-            lan_pace: None,
-            lan_tuning: settings.lan,
+            lan: None,
+            lan_discovery: None,
+            lan_player_name: settings.lan_player_name.clone(),
+            lan_max_players: settings.lan_max_players,
             mode: Mode::Local,
             remote_host: None,
             remote_client: None,
@@ -231,7 +232,8 @@ impl MelonEgui {
             // once rather than once per session.
             lan_host_address: self.lan_guest_address.clone(),
             lan_bind_address: self.lan_bind_address.clone(),
-            lan: self.lan_tuning,
+            lan_player_name: self.lan_player_name.clone(),
+            lan_max_players: self.lan_max_players,
             remote: self.remote_tuning,
             bindings: self.bindings.clone(),
             window: self.window.clone(),
@@ -261,7 +263,8 @@ impl MelonEgui {
         self.rom_dir = settings.rom_dir.clone();
         self.launcher_dirty = true;
         self.panes = settings.open_panes.clone();
-        self.lan_tuning = settings.lan;
+        self.lan_player_name = settings.lan_player_name.clone();
+        self.lan_max_players = settings.lan_max_players;
         self.remote_tuning = settings.remote;
         self.bindings = settings.bindings.clone();
         self.set_language(settings.language);
@@ -292,7 +295,7 @@ impl MelonEgui {
     /// event on that connection anyway. Not done in [`Self::set_language`],
     /// which runs twice per repaint while the second window is open.
     pub fn retranslate_idle_status(&mut self) {
-        let busy = self.lan_pending.is_some() || self.lan_stats.is_some() || self.remote_running();
+        let busy = self.lan_pending.is_some() || self.lan.is_some() || self.remote_running();
         if !busy {
             self.lan_status = Notice::quiet(Severity::Info, self.i18n().s(K::LanStatusOffline));
             self.lan_room = self.i18n().s(K::LanNoRoom);

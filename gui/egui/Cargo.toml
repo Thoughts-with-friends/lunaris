@@ -40,6 +40,7 @@ lunaris_audio.workspace = true
 lunaris_rom_library = { workspace = true, features = ["egui"] }
 melon_core_api.workspace = true
 melon_lan.workspace = true
+melon_net.workspace = true
 remote.workspace = true
 
 [lints.clippy]
