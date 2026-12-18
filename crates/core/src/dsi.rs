@@ -940,7 +940,8 @@ impl Nds {
             return;
         }
 
-        // TODO(port): JIT.Memory.RemapNWRAM(bank), with the JIT's DSi regions
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        self.jit_memory.remap_nwram(bank);
 
         self.dsi.mbk[0][mbkn] &= !(0xFF << mbks);
         self.dsi.mbk[0][mbkn] |= val << mbks;
@@ -991,7 +992,8 @@ impl Nds {
             return;
         }
 
-        // TODO(port): JIT.Memory.RemapNWRAM(num), with the JIT's DSi regions
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        self.jit_memory.remap_nwram(num);
 
         self.dsi.mbk[cpu][5_usize.wrapping_add(num)] = val;
 
@@ -1036,8 +1038,25 @@ impl Nds {
         self.dsi.nwram_mask[cpu][num] = mask;
     }
 
+    /// The window of bank `bank` the CPU `cpu` sees: `NWRAMStart`, `NWRAMEnd`.
+    #[must_use]
+    pub const fn nwram_window(&self, cpu: usize, bank: usize) -> (u32, u32) {
+        (self.dsi.nwram_start[cpu][bank], self.dsi.nwram_end[cpu][bank])
+    }
+
+    /// Where in bank `bank` the slot `cpu` sees at `addr` starts, and the
+    /// slot's size; `None` where no part is mapped to it.
+    #[must_use]
+    pub fn nwram_part_at(&self, bank: usize, cpu: u32, addr: u32) -> Option<(u32, u32)> {
+        let (shift, ..) = nwram_bank_layout(bank);
+        let slot = (addr >> shift) & self.dsi.nwram_mask[cpu as usize][bank];
+        let part = self.dsi.nwram_map[bank][cpu as usize][slot as usize]?;
+        Some((u32::from(part) << shift, 1 << shift))
+    }
+
     /// The bank whose window for `cpu` has `addr`.
-    fn nwram_bank_at(&self, cpu: usize, addr: u32) -> Option<usize> {
+    #[must_use]
+    pub fn nwram_bank_at(&self, cpu: usize, addr: u32) -> Option<usize> {
         (0..3).find(|&bank| {
             addr >= self.dsi.nwram_start[cpu][bank] && addr < self.dsi.nwram_end[cpu][bank]
         })

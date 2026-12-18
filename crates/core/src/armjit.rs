@@ -1315,13 +1315,6 @@ macro_rules! execute_jit {
         if $cpu.halted == 2 {
             $cpu.halted = 0;
         }
-
-        // ARMv4 only: the DSi's soft reset
-        if $num == 1 && $cpu.halted == 4 {
-            debug_assert_eq!(nds.console_type, 1);
-            nds.soft_reset();
-            $cpu.halted = 2;
-        }
     }};
 }
 
@@ -1338,7 +1331,13 @@ impl Armv4 {
     pub fn execute_jit(&mut self) {
         let cpu = self;
         execute_jit!(cpu, 1u32, arm7_timestamp, arm7_target, "ARMv4");
-        // TODO(port): halted == 4, DSi soft reset
+
+        if cpu.halted == 4 {
+            debug_assert_eq!(cpu.nds.console_type, 1);
+            let mut nds = cpu.nds;
+            nds.soft_reset();
+            cpu.halted = 2;
+        }
     }
 }
 

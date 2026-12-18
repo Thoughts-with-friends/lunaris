@@ -12,8 +12,7 @@
 //!
 //! Supported on Windows (`VirtualAlloc2` placeholders) and Linux (`shm_open`
 //! and `mmap`); elsewhere, as melonDS on Apple, the block is ordinary memory
-//! and fast memory stays off. TODO(port): the BSDs, and the DSi regions,
-//! which wait for the DSi itself.
+//! and fast memory stays off. TODO(port): the BSDs.
 
 use crate::{
     logging::{debug, error, info},
@@ -92,6 +91,11 @@ pub struct Mirror {
 }
 
 /// `SharedWRAM`'s offset into the shared WRAM block.
+/// The bank of the new shared WRAM a `memregion_NewSharedWRAM_*` is.
+const fn region_bank(region: u32) -> usize {
+    region.wrapping_sub(MEMREGION_NEW_SHARED_WRAM_A) as usize
+}
+
 fn swram_offset(nds: &Nds, mem: *mut u8) -> u32 {
     let base = nds.shared_wram.bytes().as_ptr();
     let offset = (mem as usize).wrapping_sub(base as usize);
@@ -106,7 +110,13 @@ pub fn classify_address9(nds: &Nds, addr: u32) -> u32 {
     } else if addr & nds.arm9.dtcm_mask == nds.arm9.dtcm_base {
         MEMREGION_DTCM
     } else {
-        // TODO(port): the DSi BIOS when console_type == 1
+        if nds.console_type == 1 && addr >= 0xFFFF_0000 && nds.dsi.scfg_bios & (1 << 1) == 0 {
+            if addr >= 0xFFFF_8000 && nds.dsi.scfg_bios & (1 << 0) != 0 {
+                return MEMREGION_OTHER;
+            }
+
+            return MEMREGION_BIOS9_DSI;
+        }
 
         if addr & 0xFFFF_F000 == 0xFFFF_0000 {
             return MEMREGION_BIOS9;
@@ -115,7 +125,12 @@ pub fn classify_address9(nds: &Nds, addr: u32) -> u32 {
         match addr & 0xFF00_0000 {
             0x0200_0000 => MEMREGION_MAIN_RAM,
             0x0300_0000 => {
-                // TODO(port): the DSi's new shared WRAM when console_type == 1
+                if nds.console_type == 1
+                    && let Some(bank) = nds.nwram_bank_at(0, addr)
+                {
+                    return MEMREGION_NEW_SHARED_WRAM_A.wrapping_add(bank as u32);
+                }
+
                 if nds.swram_arm9.mem.is_null() { MEMREGION_OTHER } else { MEMREGION_SHARED_WRAM }
             }
             0x0400_0000 => MEMREGION_IO9,
@@ -135,7 +150,13 @@ pub fn classify_address9(nds: &Nds, addr: u32) -> u32 {
 /// `ARMJIT_Memory::ClassifyAddress7`.
 #[must_use]
 pub fn classify_address7(nds: &Nds, addr: u32) -> u32 {
-    // TODO(port): the DSi BIOS when console_type == 1
+    if nds.console_type == 1 && addr < 0x0001_0000 && nds.dsi.scfg_bios & (1 << 9) == 0 {
+        if addr >= 0x0000_8000 && nds.dsi.scfg_bios & (1 << 8) != 0 {
+            return MEMREGION_OTHER;
+        }
+
+        return MEMREGION_BIOS7_DSI;
+    }
 
     if addr < 0x0000_4000 {
         MEMREGION_BIOS7
@@ -143,7 +164,12 @@ pub fn classify_address7(nds: &Nds, addr: u32) -> u32 {
         match addr & 0xFF80_0000 {
             0x0200_0000 | 0x0280_0000 => MEMREGION_MAIN_RAM,
             0x0300_0000 => {
-                // TODO(port): the DSi's new shared WRAM when console_type == 1
+                if nds.console_type == 1
+                    && let Some(bank) = nds.nwram_bank_at(1, addr)
+                {
+                    return MEMREGION_NEW_SHARED_WRAM_A.wrapping_add(bank as u32);
+                }
+
                 if nds.swram_arm7.mem.is_null() { MEMREGION_WRAM7 } else { MEMREGION_SHARED_WRAM }
             }
             0x0380_0000 => MEMREGION_WRAM7,
@@ -192,7 +218,19 @@ pub fn get_mirror_location(nds: &Nds, region: u32, num: u32, addr: u32) -> Optio
         }
         MEMREGION_VRAM if num == 0 => mirror(addr & !0xF_FFFF, 0x10_0000),
         MEMREGION_VWRAM if num == 1 => mirror(addr & !0x3_FFFF, 0x4_0000),
-        // TODO(port): the DSi regions
+        MEMREGION_NEW_SHARED_WRAM_A..=MEMREGION_NEW_SHARED_WRAM_C => {
+            // `None` where the slot is zero filled memory
+            let (part_offset, size) = nds.nwram_part_at(region_bank(region), num, addr)?;
+            Some(Mirror { memory_offset: part_offset, start: addr & !size.wrapping_sub(1), size })
+        }
+        MEMREGION_BIOS9_DSI if num == 0 => {
+            let size = if nds.dsi.scfg_bios & (1 << 0) != 0 { 0x8000 } else { 0x1_0000 };
+            mirror(addr & !0xFFFF, size)
+        }
+        MEMREGION_BIOS7_DSI if num == 1 => {
+            let size = if nds.dsi.scfg_bios & (1 << 8) != 0 { 0x8000 } else { 0x1_0000 };
+            mirror(addr & !0xFFFF, size)
+        }
         _ => None,
     }
 }
@@ -220,8 +258,15 @@ pub fn localise_address(nds: &Nds, region: u32, num: u32, addr: u32) -> u32 {
         MEMREGION_VRAM => (addr & 0xF_FFFF) | (MEMREGION_VRAM << 27),
         // same here
         MEMREGION_VWRAM => (addr & 0x3_FFFF) | (MEMREGION_VWRAM << 27),
+        MEMREGION_NEW_SHARED_WRAM_A..=MEMREGION_NEW_SHARED_WRAM_C => {
+            match nds.nwram_part_at(region_bank(region), num, addr) {
+                Some((part_offset, size)) => {
+                    part_offset.wrapping_add(addr & size.wrapping_sub(1)) | (region << 27)
+                }
+                None => MEMREGION_OTHER << 27, // zero filled memory
+            }
+        }
         MEMREGION_BIOS9_DSI | MEMREGION_BIOS7_DSI => (addr & 0xFFFF) | (region << 27),
-        // TODO(port): the DSi's new shared WRAM
         _ => MEMREGION_OTHER << 27,
     }
 }
@@ -524,6 +569,31 @@ impl ArmJitMemory {
         }
     }
 
+    /// `ARMJIT_Memory::RemapNWRAM`: before bank `num` of the new shared WRAM
+    /// or its windows change.
+    pub fn remap_nwram(&mut self, num: usize) {
+        let nds = self.nds;
+        if nds.console_type == 0 {
+            return;
+        }
+
+        let mut i = 0;
+        while i < self.mappings[MEMREGION_SHARED_WRAM as usize].len() {
+            let mapping = self.mappings[MEMREGION_SHARED_WRAM as usize][i];
+            let (start, end) = nds.nwram_window(mapping.num as usize, num);
+            if start < mapping.addr.wrapping_add(mapping.size) && end > mapping.addr {
+                self.unmap_mapping(mapping, MEMREGION_SHARED_WRAM);
+                self.mappings[MEMREGION_SHARED_WRAM as usize].remove(i);
+            } else {
+                i = i.wrapping_add(1);
+            }
+        }
+        let region = MEMREGION_NEW_SHARED_WRAM_A.wrapping_add(num as u32);
+        for mapping in std::mem::take(&mut self.mappings[region as usize]) {
+            self.unmap_mapping(mapping, region);
+        }
+    }
+
     /// `ARMJIT_Memory::RemapSWRAM`: before the shared WRAM changes hands.
     pub fn remap_swram(&mut self) {
         debug!("remapping SWRAM");
@@ -743,4 +813,48 @@ fn ordinary_block() -> *mut u8 {
 
 fn free_ordinary_block(block: *mut u8) {
     unsafe { std::alloc::dealloc(block, ordinary_layout()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        mem::{ARM7_BIOS_SIZE, ARM9_BIOS_SIZE},
+        platform::NullPlatform,
+    };
+
+    fn dsi() -> Box<Nds> {
+        let mut nds = Nds::new(1, Box::new(NullPlatform));
+        nds.set_arm9_bios(&[0; ARM9_BIOS_SIZE]);
+        nds.set_arm7_bios(&[0; ARM7_BIOS_SIZE]);
+        nds.reset();
+        nds
+    }
+
+    #[test]
+    fn the_dsi_regions_are_classified_and_localised() {
+        let mut nds = dsi();
+        // all of bank A to the ARM9 from 03000000; part 2 in slot 1
+        nds.map_nwram_range(0, 0, (0x4 << 20) | (3 << 12));
+        nds.map_nwram_a(2, 0x80 | (1 << 2));
+
+        assert_eq!(classify_address9(&nds, 0x0301_0040), MEMREGION_NEW_SHARED_WRAM_A);
+        assert_eq!(
+            localise_address(&nds, MEMREGION_NEW_SHARED_WRAM_A, 0, 0x0301_0040),
+            0x2_0040 | (MEMREGION_NEW_SHARED_WRAM_A << 27)
+        );
+        let mirror = get_mirror_location(&nds, MEMREGION_NEW_SHARED_WRAM_A, 0, 0x0301_0040);
+        assert!(matches!(
+            mirror,
+            Some(Mirror { memory_offset: 0x2_0000, start: 0x0301_0000, size: 0x1_0000 })
+        ));
+        // slot 0 is zero filled memory
+        assert_eq!(localise_address(&nds, MEMREGION_NEW_SHARED_WRAM_A, 0, 0x0300_0040), 0);
+
+        // as the reset leaves it without whole BIOS dumps
+        nds.dsi.scfg_bios = 0x0101;
+        assert_eq!(classify_address9(&nds, 0xFFFF_0100), MEMREGION_BIOS9_DSI);
+        assert_eq!(classify_address9(&nds, 0xFFFF_8100), MEMREGION_OTHER);
+        assert_eq!(classify_address7(&nds, 0x0000_0100), MEMREGION_BIOS7_DSI);
+    }
 }
