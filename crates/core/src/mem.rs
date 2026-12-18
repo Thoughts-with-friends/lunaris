@@ -81,17 +81,29 @@ impl MemRegion {
 /// A heap block handed out as raw pointers, which stay valid until it drops.
 pub struct HeapMem {
     ptr: *mut [u8],
+    /// Whether the block is this one's to free; one in the JIT's memory
+    /// block (`ARMJIT_Memory::GetMainRAM` and so on) is not.
+    owned: bool,
 }
 
 impl HeapMem {
     #[must_use]
     pub fn new(len: usize) -> Self {
-        Self { ptr: Box::into_raw(vec![0; len].into_boxed_slice()) }
+        Self { ptr: Box::into_raw(vec![0; len].into_boxed_slice()), owned: true }
     }
 
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        Self { ptr: Box::into_raw(bytes.into()) }
+        Self { ptr: Box::into_raw(bytes.into()), owned: true }
+    }
+
+    /// `len` bytes at `ptr` that someone else owns.
+    ///
+    /// # Safety
+    /// They stay valid and unaliased by references for as long as this lives.
+    #[must_use]
+    pub const unsafe fn borrowed(ptr: *mut u8, len: usize) -> Self {
+        Self { ptr: std::ptr::slice_from_raw_parts_mut(ptr, len), owned: false }
     }
 
     /// The whole block, whose length must be a power of two, as a region.
@@ -113,7 +125,9 @@ impl HeapMem {
 
 impl Drop for HeapMem {
     fn drop(&mut self) {
-        drop(unsafe { Box::from_raw(self.ptr) });
+        if self.owned {
+            drop(unsafe { Box::from_raw(self.ptr) });
+        }
     }
 }
 

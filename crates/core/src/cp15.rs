@@ -102,14 +102,27 @@ impl Armv5 {
     }
 
     fn update_dtcm_setting(&mut self) {
-        // TODO(port): JIT.Memory.RemapDTCM
+        let (new_dtcm_base, new_dtcm_mask, new_dtcm_size);
         if self.cp15_control & CONTROL_DTCM != 0 {
-            let size = 0x200_u32.wrapping_shl((self.dtcm_setting >> 1) & 0x1F).max(0x1000);
-            self.dtcm_mask = 0xFFFF_F000 & !size.wrapping_sub(1);
-            self.dtcm_base = self.dtcm_setting & self.dtcm_mask;
+            new_dtcm_size = 0x200_u32.wrapping_shl((self.dtcm_setting >> 1) & 0x1F).max(0x1000);
+            new_dtcm_mask = 0xFFFF_F000 & !new_dtcm_size.wrapping_sub(1);
+            new_dtcm_base = self.dtcm_setting & new_dtcm_mask;
         } else {
-            self.dtcm_base = 0xFFFF_FFFF;
-            self.dtcm_mask = 0;
+            new_dtcm_size = 0;
+            new_dtcm_base = 0xFFFF_FFFF;
+            new_dtcm_mask = 0;
+        }
+
+        if new_dtcm_base != self.dtcm_base || new_dtcm_mask != self.dtcm_mask {
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            {
+                let mut nds = self.arm.nds;
+                nds.jit_memory.remap_dtcm(new_dtcm_base, new_dtcm_size);
+            }
+            #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+            let _ = new_dtcm_size;
+            self.dtcm_base = new_dtcm_base;
+            self.dtcm_mask = new_dtcm_mask;
         }
     }
 

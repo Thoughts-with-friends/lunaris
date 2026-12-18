@@ -1731,10 +1731,12 @@ dependencies = [
  "crc32fast",
  "glow",
  "iced-x86",
+ "libc",
  "log",
  "melon_blip_buf",
  "melon_fatfs",
  "region",
+ "windows-sys 0.101.0",
  "xxhash-rust",
 ]
 

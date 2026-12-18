@@ -147,7 +147,7 @@ pub struct JitArgs {
     pub max_block_size: u32,
     pub literal_optimizations: bool,
     pub branch_optimizations: bool,
-    /// Not ported; always treated as off.
+    /// On only where the host supports it (`IsFastMemSupported`).
     pub fast_memory: bool,
 }
 
@@ -157,7 +157,7 @@ impl Default for JitArgs {
             max_block_size: 32,
             literal_optimizations: true,
             branch_optimizations: true,
-            fast_memory: false,
+            fast_memory: true,
         }
     }
 }
@@ -199,6 +199,11 @@ pub(crate) fn current_nds() -> &'static mut Nds {
     unsafe { &mut *nds }
 }
 
+/// [`current_nds`] for the fault handler, which may find none.
+pub(crate) fn current_nds_ptr() -> *mut Nds {
+    CURRENT_NDS.get()
+}
+
 fn set_current_nds(nds: NdsPtr) {
     CURRENT_NDS.set(std::ptr::from_ref::<Nds>(&nds).cast_mut());
 }
@@ -221,7 +226,7 @@ pub fn localise_code_address(nds: &Nds, num: u32, addr: u32) -> u32 {
 }
 
 /// `PageContainsCode`.
-fn page_contains_code(ranges: &[AddressRange]) -> bool {
+pub(crate) fn page_contains_code(ranges: &[AddressRange]) -> bool {
     ranges.iter().any(|range| !range.blocks.is_empty())
 }
 
@@ -257,6 +262,7 @@ pub struct ArmJit {
     max_block_size: usize,
     literal_optimizations: bool,
     branch_optimizations: bool,
+    fast_memory: bool,
 
     pub invalid_literals: Vec<u32>,
     pub compiler: Compiler,
@@ -283,6 +289,7 @@ impl ArmJit {
             max_block_size: args.max_block_size.clamp(1, 32) as usize,
             literal_optimizations: args.literal_optimizations,
             branch_optimizations: args.branch_optimizations,
+            fast_memory: args.fast_memory && nds.jit_memory.is_fast_mem_supported(),
             invalid_literals: Vec::new(),
             compiler: Compiler::new(nds),
             jit_blocks9: HashMap::new(),
@@ -303,17 +310,18 @@ impl ArmJit {
         self.branch_optimizations
     }
 
-    /// Fast memory is not ported.
     #[must_use]
     pub const fn fast_memory_enabled(&self) -> bool {
-        false
+        self.fast_memory
     }
 
     pub fn set_jit_args(&mut self, args: JitArgs) {
+        let fast_memory = args.fast_memory && self.nds.jit_memory.is_fast_mem_supported();
         let max_block_size = args.max_block_size.clamp(1, 32) as usize;
         if self.max_block_size != max_block_size
             || self.literal_optimizations != args.literal_optimizations
             || self.branch_optimizations != args.branch_optimizations
+            || self.fast_memory != fast_memory
         {
             self.reset_block_cache();
         }
@@ -321,10 +329,19 @@ impl ArmJit {
         self.max_block_size = max_block_size;
         self.literal_optimizations = args.literal_optimizations;
         self.branch_optimizations = args.branch_optimizations;
+        self.fast_memory = fast_memory;
     }
 
     pub fn reset(&mut self) {
         self.reset_block_cache();
+
+        self.nds.jit_memory.reset();
+    }
+
+    /// `CodeMemRegions[region]`: empty where the region holds no code.
+    #[must_use]
+    pub(crate) fn code_mem_region(&self, region: u32) -> &[AddressRange] {
+        &self.code_mem_regions[region as usize]
     }
 
     /// `ARMJIT::LocaliseCodeAddress`.
@@ -676,6 +693,7 @@ impl ArmJit {
                 thumb,
                 &instrs[..i],
                 self.literal_optimizations,
+                self.fast_memory,
                 &self.invalid_literals,
             );
             Box::into_raw(block)
@@ -687,8 +705,13 @@ impl ArmJit {
             let region = &mut self.code_mem_regions[(range_addr >> 27) as usize];
 
             let page = ((range_addr & 0x7FF_F000 & !(PAGE_SIZE.wrapping_sub(1))) >> 9) as usize;
-            let _contains_code = page_contains_code(&region[page..][..(PAGE_SIZE >> 9) as usize]);
-            // SetCodeProtection only matters for fast memory, which is not ported.
+            if !page_contains_code(&region[page..][..(PAGE_SIZE >> 9) as usize]) {
+                self.nds.jit_memory.set_code_protection(
+                    range_addr >> 27,
+                    range_addr & 0x7FF_FFFF,
+                    true,
+                );
+            }
 
             let range = &mut region[((range_addr & 0x7FF_FFFF) >> 9) as usize];
             range.code |= address_masks[j];
@@ -738,7 +761,18 @@ impl ArmJit {
             }
             self.code_mem_regions[region_index][range_index].blocks.swap_remove(i);
 
-            // SetCodeProtection only matters for fast memory, which is not ported.
+            let page = ((local_addr & 0x7FF_F000 & !(PAGE_SIZE.wrapping_sub(1))) >> 9) as usize;
+            if self.code_mem_regions[region_index][range_index].blocks.is_empty()
+                && !page_contains_code(
+                    &self.code_mem_regions[region_index][page..][..(PAGE_SIZE >> 9) as usize],
+                )
+            {
+                self.nds.jit_memory.set_code_protection(
+                    local_addr >> 27,
+                    local_addr & 0x7FF_FFFF,
+                    false,
+                );
+            }
 
             let literal_invalidation = block.literals().contains(&local_addr);
             if literal_invalidation && !self.invalid_literals.contains(&local_addr) {
@@ -756,7 +790,20 @@ impl ArmJit {
                     }
 
                     if other.blocks.is_empty() {
-                        other.code = 0;
+                        let other_region = &self.code_mem_regions[(addr >> 27) as usize];
+                        let page =
+                            ((addr & 0x7FF_F000 & !(PAGE_SIZE.wrapping_sub(1))) >> 9) as usize;
+                        if !page_contains_code(&other_region[page..][..(PAGE_SIZE >> 9) as usize]) {
+                            self.nds.jit_memory.set_code_protection(
+                                addr >> 27,
+                                addr & 0x7FF_FFFF,
+                                false,
+                            );
+                        }
+
+                        self.code_mem_regions[(addr >> 27) as usize]
+                            [((addr & 0x7FF_FFFF) >> 9) as usize]
+                            .code = 0;
                     }
                 }
             }
@@ -870,6 +917,10 @@ impl ArmJit {
 
     pub fn reset_block_cache(&mut self) {
         debug!("Resetting JIT block cache...");
+
+        // could be replace through a function which only resets
+        // the permissions but we're too lazy
+        self.nds.jit_memory.reset();
 
         self.invalid_literals.clear();
         for entries in &mut self.fast_block_lookup_regions {
@@ -1299,6 +1350,15 @@ mod tests {
     /// Run `code` (words at 0x02000000) on the ARM9 until it spins at its
     /// end, `passes` times over.
     fn run(code: &[u32], passes: u64, jit: Option<JitArgs>) -> Outcome {
+        let nds = run_nds(code, passes, jit);
+        let mut r = nds.arm9.r;
+        // where in the final `b .` it stopped depends on how it was run
+        r[15] = 0;
+        Outcome { r, cpsr: nds.arm9.cpsr, ram: nds.main_ram.bytes()[0x1000..0x3000].to_vec() }
+    }
+
+    /// [`run`], leaving the console as it ends.
+    fn run_nds(code: &[u32], passes: u64, jit: Option<JitArgs>) -> Box<Nds> {
         let mut nds = Nds::new_for_test();
         nds.set_jit_args(jit);
         for (i, &word) in code.iter().enumerate() {
@@ -1319,10 +1379,7 @@ mod tests {
         if let Some(jit) = nds.jit.as_ref() {
             assert!(!jit.jit_blocks9.is_empty(), "blocks were compiled");
         }
-        let mut r = nds.arm9.r;
-        // where in the final `b .` it stopped depends on how it was run
-        r[15] = 0;
-        Outcome { r, cpsr: nds.arm9.cpsr, ram: nds.main_ram.bytes()[0x1000..0x3000].to_vec() }
+        nds
     }
 
     /// ARM and THUMB code: arithmetic and flags, a loop, multiplies, CLZ,
@@ -1390,9 +1447,50 @@ mod tests {
                 ..JitArgs::default()
             },
             JitArgs { max_block_size: 1, ..JitArgs::default() },
+            JitArgs { fast_memory: false, ..JitArgs::default() },
         ] {
             let jitted = run(&MIXED, 3, Some(args));
             assert_eq!(jitted, interpreted, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn fast_memory_maps_what_the_code_touches() {
+        let nds = run_nds(&MIXED, 3, Some(JitArgs::default()));
+        let supported = cfg!(any(windows, target_os = "linux", target_os = "android"));
+        assert_eq!(nds.jit_memory.is_fast_mem_supported(), supported);
+        if !supported {
+            return; // nothing to map on this host
+        }
+        assert!(nds.jit.as_ref().is_some_and(|jit| jit.fast_memory_enabled()));
+        assert!(!nds.jit_memory.is_unmapped(0, 0x0200_1000), "main RAM is mapped");
+        assert!(nds.jit_memory.is_unmapped(1, 0x0200_1000), "only for the CPU that ran");
+    }
+
+    #[test]
+    fn fast_memory_patches_what_it_cannot_map() {
+        // conditional accesses take the fast path whatever they touch, so
+        // these fault on I/O and are rewritten to the slow path
+        let code = [
+            0xE3A0_0301, // 00 mov r0, #0x04000000
+            0xE3A0_1001, // 04 mov r1, #1
+            0xE150_0000, // 08 cmp r0, r0
+            0x0580_1208, // 0C streq r1, [r0, #0x208] (IME)
+            0x0590_2208, // 10 ldreq r2, [r0, #0x208]
+            0x01D0_30B4, // 14 ldrheq r3, [r0, #4] (DISPSTAT)
+            0xE3A0_4402, // 18 mov r4, #0x02000000
+            0x0584_1100, // 1C streq r1, [r4, #0x100]
+            0xEAFF_FFFE, // 20 b .
+        ];
+        let interpreted = run_nds(&code, 3, None);
+        assert_eq!(interpreted.ime[0], 1);
+        let jitted = run_nds(&code, 3, Some(JitArgs::default()));
+        assert_eq!(jitted.ime[0], 1);
+        assert_eq!(jitted.arm9.r[..5], interpreted.arm9.r[..5]);
+        assert_eq!(jitted.main_ram.bytes()[0x100], 1);
+        if jitted.jit_memory.is_fast_mem_supported() {
+            assert!(!jitted.jit_memory.is_unmapped(0, 0x0200_0000), "main RAM is mapped");
+            assert!(jitted.jit_memory.is_unmapped(0, 0x0400_0000), "I/O never is");
         }
     }
 

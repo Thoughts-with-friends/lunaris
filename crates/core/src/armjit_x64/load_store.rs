@@ -1,13 +1,15 @@
 //! `ARMJIT_x64/ARMJIT_LoadStore.cpp`, and `ARMJIT_Memory::GetFuncForAddr`
 //! with the functions it hands out.
 //!
-//! Without fast memory every access goes through the slow path; the fast
-//! path and its patching are not ported.
+//! With fast memory an access goes straight to the address space
+//! `armjit_memory` maps, and is patched into a call to the slow path the
+//! first time that faults for good.
 
 use super::{
-    Compiler, RCPSR, RCPU, RSCRATCH, RSCRATCH2, RSCRATCH3, RSCRATCH4,
+    Compiler, PatchFunc, PendingPatch, RCPSR, RCPU, RSCRATCH, RSCRATCH2, RSCRATCH3, RSCRATCH4,
     emitter::{
-        ABI_PARAM1, ABI_PARAM2, ABI_PARAM3, ABI_PARAM4, CC_NC, Imm8, Imm32, MComplex, MDisp, R, RSP,
+        ABI_PARAM1, ABI_PARAM2, ABI_PARAM3, ABI_PARAM4, CC_NC, Imm8, Imm32, Imm64, MComplex, MDisp,
+        MRegSum, OpArg, R, RSP,
     },
     func, load_reg, save_reg,
 };
@@ -17,6 +19,7 @@ use crate::{
         current_nds, localise_code_address, slow_block_transfer7, slow_block_transfer9, slow_read7,
         slow_read9, slow_write7, slow_write9,
     },
+    armjit_memory::{classify_address7, classify_address9},
     armjit_register_cache::bits,
     logging::debug,
     mem::BusWord,
@@ -333,7 +336,124 @@ impl Compiler {
             self.emit.mov(32, rn_mapped, R(final_addr));
         }
 
-        // fast memory is not ported, which leaves the slow path
+        let expected_target = self.expected_target();
+
+        if self.fast_memory
+            && ((!self.thumb && self.cur_instr.cond() != 0xE)
+                || self.nds.jit_memory.is_fastmem_compatible(expected_target))
+        {
+            self.comp_mem_access_fast(rd_mapped, size, flags, address_mask, static_address);
+        } else {
+            self.comp_mem_access_slow(rd_mapped, size, flags, address_mask, static_address);
+        }
+
+        if flags & MEMOP_STORE == 0 && rd == 15 {
+            if size < 32 {
+                debug!("!!! LDR <32 bit PC {:08X} {:x}", self.r15, self.cur_instr.instr);
+            }
+            if self.num == 1 {
+                if self.thumb {
+                    self.emit.or(32, rd_mapped, Imm8(0x1));
+                } else {
+                    self.emit.and(32, rd_mapped, Imm8(0xFE));
+                }
+            }
+            self.comp_jump_to_reg(rd_mapped.get_simple_reg(), false);
+        }
+    }
+
+    /// The region the analysis saw the instruction access.
+    fn expected_target(&self) -> u32 {
+        let data_region = self.cur_instr.data_region;
+        if self.num == 0 {
+            classify_address9(&self.nds, data_region)
+        } else {
+            classify_address7(&self.nds, data_region)
+        }
+    }
+
+    /// `Comp_MemAccess`'s fast memory path, which leaves the address in
+    /// `RSCRATCH3` for the patch function, should it be patched in.
+    fn comp_mem_access_fast(
+        &mut self,
+        mut rd_mapped: OpArg,
+        size: u32,
+        flags: u32,
+        address_mask: u32,
+        static_address: Option<u32>,
+    ) {
+        if rd_mapped.is_imm() {
+            self.emit.mov(32, R(RSCRATCH4), rd_mapped);
+            rd_mapped = R(RSCRATCH4);
+        }
+
+        let memop_start = self.emit.mark();
+
+        let reg = rd_mapped.get_simple_reg();
+        debug_assert!(reg < 16);
+        let num = self.num as usize;
+        let size_index = size.trailing_zeros().wrapping_sub(3) as usize;
+        let patch_func = if flags & MEMOP_STORE != 0 {
+            self.patched_store_funcs[num][size_index][usize::from(reg)]
+        } else {
+            let sign_extend = usize::from(flags & MEMOP_SIGN_EXTEND != 0);
+            self.patched_load_funcs[num][size_index][sign_extend][usize::from(reg)]
+        };
+
+        debug_assert!(patch_func != 0);
+
+        let fast_mem_start = self.nds.jit_memory.fast_mem_start(self.num) as u64;
+        let e = &mut self.emit;
+        e.mov(64, R(RSCRATCH), Imm64(fast_mem_start));
+
+        let mut masked_addr = RSCRATCH3;
+        if size > 8 {
+            masked_addr = RSCRATCH2;
+            e.mov(32, R(RSCRATCH2), R(RSCRATCH3));
+            e.and(32, R(RSCRATCH2), Imm8(address_mask as u8));
+        }
+
+        let memop_load_store_location = e.mark();
+        if flags & MEMOP_STORE != 0 {
+            e.mov(size, MRegSum(RSCRATCH, masked_addr), rd_mapped);
+        } else {
+            if flags & MEMOP_SIGN_EXTEND != 0 {
+                e.movsx(32, size, reg, MRegSum(RSCRATCH, masked_addr));
+            } else {
+                e.movzx(32, size, reg, MRegSum(RSCRATCH, masked_addr));
+            }
+
+            if size == 32 {
+                if let Some(static_address) = static_address {
+                    if static_address & 0x3 != 0 {
+                        e.ror(32, rd_mapped, Imm8(((static_address & 0x3).wrapping_mul(8)) as u8));
+                    }
+                } else {
+                    e.and(32, R(RSCRATCH3), Imm8(0x3));
+                    e.shl(32, R(RSCRATCH3), Imm8(3));
+                    e.ror(32, rd_mapped, R(RSCRATCH3));
+                }
+            }
+        }
+
+        let end = e.mark();
+        self.pending_patches.push(PendingPatch {
+            access: memop_load_store_location,
+            start: memop_start,
+            end,
+            func: PatchFunc::At(patch_func),
+        });
+    }
+
+    /// `Comp_MemAccess`'s slow path.
+    fn comp_mem_access_slow(
+        &mut self,
+        rd_mapped: OpArg,
+        size: u32,
+        flags: u32,
+        address_mask: u32,
+        static_address: Option<u32>,
+    ) {
         self.push_regs(false, false, true);
 
         let func = static_address
@@ -417,20 +537,6 @@ impl Compiler {
                 }
             }
         }
-
-        if flags & MEMOP_STORE == 0 && rd == 15 {
-            if size < 32 {
-                debug!("!!! LDR <32 bit PC {:08X} {:x}", self.r15, self.cur_instr.instr);
-            }
-            if self.num == 1 {
-                if self.thumb {
-                    self.emit.or(32, rd_mapped, Imm8(0x1));
-                } else {
-                    self.emit.and(32, rd_mapped, Imm8(0xFE));
-                }
-            }
-            self.comp_jump_to_reg(rd_mapped.get_simple_reg(), false);
-        }
     }
 
     #[allow(clippy::too_many_lines, clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
@@ -473,14 +579,18 @@ impl Compiler {
         let offset =
             (regs_count.wrapping_mul(4) as i32).wrapping_mul(if decrement { -1 } else { 1 });
 
+        let expected_target = self.expected_target();
+
         if store {
             self.comp_add_cycles_cd();
         } else {
             self.comp_add_cycles_cdi();
         }
 
-        // fast memory is not ported
-        let compile_fast_path = false;
+        let compile_fast_path = self.fast_memory
+            && !usermode
+            && (self.cur_instr.cond() < 0xE
+                || self.nds.jit_memory.is_fastmem_compatible(expected_target));
 
         // we need to make sure that the stack stays aligned to 16 bytes
         #[cfg(windows)]
@@ -506,6 +616,60 @@ impl Compiler {
             self.emit.mov_sum(32, RSCRATCH4, rn_mapped, Imm32(start));
         } else {
             self.emit.mov_sum(32, RSCRATCH4, rn_mapped, Imm32(if preinc { 4 } else { 0 }));
+        }
+
+        if compile_fast_path {
+            self.emit.and(32, R(RSCRATCH4), Imm8(!3u8));
+
+            let fast_path_start = self.emit.mark();
+            let mut load_store_addr = Vec::with_capacity(regs_count as usize);
+
+            let fast_mem_start = self.nds.jit_memory.fast_mem_start(self.num) as u64;
+            self.emit.mov(64, R(RSCRATCH2), Imm64(fast_mem_start));
+            self.emit.add(64, R(RSCRATCH2), R(RSCRATCH4));
+
+            let mut offset = 0i32;
+            for reg in bits(regs) {
+                let mut at = self.emit.mark();
+
+                let mem = MDisp(RSCRATCH2, offset);
+                let loaded = self.reg_cache.loaded_regs & (1 << reg) != 0;
+                if store {
+                    if loaded {
+                        let mapped = self.map_reg(reg);
+                        self.emit.mov(32, mem, mapped);
+                    } else {
+                        load_reg(&mut self.emit, self.r15, reg, RSCRATCH);
+                        at = self.emit.mark();
+                        self.emit.mov(32, mem, R(RSCRATCH));
+                    }
+                } else if loaded {
+                    if reg == rn && skip_loading_rn {
+                        self.emit.mov(32, R(RSCRATCH), mem); // just touch the memory
+                    } else {
+                        let mapped = self.map_reg(reg);
+                        self.emit.mov(32, mapped, mem);
+                    }
+                } else {
+                    self.emit.mov(32, R(RSCRATCH), mem);
+                    save_reg(&mut self.emit, reg, RSCRATCH);
+                }
+                offset = offset.wrapping_add(4);
+                load_store_addr.push(at);
+            }
+
+            let end = self.emit.mark();
+            self.emit.switch_to_far_code();
+            let patch_func = self.emit.mark();
+
+            for access in load_store_addr {
+                self.pending_patches.push(PendingPatch {
+                    access,
+                    start: fast_path_start,
+                    end,
+                    func: PatchFunc::Here(patch_func),
+                });
+            }
         }
 
         if store {
@@ -620,6 +784,11 @@ impl Compiler {
                     self.emit.pop_reg(native);
                 }
             }
+        }
+
+        if compile_fast_path {
+            self.emit.ret();
+            self.emit.switch_to_near_code();
         }
 
         if !store && regs & (1 << 15) != 0 {

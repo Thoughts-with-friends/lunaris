@@ -3,9 +3,8 @@
 //!
 //! The code memory is one read-write-execute allocation per compiler. Its
 //! start holds what melonDS has as assembly (`ARM_Dispatch`, `ARM_Ret`) and
-//! what it generates at start-up (`ReadBanked`, `WriteBanked`); the blocks
-//! follow. melonDS's fast-memory patch functions are not generated, since fast
-//! memory is not ported.
+//! what it generates at start-up (`ReadBanked`, `WriteBanked`, and the
+//! fast-memory patch functions); the blocks follow.
 //!
 //! Code the blocks call is `extern "C"`, the ABI melonDS's `ABI_CallFunction`
 //! calls with; the dispatcher leaves the stack aligned and, on Windows, the
@@ -18,12 +17,12 @@ mod branch;
 pub mod emitter;
 mod load_store;
 
-use std::mem::offset_of;
+use std::{collections::HashMap, mem::offset_of};
 
 use emitter::{
     ABI_PARAM1, ABI_PARAM2, ABI_PARAM3, CC_E, CC_NZ, CC_Z, Emitter, FixupBranch, Imm8, Imm32,
-    MComplex, MDisp, OpArg, R, R8, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDX, RSP,
-    SCALE_4, X64Reg,
+    MComplex, MDisp, Mark, OpArg, R, R8, R10, R11, R12, R13, R14, R15, RAX, RBP, RBX, RCX, RDX,
+    RSP, SCALE_4, X64Reg,
 };
 
 use crate::{
@@ -32,6 +31,7 @@ use crate::{
     armjit::{
         BRANCH_FOLLOW_COND_NOT_TAKEN, BRANCH_FOLLOW_COND_TAKEN, BRANCH_IDLE_BRANCH, FetchedInstr,
         JitBlockEntry, interpret_arm, interpret_arm_unk, interpret_blx_imm, interpret_thumb,
+        slow_read7, slow_read9, slow_write7, slow_write9,
     },
     armjit_register_cache::{RegisterCache, bits},
     logging::debug,
@@ -53,6 +53,56 @@ const CODE_MEM_SIZE: usize = 32 * 1024 * 1024;
 const CALLER_SAVED_PUSH_REGS: u32 = (1 << R10) | (1 << R11);
 #[cfg(not(windows))]
 const CALLER_SAVED_PUSH_REGS: u32 = (1 << emitter::R9) | (1 << R10) | (1 << R11);
+
+/// `ABI_PushRegistersAndAdjustStack(CallerSavedPushRegs, 8)`: around a call
+/// from code that was itself called, with the stack 8 bytes off alignment.
+fn push_caller_saved_regs(e: &mut Emitter) {
+    for reg in bits(CALLER_SAVED_PUSH_REGS) {
+        e.push_reg(reg as X64Reg);
+    }
+    // the pushes realign the stack on Linux; Windows also needs the shadow
+    #[cfg(windows)]
+    e.sub(64, R(RSP), Imm8(0x28));
+}
+
+/// `ABI_PopRegistersAndAdjustStack(CallerSavedPushRegs, 8)`.
+fn pop_caller_saved_regs(e: &mut Emitter) {
+    #[cfg(windows)]
+    e.add(64, R(RSP), Imm8(0x28));
+    let regs: Vec<u32> = bits(CALLER_SAVED_PUSH_REGS).collect();
+    for &reg in regs.iter().rev() {
+        e.pop_reg(reg as X64Reg);
+    }
+}
+
+/// `LoadStorePatch`: what to write over a fast memory access that faulted
+/// for good.
+#[derive(Debug, Clone, Copy)]
+struct LoadStorePatch {
+    /// The slow path to call.
+    patch_func: u64,
+    /// From the access to where the call goes.
+    offset: isize,
+    /// How much the call and its padding cover.
+    size: usize,
+}
+
+/// The slow path of a patch: a fixed function, or far code of the block.
+#[derive(Debug, Clone, Copy)]
+enum PatchFunc {
+    At(u64),
+    Here(Mark),
+}
+
+/// A [`LoadStorePatch`] of the block being compiled, until its code has
+/// addresses.
+#[derive(Debug, Clone, Copy)]
+struct PendingPatch {
+    access: Mark,
+    start: Mark,
+    end: Mark,
+    func: PatchFunc,
+}
 
 /// `ARM_Dispatch`: enter a block with the CPU in `RCPU`.
 pub type DispatchFn = unsafe extern "C" fn(cpu: *mut u8, entry: JitBlockEntry);
@@ -172,6 +222,16 @@ pub struct Compiler {
     read_banked: u64,
     write_banked: u64,
 
+    /// `PatchedStoreFuncs[0]`: by CPU, `log2(size) - 3` and the register
+    /// with the value; 0 for the registers the calls need.
+    patched_store_funcs: [[[u64; 16]; 3]; 2],
+    /// `PatchedLoadFuncs[0]`: by CPU, `log2(size) - 3`, sign extension and
+    /// the register loaded into.
+    patched_load_funcs: [[[[u64; 16]; 2]; 3]; 2],
+    /// `LoadStorePatches`: by the address of the access that faults.
+    load_store_patches: HashMap<usize, LoadStorePatch>,
+    pending_patches: Vec<PendingPatch>,
+
     pub emit: Emitter,
 
     exit: bool,
@@ -194,6 +254,8 @@ pub struct Compiler {
 
     /// What the block's analysis knew, for literal loads.
     literal_optimizations: bool,
+    /// `NDS.JIT.FastMemoryEnabled()`.
+    fast_memory: bool,
     invalid_literals: Vec<u32>,
 }
 
@@ -221,6 +283,10 @@ impl Compiler {
             arm_ret: 0,
             read_banked: 0,
             write_banked: 0,
+            patched_store_funcs: [[[0; 16]; 3]; 2],
+            patched_load_funcs: [[[[0; 16]; 2]; 3]; 2],
+            load_store_patches: HashMap::new(),
+            pending_patches: Vec::new(),
             emit: Emitter::default(),
             exit: false,
             irregular_cycles: false,
@@ -235,6 +301,7 @@ impl Compiler {
             constant_cycles: 0,
             cur_cpu: std::ptr::null_mut(),
             literal_optimizations: false,
+            fast_memory: false,
             invalid_literals: Vec::new(),
         };
         this.generate_fixed_functions();
@@ -362,6 +429,74 @@ impl Compiler {
         }
         self.write_banked = self.write_code() as u64;
 
+        // TODO(port): the DSi's, `consoleType` 1
+        for num in 0..2usize {
+            for size in 0..3usize {
+                for reg in 0..16u8 {
+                    if reg == RSCRATCH || reg == ABI_PARAM1 || reg == ABI_PARAM2 {
+                        continue;
+                    }
+
+                    let rd_mapped = reg;
+                    let e = &mut self.emit;
+                    e.begin();
+                    if RSCRATCH3 != ABI_PARAM1 {
+                        e.mov(32, R(ABI_PARAM1), R(RSCRATCH3));
+                    }
+                    if num == 0 {
+                        e.mov(64, R(ABI_PARAM2), R(RCPU));
+                        if rd_mapped != ABI_PARAM3 {
+                            e.mov(32, R(ABI_PARAM3), R(rd_mapped));
+                        }
+                    } else {
+                        e.mov(32, R(ABI_PARAM2), R(rd_mapped));
+                    }
+                    push_caller_saved_regs(e);
+                    e.call_abs(match (8 << size) | num {
+                        32 => func!(slow_write9::<u32>),
+                        33 => func!(slow_write7::<u32>),
+                        16 => func!(slow_write9::<u16>),
+                        17 => func!(slow_write7::<u16>),
+                        8 => func!(slow_write9::<u8>),
+                        _ => func!(slow_write7::<u8>),
+                    });
+                    pop_caller_saved_regs(e);
+                    e.ret();
+                    self.patched_store_funcs[num][size][usize::from(reg)] =
+                        self.write_code() as u64;
+
+                    for sign_extend in 0..2usize {
+                        let e = &mut self.emit;
+                        e.begin();
+                        if RSCRATCH3 != ABI_PARAM1 {
+                            e.mov(32, R(ABI_PARAM1), R(RSCRATCH3));
+                        }
+                        if num == 0 {
+                            e.mov(64, R(ABI_PARAM2), R(RCPU));
+                        }
+                        push_caller_saved_regs(e);
+                        e.call_abs(match (8 << size) | num {
+                            32 => func!(slow_read9::<u32>),
+                            33 => func!(slow_read7::<u32>),
+                            16 => func!(slow_read9::<u16>),
+                            17 => func!(slow_read7::<u16>),
+                            8 => func!(slow_read9::<u8>),
+                            _ => func!(slow_read7::<u8>),
+                        });
+                        pop_caller_saved_regs(e);
+                        if sign_extend != 0 {
+                            e.movsx(32, 8 << size, rd_mapped, R(RSCRATCH));
+                        } else {
+                            e.movzx(32, 8 << size, rd_mapped, R(RSCRATCH));
+                        }
+                        e.ret();
+                        self.patched_load_funcs[num][size][sign_extend][usize::from(reg)] =
+                            self.write_code() as u64;
+                    }
+                }
+            }
+        }
+
         // move the region forward to prevent overwriting the generated functions
         self.reset_start = self.reset_start.wrapping_add(self.code_offset);
         self.code_offset = 0;
@@ -376,6 +511,35 @@ impl Compiler {
     pub fn reset(&mut self) {
         unsafe { std::ptr::write_bytes(self.reset_start as *mut u8, 0xCC, self.code_mem_size()) };
         self.code_offset = 0;
+
+        self.load_store_patches.clear();
+    }
+
+    /// `Compiler::IsJITFault`: whether `addr` is in a block's code.
+    #[must_use]
+    pub fn is_jit_fault(&self, addr: usize) -> bool {
+        addr >= self.reset_start && addr < self.reset_start.wrapping_add(self.code_mem_size())
+    }
+
+    /// `Compiler::RewriteMemAccess`: turn the fast memory access at `pc` into
+    /// a call to its slow path, and say where to go on; `None` if there is
+    /// no access there, which would be a bug.
+    pub fn rewrite_mem_access(&mut self, pc: usize) -> Option<usize> {
+        let patch = self.load_store_patches.remove(&pc)?;
+
+        let start = pc.wrapping_add_signed(patch.offset);
+        debug_assert!(patch.size >= 5);
+        // CALL rel32, then NOPs over what is left
+        let next = start.wrapping_add(5) as u64;
+        let rel = i32::try_from(patch.patch_func.wrapping_sub(next).cast_signed()).ok()?;
+        unsafe {
+            let code = std::slice::from_raw_parts_mut(start as *mut u8, patch.size);
+            code[0] = 0xE8;
+            code[1..5].copy_from_slice(&rel.to_le_bytes());
+            code[5..].fill(0x90);
+        }
+
+        Some(start)
     }
 
     /// Whether the code memory is too full for another block; melonDS
@@ -688,7 +852,7 @@ impl Compiler {
     }
 
     /// `Compiler::CompileBlock`.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     pub fn compile_block(
         &mut self,
         cpu: *mut Arm,
@@ -696,6 +860,7 @@ impl Compiler {
         thumb: bool,
         instrs: &[FetchedInstr],
         literal_optimizations: bool,
+        fast_memory: bool,
         invalid_literals: &[u32],
     ) -> JitBlockEntry {
         self.constant_cycles = 0;
@@ -706,6 +871,8 @@ impl Compiler {
         // CPSR might have been modified in a previous block
         self.cpsr_dirty = false;
         self.literal_optimizations = literal_optimizations;
+        self.fast_memory = fast_memory;
+        self.pending_patches.clear();
         self.invalid_literals.clear();
         self.invalid_literals.extend_from_slice(invalid_literals);
 
@@ -828,7 +995,27 @@ impl Compiler {
         }
         self.emit.jmp_abs(self.arm_ret);
 
-        self.write_code()
+        let entry = self.write_code();
+        let base = entry as usize;
+        let at = |emit: &Emitter, mark: Mark| base.wrapping_add(emit.mark_offset(mark) as usize);
+        for patch in std::mem::take(&mut self.pending_patches) {
+            let access = at(&self.emit, patch.access);
+            let start = at(&self.emit, patch.start);
+            let end = at(&self.emit, patch.end);
+            let patch_func = match patch.func {
+                PatchFunc::At(func) => func,
+                PatchFunc::Here(mark) => at(&self.emit, mark) as u64,
+            };
+            self.load_store_patches.insert(
+                access,
+                LoadStorePatch {
+                    patch_func,
+                    offset: start.wrapping_sub(access).cast_signed(),
+                    size: end.wrapping_sub(start),
+                },
+            );
+        }
+        entry
     }
 
     fn add_cycles(&mut self, constant: bool, cycles: i32) {

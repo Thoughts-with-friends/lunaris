@@ -18,7 +18,7 @@ log = ["dep:log"]
 # The OpenGL renderer, drawing in a context of the front end's.
 opengl = ["dep:glow", "dep:xxhash-rust"]
 # The x86-64 JIT recompiler (ARMJIT); other targets keep the interpreter.
-jit = ["dep:iced-x86", "dep:region", "dep:xxhash-rust"]
+jit = ["dep:iced-x86", "dep:libc", "dep:region", "dep:windows-sys", "dep:xxhash-rust"]
 
 [dependencies]
 crc32fast.workspace = true
@@ -30,6 +30,12 @@ xxhash-rust = { workspace = true, optional = true }
 
 melon_blip_buf.workspace = true
 melon_fatfs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true }
 
 # Every integer operation states what happens on overflow: `wrapping_*`,
 # `checked_*` or `saturating_*`.

@@ -235,6 +235,11 @@ pub enum ShiftOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixupBranch(u64);
 
+/// A place in the code, `GetWritableCodePtr()` at the time: its offset into
+/// the encoded piece is known once it is [`Emitter::finish`]ed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Mark(u64);
+
 const GPR8: [Register; 16] = [
     Register::AL,
     Register::CL,
@@ -559,6 +564,10 @@ pub struct Emitter {
     far: Vec<Instruction>,
     in_far: bool,
     next_label: u64,
+    /// The marks of the piece being emitted.
+    marks: Vec<Mark>,
+    /// Where the marks of the last finished piece ended up.
+    mark_offsets: std::collections::HashMap<Mark, u32>,
 }
 
 impl Emitter {
@@ -567,6 +576,7 @@ impl Emitter {
         self.near.clear();
         self.far.clear();
         self.in_far = false;
+        self.marks.clear();
     }
 
     fn push(&mut self, instr: Instruction) {
@@ -587,10 +597,46 @@ impl Emitter {
         let mut all = std::mem::take(&mut self.near);
         all.append(&mut self.far);
         let block = InstructionBlock::new(&all, rip);
-        let result = BlockEncoder::encode(64, block, BlockEncoderOptions::NONE)
+        let options = if self.marks.is_empty() {
+            BlockEncoderOptions::NONE
+        } else {
+            BlockEncoderOptions::RETURN_NEW_INSTRUCTION_OFFSETS
+        };
+        let result = BlockEncoder::encode(64, block, options)
             .unwrap_or_else(|error| panic!("JIT bug: cannot encode a block: {error}"));
         self.in_far = false;
+
+        self.mark_offsets.clear();
+        if !self.marks.is_empty() {
+            for (instr, &offset) in all.iter().zip(&result.new_instruction_offsets) {
+                let mark = Mark(instr.ip());
+                if instr.code() == Code::Zero_bytes && self.marks.contains(&mark) {
+                    self.mark_offsets.insert(mark, offset);
+                }
+            }
+            self.marks.clear();
+        }
         result.code_buffer
+    }
+
+    /// `GetWritableCodePtr()`: a place to find in the encoded code.
+    pub fn mark(&mut self) -> Mark {
+        let label = self.new_label();
+        let mut here = Instruction::with(Code::Zero_bytes);
+        here.set_ip(label);
+        self.push(here);
+        let mark = Mark(label);
+        self.marks.push(mark);
+        mark
+    }
+
+    /// Where `mark` is in the piece [`Self::finish`] last encoded.
+    ///
+    /// # Panics
+    /// If `mark` is not of that piece.
+    #[must_use]
+    pub fn mark_offset(&self, mark: Mark) -> u32 {
+        self.mark_offsets.get(&mark).copied().unwrap_or_else(|| panic!("JIT bug: no mark {mark:?}"))
     }
 
     pub fn switch_to_far_code(&mut self) {

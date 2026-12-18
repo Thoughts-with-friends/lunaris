@@ -278,8 +278,22 @@ pub struct Nds {
     /// `JIT`, while it is enabled (`EnableJIT`).
     #[cfg(all(feature = "jit", target_arch = "x86_64"))]
     pub jit: Option<Box<crate::armjit::ArmJit>>,
+    /// `JIT.Memory`: the block main RAM, the shared WRAM, the ARM7's WRAM
+    /// and the DTCM live in, which fast memory maps into the address
+    /// spaces; it exists with or without the JIT running, as in melonDS.
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub(crate) jit_memory: Box<crate::armjit_memory::ArmJitMemory>,
 
     _pin: PhantomPinned,
+}
+
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+impl Drop for Nds {
+    fn drop(&mut self) {
+        // The JIT unmaps what it mapped while the rest of the console is
+        // still there to say where.
+        self.jit = None;
+    }
 }
 
 /// N16/S16/N32/S32 of a region with these access times.
@@ -312,6 +326,23 @@ impl Nds {
         // The components only store this; nothing reads through it until the
         // box is filled.
         let ptr = NdsPtr(place.as_mut_ptr());
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        let jit_memory = crate::armjit_memory::ArmJitMemory::new(ptr);
+        // `JIT.Memory.GetMainRAM()` and so on: the RAM lives in the JIT's block
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        let (main_ram, shared_wram, arm7_wram) = unsafe {
+            (
+                HeapMem::borrowed(jit_memory.main_ram(), MAIN_RAM_MAX_SIZE),
+                HeapMem::borrowed(jit_memory.shared_wram(), SHARED_WRAM_SIZE),
+                HeapMem::borrowed(jit_memory.arm7_wram(), ARM7_WRAM_SIZE),
+            )
+        };
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+        let (main_ram, shared_wram, arm7_wram) = (
+            HeapMem::new(MAIN_RAM_MAX_SIZE),
+            HeapMem::new(SHARED_WRAM_SIZE),
+            HeapMem::new(ARM7_WRAM_SIZE),
+        );
         let mut nds = Box::write(
             place,
             Self {
@@ -358,10 +389,10 @@ impl Nds {
                 arm9_bios_native: false,
                 arm7_bios_native: false,
                 arm7_bios_prot: 0,
-                main_ram: HeapMem::new(MAIN_RAM_MAX_SIZE),
+                main_ram,
                 main_ram_mask: 0x3F_FFFF,
-                shared_wram: HeapMem::new(SHARED_WRAM_SIZE),
-                arm7_wram: HeapMem::new(ARM7_WRAM_SIZE),
+                shared_wram,
+                arm7_wram,
                 swram_arm9: MemRegion::NONE,
                 swram_arm7: MemRegion::NONE,
                 key_input: 0,
@@ -393,9 +424,16 @@ impl Nds {
                 ar_engine: ArEngine::new(ptr),
                 #[cfg(all(feature = "jit", target_arch = "x86_64"))]
                 jit: None,
+                #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+                jit_memory,
                 _pin: PhantomPinned,
             },
         );
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        {
+            let dtcm = nds.jit_memory.arm9_dtcm();
+            nds.arm9.dtcm = unsafe { HeapMem::borrowed(dtcm, crate::mem::DTCM_PHYSICAL_SIZE) };
+        }
         nds.register_event_funcs(EVENT_DIV, &[Self::div_done]);
         nds.register_event_funcs(EVENT_SQRT, &[Self::sqrt_done]);
         Gpu::register_events(&mut nds);
@@ -1297,7 +1335,8 @@ impl Nds {
         if val == self.wram_cnt {
             return;
         }
-        // TODO(port): JIT.Memory.RemapSWRAM
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        self.jit_memory.remap_swram();
         self.wram_cnt = val;
 
         let all = self.shared_wram.region();
