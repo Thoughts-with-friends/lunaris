@@ -70,6 +70,9 @@ impl MelonEgui {
         for guest in self.guests() {
             guest.set_paused(self.paused || unfocused);
         }
+        if let Some(console) = &self.emu {
+            console.set_followers(self.guests().map(crate::guest::Guest::follower).collect());
+        }
 
         let (ran, stopped) = if threaded {
             self.thread_frames()
@@ -276,6 +279,8 @@ impl MelonEgui {
         let opened = guest.output.lock().ok().and_then(|mut out| out.opened.take());
         if let Some(rom) = opened {
             guest.rom.clone_from(&rom);
+            // A new cart is a new core, booted with the defaults.
+            instance.tuned = None;
             if !streamed {
                 instance.settings.push_recent(&rom);
                 instance.settings.save_for(id);

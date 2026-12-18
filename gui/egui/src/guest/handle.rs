@@ -126,6 +126,12 @@ impl Guest {
         self.output.lock().map(|mut out| std::mem::take(&mut out.audio)).unwrap_or_default()
     }
 
+    /// What the first console's thread watches to wait for this one: its
+    /// frame count and whether it is held.
+    pub(crate) fn follower(&self) -> crate::app::Follower {
+        crate::app::Follower { frames: Arc::clone(&self.frames), paused: Arc::clone(&self.paused) }
+    }
+
     /// Frames run, for the stop report.
     pub fn frame_count(&self) -> u32 {
         self.frames.load(Ordering::Relaxed)

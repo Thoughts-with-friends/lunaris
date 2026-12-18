@@ -45,7 +45,7 @@ mod handle;
 mod orders;
 mod run_loop;
 
-pub use command::Command;
+pub use command::{Command, Tuning};
 pub(crate) use handle::{CartStatus, Shared};
 pub use handle::{Guest, Note};
 pub(crate) use orders::perform_commands;

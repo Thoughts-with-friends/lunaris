@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// How an instance's console runs, from its own settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tuning {
+    /// The JIT, as `Emu settings ▸ JIT`.
+    pub jit: bool,
+    /// Its fast memory.
+    pub fast_memory: bool,
+    /// The software renderer's 3D on a thread of its own.
+    pub threaded_3d: bool,
+}
+
 /// A one-off instruction for the second console, queued by its menu.
 ///
 /// Commands rather than direct calls because every core call for this
@@ -36,6 +47,10 @@ pub enum Command {
     SetLid(bool),
     /// Say the battery is fine (`true`) or low.
     SetBattery(bool),
+    /// The CPU and renderer settings its window's Emu and Video settings ask
+    /// for. The renderer is always software: the OpenGL context is the UI
+    /// thread's.
+    Tune(Tuning),
     /// Stop the console for good, closing its window.
     Stop,
 }

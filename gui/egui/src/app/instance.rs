@@ -54,6 +54,8 @@ pub(crate) struct Instance {
     pub(crate) fps_window: (u32, Instant),
     /// Converts its pictures off the UI thread, while its console runs.
     pub(crate) screens: Option<crate::ui::screen_worker::ScreenWorker>,
+    /// What was last sent to its console as [`crate::guest::Command::Tune`].
+    pub(crate) tuned: Option<crate::guest::Tuning>,
 
     // -- swapped with the app's own fields while its window is drawn ---------
     /// Its settings, as last saved. Only meaningful while it is set aside.
@@ -86,6 +88,7 @@ impl Instance {
             touch: None,
             fps_window: (0, Instant::now()),
             screens: None,
+            tuned: None,
             settings: Settings::load_for(id),
             saved: String::new(),
             game: None,
@@ -250,6 +253,25 @@ impl MelonEgui {
         }
         log::info!("instance{}: {}", self.active_instance, self.audio_status().text);
         self.audio_opened = Some(self.audio_output.clone());
+    }
+
+    /// Hand instance `index`'s console the JIT and renderer settings its own
+    /// settings (now in place) ask for, on a change only: turning the JIT on
+    /// starts an empty block cache.
+    pub(crate) fn tune_instance(&mut self, index: usize) {
+        let wanted = crate::guest::Tuning {
+            jit: self.jit,
+            fast_memory: self.jit_fast_memory,
+            threaded_3d: self.video.threaded_software,
+        };
+        let Some(instance) = self.instances.get_mut(index) else { return };
+        if instance.tuned == Some(wanted) {
+            return;
+        }
+        if let Some(guest) = &instance.guest {
+            guest.send(crate::guest::Command::Tune(wanted));
+            instance.tuned = Some(wanted);
+        }
     }
 
     /// Play what the console in place made, on its own output.

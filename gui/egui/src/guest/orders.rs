@@ -107,6 +107,13 @@ pub(crate) fn perform_commands(
             Command::SetClock(clock) => emu.set_clock(clock),
             Command::SetLid(closed) => emu.nds.set_lid_closed(closed),
             Command::SetBattery(okay) => emu.nds.set_battery_okay(okay),
+            Command::Tune(tuning) => {
+                emu.nds.set_jit_with(tuning.jit, tuning.fast_memory);
+                emu.nds.set_render_settings(melon_core_api::RenderSettings {
+                    threaded: tuning.threaded_3d,
+                    ..melon_core_api::RenderSettings::default()
+                });
+            }
             Command::Stop => {
                 emu.flush_save();
                 finish(shared, Note::new(K::GuestStoppedByUser, &[]));

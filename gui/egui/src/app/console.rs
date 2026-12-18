@@ -78,6 +78,16 @@ impl Default for Control {
     }
 }
 
+/// Another instance's console keeping level with this one (see
+/// `guest/run_loop.rs`), which this one waits for in turn.
+#[derive(Clone)]
+pub(crate) struct Follower {
+    /// Its frame count after its last batch.
+    pub(crate) frames: Arc<AtomicU32>,
+    /// Whether it is held, in which case it is not waited for.
+    pub(crate) paused: Arc<AtomicBool>,
+}
+
 /// What the two threads share besides the console.
 #[derive(Default)]
 struct Link {
@@ -96,6 +106,8 @@ struct Link {
     /// The console's frame count after its last frame, for the other
     /// instances to keep level with.
     clock: Arc<AtomicU32>,
+    /// The other instances' consoles, so neither side runs ahead.
+    followers: Mutex<Vec<Follower>>,
     /// How many UI-thread callers are waiting for the console.
     ui_waiting: AtomicU32,
     quit: AtomicBool,
@@ -148,6 +160,11 @@ impl Console {
     pub(crate) fn publish_frame(&self) {
         let frame = self.lock().nds.frame_count();
         self.link.clock.store(frame, Ordering::Release);
+    }
+
+    /// The other instances' consoles to keep level with.
+    pub(crate) fn set_followers(&self, followers: Vec<Follower>) {
+        *self.link.followers.lock().unwrap_or_else(PoisonError::into_inner) = followers;
     }
 
     /// Hand down this repaint's decisions.
@@ -220,6 +237,7 @@ const YIELD_LIMIT: Duration = Duration::from_millis(4);
 fn run_loop(emu: &Mutex<Emu>, link: &Link) {
     let mut debt = 0.0f64;
     let mut last = Instant::now();
+    let mut watch = Watch::default();
     while !link.quit.load(Ordering::Acquire) {
         let control = *link.control.lock().unwrap_or_else(PoisonError::into_inner);
         let elapsed = last.elapsed();
@@ -231,18 +249,69 @@ fn run_loop(emu: &Mutex<Emu>, link: &Link) {
             continue;
         }
 
+        if control.running && watch.waits(link) {
+            std::thread::sleep(FOLLOW_NAP);
+            continue;
+        }
         let due = frames_due(link, &control, &mut debt, elapsed);
         if due == 0 {
             std::thread::sleep(nap(&control, debt));
             continue;
         }
         for _ in 0..due {
-            if !run_one(emu, link) {
+            if !run_one(emu, link) || watch.waits(link) {
                 break;
             }
         }
     }
 }
+
+/// Whether a follower has fallen behind, so this console holds back for it.
+///
+/// Both sides keep level, not just the follower: a follower that cannot keep up
+/// (a heavier cart, no JIT) would otherwise fall further behind with every
+/// frame, and its wireless clock with it — which a client feels as its controls
+/// lagging, since it acts on its host's packets only once its clock reaches
+/// theirs. A follower that is held, or has not moved for a while (booting,
+/// stopped), is not waited for.
+#[derive(Default)]
+struct Watch {
+    /// Each follower's last count and when it changed.
+    seen: Vec<(u32, Instant)>,
+}
+
+impl Watch {
+    fn waits(&mut self, link: &Link) -> bool {
+        let followers = link.followers.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mine = link.clock.load(Ordering::Acquire);
+        self.seen.resize(followers.len(), (0, Instant::now()));
+        followers.iter().zip(self.seen.iter_mut()).any(|(follower, (last, changed))| {
+            let frames = follower.frames.load(Ordering::Acquire);
+            if frames != *last {
+                *last = frames;
+                *changed = Instant::now();
+            }
+            let behind = mine.wrapping_sub(frames).cast_signed();
+            !follower.paused.load(Ordering::Acquire)
+                && changed.elapsed() < STALL_LIMIT
+                && (LEAD_LIMIT..=RESYNC_FRAMES).contains(&behind)
+        })
+    }
+}
+
+/// How many frames ahead of a follower this console may get before it waits:
+/// the follower publishes its count after a batch, so a little slack.
+const LEAD_LIMIT: i32 = 3;
+
+/// Consoles further apart than this are not following each other (a reset, a
+/// state load); as `guest/run_loop.rs`'s limit.
+const RESYNC_FRAMES: i32 = 120;
+
+/// A follower whose count has not moved for this long is not waited for.
+const STALL_LIMIT: Duration = Duration::from_millis(250);
+
+/// How long to wait for a follower to move.
+const FOLLOW_NAP: Duration = Duration::from_micros(500);
 
 /// How many frames this pass owes, as [`super::MelonEgui`]'s own pacing does it.
 fn frames_due(link: &Link, control: &Control, debt: &mut f64, elapsed: Duration) -> u32 {
@@ -421,6 +490,12 @@ mod tests {
         };
         let guest =
             crate::guest::Guest::spawn(cart, air.client(1), 0, None, Some(console.frame_clock()));
+        console.set_followers(vec![guest.follower()]);
+        guest.send(crate::guest::Command::Tune(crate::guest::Tuning {
+            jit: cfg!(feature = "jit"),
+            fast_memory: true,
+            threaded_3d: true,
+        }));
         console.set_control(control());
         // The second one boots on its own thread, then catches up.
         std::thread::sleep(Duration::from_secs(1));
@@ -432,6 +507,28 @@ mod tests {
         }
         assert!(console.frame_clock().load(Ordering::Acquire) > 150);
         drop(guest);
+    }
+
+    #[test]
+    fn the_first_console_waits_for_a_follower_left_behind() {
+        let link = Link::default();
+        let follower = Follower {
+            frames: Arc::new(AtomicU32::new(100)),
+            paused: Arc::new(AtomicBool::new(false)),
+        };
+        *link.followers.lock().unwrap() = vec![follower.clone()];
+        let mut watch = Watch::default();
+        link.clock.store(101, Ordering::Release);
+        assert!(!watch.waits(&link), "a frame or two ahead runs on");
+        link.clock.store(110, Ordering::Release);
+        assert!(watch.waits(&link), "ten ahead waits");
+        follower.paused.store(true, Ordering::Release);
+        assert!(!watch.waits(&link), "a held follower is not waited for");
+        follower.paused.store(false, Ordering::Release);
+        link.clock.store(5000, Ordering::Release);
+        assert!(!watch.waits(&link), "too far apart to be following");
+        link.clock.store(90, Ordering::Release);
+        assert!(!watch.waits(&link), "behind the follower runs on");
     }
 
     #[test]

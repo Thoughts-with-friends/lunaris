@@ -73,7 +73,7 @@ mod ram_search;
 mod remote_session;
 mod worker;
 
-pub(crate) use console::{Console, Control};
+pub(crate) use console::{Console, Control, Follower};
 pub(crate) use gl_screen::FULL_CLIP;
 pub(crate) use instance::Instance;
 pub(crate) use instances::REMOTE_INSTANCE;
