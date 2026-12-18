@@ -314,6 +314,8 @@ pub struct MelonEgui {
     pub(crate) panes: Vec<Pane>,
     /// The settings dialog's page when it was last open, to reopen it there.
     pub(crate) settings_page: Pane,
+    /// The running cart's own settings, while one runs on this console.
+    pub(crate) game: Option<crate::file::game_config::GameConfig>,
     /// The volume before the status bar's Mute, which Unmute goes back to.
     pub(crate) volume_before_mute: f32,
     /// Whether the second view of this console is open.

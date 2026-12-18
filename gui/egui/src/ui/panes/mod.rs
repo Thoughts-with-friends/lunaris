@@ -53,6 +53,7 @@ use crate::{
 
 mod cheat_codes;
 mod console;
+mod game;
 mod interface;
 mod paths;
 mod ram_search;
@@ -93,18 +94,19 @@ pub enum Pane {
     Interface,
     Paths,
     About,
+    /// The running game's properties and its own settings (`game.rs`).
+    GameProperties,
 }
 
 impl Pane {
     /// The settings dialog's pages, in the order its sidebar lists them.
-    pub const SETTINGS: [Self; 12] = [
+    pub const SETTINGS: [Self; 11] = [
         Self::EmuSettings,
         Self::Preferences,
         Self::VideoSettings,
         Self::Screens,
         Self::AudioSettings,
         Self::Input,
-        Self::Cheats,
         Self::Wireless,
         Self::Power,
         Self::DateTime,
@@ -150,6 +152,7 @@ impl Pane {
             Self::Interface => K::InterfaceSettings,
             Self::Paths => K::PathSettings,
             Self::About => K::AboutTitle,
+            Self::GameProperties => K::GamePropertiesTitle,
         }
     }
 
@@ -167,8 +170,11 @@ pub fn show(app: &mut MelonEgui, ctx: &Context) {
     if let Some(page) = app.settings_page_open() {
         settings_dialog(app, ctx, page, centre);
     }
+    if app.open_panes().contains(&Pane::GameProperties) {
+        game::properties(app, ctx, centre);
+    }
     for pane in app.open_panes() {
-        if pane.is_settings() {
+        if pane.is_settings() || pane == Pane::GameProperties {
             continue;
         }
         let mut open = true;
@@ -247,6 +253,8 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
 
 fn body(app: &mut MelonEgui, pane: Pane, ui: &mut egui::Ui) {
     match pane {
+        // Drawn by `game::properties`, never as a plain window.
+        Pane::GameProperties => {}
         Pane::RomInfo => rom_info(app, ui),
         Pane::Power => power(app, ui),
         Pane::Cheats => cheat_codes(app, ui),

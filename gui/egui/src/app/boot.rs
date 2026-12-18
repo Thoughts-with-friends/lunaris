@@ -89,6 +89,7 @@ impl MelonEgui {
             panes: settings.open_panes,
             settings_page: Pane::EmuSettings,
             volume_before_mute: 1.0,
+            game: None,
             second_window: false,
             airwaves: Airwaves::new(),
             guest: None,
@@ -212,6 +213,11 @@ impl MelonEgui {
     /// Collect everything worth remembering and write it out.
     pub(crate) fn persist(&self) {
         self.settings().save_for(self.active_instance);
+        if let Some(game) = &self.game {
+            let mut game = game.clone();
+            game.sync(self);
+            game.save();
+        }
 
         // The translation templates are written at startup instead — see
         // `crate::file::settings::ensure_instance_layout`. A front end killed by the
@@ -219,8 +225,18 @@ impl MelonEgui {
         // no better than none.
     }
 
-    /// Everything worth remembering, gathered up.
+    /// Everything worth remembering, gathered up: the global settings, even
+    /// while a game runs on its own (see [`crate::file::game_config`]).
     pub(crate) fn settings(&self) -> Settings {
+        let mut settings = self.runtime_settings();
+        if let Some(game) = &self.game {
+            game.globals_into(&mut settings);
+        }
+        settings
+    }
+
+    /// The settings in effect now, a running game's own included.
+    pub(crate) fn runtime_settings(&self) -> Settings {
         Settings {
             recents: self.recents.clone(),
             rom_dir: self.rom_dir.clone(),

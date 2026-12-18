@@ -32,7 +32,11 @@ impl MelonEgui {
         if self.guest.is_none() {
             return;
         }
-        let host_settings = self.settings();
+        // The first console's settings as they are in effect, its game's own
+        // included; and that game set aside while the second console's settings
+        // are in, so nothing drawn there reads or saves it.
+        let host_settings = self.runtime_settings();
+        let game = self.game.take();
         self.swap_guest_cheats();
         self.apply_runtime_settings(&self.instance2_settings.clone(), 2);
         if let Some([top, bottom]) = self.guest.as_ref().and_then(crate::guest::Guest::take_screens)
@@ -63,6 +67,7 @@ impl MelonEgui {
         self.swap_guest_cheats();
         self.store_guest_settings();
         self.apply_runtime_settings(&host_settings, 1);
+        self.game = game;
 
         let Some((action, closed)) = shown else { return };
         ctx.set_zoom_factor(self.ui_scale);

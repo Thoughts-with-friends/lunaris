@@ -178,7 +178,9 @@ impl MelonEgui {
 
     /// Connected to a host: this window stops emulating and becomes a screen.
     fn become_remote_client(&mut self, client: ::remote::RemoteClient) {
-        // Whatever was running here stops; its save is flushed on the way out.
+        // Whatever was running here stops; its save is flushed on the way out,
+        // and its own settings give way to the globals.
+        crate::file::game_config::GameConfig::end(self);
         self.emu = None;
         self.drop_link();
         self.close_guest();

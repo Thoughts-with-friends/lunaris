@@ -45,6 +45,7 @@ impl MelonEgui {
                     );
                 }
                 self.push_recent(rom);
+                crate::file::game_config::GameConfig::begin(self, rom);
                 self.resume_fresh();
                 self.post_ok(self.i18n().f(K::RomLoaded, &[&rom.display()]));
             }
@@ -55,6 +56,7 @@ impl MelonEgui {
     /// Drop the running console and everything tied to it. Dropping the
     /// [`Emu`] flushes its save.
     pub(crate) fn unload_cart(&mut self) {
+        crate::file::game_config::GameConfig::end(self);
         self.emu = None;
         self.drop_link();
         self.textures = None;

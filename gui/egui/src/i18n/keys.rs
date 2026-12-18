@@ -46,6 +46,18 @@ i18n_keys! {
     ToolsLabel => "Tools",
     HelpLabel => "Help",
     OpenSettings => "Settings...",
+    ConfigureGame => "Configure current game...",
+
+    // -- the running game's properties ----------------------------------------
+    GamePropertiesTitle => "Properties",
+    TabCheats => "Cheats",
+    NoGameRunning => "Start a game to give it settings of its own.",
+    GameOwnCount => "Settings of its own: {0}",
+    ResetGameSettings => "Reset per-game settings",
+    UseGlobal => "Use global ({0})",
+    GameValue => "This game",
+    On => "on",
+    Off => "off",
 
     // -- the settings dialog -------------------------------------------------
     SettingsTitle => "Settings",

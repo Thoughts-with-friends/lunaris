@@ -1,10 +1,11 @@
-//! The **File** menu: carts, saves, savestates, and quitting.
+//! The **File** menu: carts, saves, and quitting. (Savestates are under
+//! Emulation, where Azahar keeps them.)
 
 use egui::Ui;
 
 use super::{Action, Picked, Unavailable, unavailable};
 use crate::{
-    app::{MelonEgui, RECENT_LIMIT, STATE_SLOTS},
+    app::{MelonEgui, RECENT_LIMIT},
     i18n::I18nKey as K,
 };
 
@@ -38,24 +39,6 @@ pub(super) fn file_menu(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
         let saves = loaded || app.save_sync.ready();
         m.item(app, ui, saves, K::ImportSavefile, Action::ImportSavefile);
         m.item(app, ui, saves, K::ExportSavefile, Action::ExportSavefile);
-        ui.separator();
-
-        ui.menu_button(app.i18n().s(K::SaveState), |ui| {
-            for slot in 1..=STATE_SLOTS {
-                m.entry(ui, loaded, &slot.to_string(), Action::SaveState(Some(slot)));
-            }
-            ui.separator();
-            m.item(app, ui, loaded, K::FromFile, Action::SaveState(None));
-        });
-        ui.menu_button(app.i18n().s(K::LoadState), |ui| {
-            for slot in 1..=STATE_SLOTS {
-                let exists = app.state_slot_exists(slot);
-                m.entry(ui, loaded && exists, &slot.to_string(), Action::LoadState(Some(slot)));
-            }
-            ui.separator();
-            m.item(app, ui, loaded, K::FromFile, Action::LoadState(None));
-        });
-        m.item(app, ui, app.can_undo_state_load(), K::UndoStateLoad, Action::UndoStateLoad);
         ui.separator();
 
         m.item(app, ui, true, K::OpenDirectory, Action::OpenDirectory);
