@@ -551,6 +551,7 @@ impl Nds {
     /// [`Self::set_jit`], choosing whether the JIT uses fast memory (melonDS's
     /// "JIT ▸ Fast memory"): guest memory mapped into the host's address space
     /// so loads and stores skip the memory map.
+    #[allow(clippy::missing_const_for_fn)]
     pub fn set_jit_with(&mut self, on: bool, fast_memory: bool) -> bool {
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         {
