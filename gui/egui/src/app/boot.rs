@@ -38,6 +38,9 @@ impl MelonEgui {
             follow_main_language: settings.follow_main_language,
             username: settings.username,
             textures: None,
+            screen_worker: crate::ui::screen_worker::ScreenWorker::spawn(
+                "lunaris-screens1".to_owned(),
+            ),
             paused: false,
             step_pending: false,
             view: settings.view,

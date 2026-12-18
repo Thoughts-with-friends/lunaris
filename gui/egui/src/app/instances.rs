@@ -122,6 +122,8 @@ impl MelonEgui {
         let guest = crate::guest::Guest::spawn(cart, seat, start_frame, stream);
         if let Some(instance) = self.instance_mut(id) {
             instance.fps_window = (start_frame, Instant::now());
+            instance.screens =
+                Some(crate::ui::screen_worker::ScreenWorker::spawn(format!("lunaris-screens{id}")));
             instance.guest = Some(guest);
         }
         let said = if streamed { K::SecondConsoleStreamed } else { K::SecondConsoleLaunched };

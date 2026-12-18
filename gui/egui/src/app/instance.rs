@@ -52,6 +52,8 @@ pub(crate) struct Instance {
     pub(crate) touch: Option<(u16, u16)>,
     /// Its frame count and when it was read, for its fps.
     pub(crate) fps_window: (u32, Instant),
+    /// Converts its pictures off the UI thread, while its console runs.
+    pub(crate) screens: Option<crate::ui::screen_worker::ScreenWorker>,
 
     // -- swapped with the app's own fields while its window is drawn ---------
     /// Its settings, as last saved. Only meaningful while it is set aside.
@@ -83,6 +85,7 @@ impl Instance {
             textures: None,
             touch: None,
             fps_window: (0, Instant::now()),
+            screens: None,
             settings: Settings::load_for(id),
             saved: String::new(),
             game: None,
@@ -105,6 +108,7 @@ impl Instance {
     pub(crate) fn close(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.guest = None;
+        self.screens = None;
         self.textures = None;
         self.touch = None;
         if let Some(game) = self.game.take() {

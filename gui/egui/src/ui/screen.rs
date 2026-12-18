@@ -60,6 +60,26 @@ impl MelonEgui {
         };
         // What `ScreenSizing::Auto` decides on: an all-black screen is unused.
         self.screens_live = [crate::emu::has_picture(top), crate::emu::has_picture(bottom)];
+        // xBRZ takes longer than a frame; on this thread it would hold the
+        // console back (see `crate::ui::screen_worker`). Without it the
+        // conversion is a copy, done here so the picture is not a frame late.
+        if self.video.upscale != crate::upscale::Method::None {
+            self.screen_worker.submit(
+                [top.to_vec(), bottom.to_vec()],
+                self.video.upscale,
+                self.video.upscale_factor(),
+            );
+            if let Some(images) = self.screen_worker.take() {
+                crate::ui::layout::upload_images(
+                    ctx,
+                    &mut self.textures,
+                    ["ds-top", "ds-bottom"],
+                    images,
+                    &self.view,
+                );
+            }
+            return;
+        }
         upload_screens(
             ctx,
             &mut self.textures,

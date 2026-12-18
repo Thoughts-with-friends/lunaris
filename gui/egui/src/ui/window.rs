@@ -52,17 +52,25 @@ impl MelonEgui {
         // its state, so nothing drawn here reads or saves them.
         let host_settings = self.enter_instance(index);
         self.play_instance_audio();
+        // Converted (and xBRZ-scaled) on the instance's screen worker, not
+        // here: see `crate::ui::screen_worker` for what doing it here cost.
         let screens = self.current_guest().and_then(crate::guest::Guest::take_screens);
-        if let (Some([top, bottom]), Some(instance)) = (screens, self.instances.get_mut(index)) {
-            let (video, view) = (self.video, self.view);
-            upload_screens(
-                ctx,
-                &mut instance.textures,
-                [&format!("instance{id}-top"), &format!("instance{id}-bottom")],
-                [&top, &bottom],
-                &video,
-                &view,
-            );
+        let (video, view) = (self.video, self.view);
+        if let Some(instance) = self.instances.get_mut(index)
+            && let Some(worker) = &instance.screens
+        {
+            if let Some(screens) = screens {
+                worker.submit(screens, video.upscale, video.upscale_factor());
+            }
+            if let Some(images) = worker.take() {
+                crate::ui::layout::upload_images(
+                    ctx,
+                    &mut instance.textures,
+                    [&format!("instance{id}-top"), &format!("instance{id}-bottom")],
+                    images,
+                    &view,
+                );
+            }
         }
         let textures = self.instances.get(index).and_then(|it| it.textures.clone());
         let mut shown = textures.map(|textures| self.show_guest_window(ctx, index, textures));

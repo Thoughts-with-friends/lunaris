@@ -106,8 +106,20 @@ pub(crate) fn upload_screens(
     video: &VideoOptions,
     view: &ViewOptions,
 ) {
-    let filter = if view.filtering { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
     let images = screens.map(|fb| to_image(fb, video.upscale, video.upscale_factor()));
+    upload_images(ctx, slot, names, images, view);
+}
+
+/// [`upload_screens`] for pictures already converted (see
+/// [`crate::ui::screen_worker`]).
+pub(crate) fn upload_images(
+    ctx: &egui::Context,
+    slot: &mut Option<[TextureHandle; 2]>,
+    names: [&str; 2],
+    images: [ColorImage; 2],
+    view: &ViewOptions,
+) {
+    let filter = if view.filtering { TextureOptions::LINEAR } else { TextureOptions::NEAREST };
     match slot {
         Some(textures) => {
             for (texture, image) in textures.iter_mut().zip(images) {

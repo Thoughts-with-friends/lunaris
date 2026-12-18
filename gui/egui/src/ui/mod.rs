@@ -24,6 +24,7 @@ pub mod notice;
 pub mod osd;
 pub mod panes;
 pub mod screen;
+pub(crate) mod screen_worker;
 pub mod start;
 pub mod status;
 pub mod view;

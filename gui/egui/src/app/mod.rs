@@ -224,6 +224,8 @@ pub struct MelonEgui {
 
     /// Uploaded once per emulated frame; `[top, bottom]`.
     pub(crate) textures: Option<[TextureHandle; 2]>,
+    /// Converts this console's pictures off the UI thread while xBRZ is on.
+    pub(crate) screen_worker: crate::ui::screen_worker::ScreenWorker,
     pub(crate) paused: bool,
     /// One frame is owed even though the core is paused — the Frame step
     /// command, which is the only way to advance while stopped.
