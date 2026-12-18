@@ -1,9 +1,12 @@
 name: Package
 description: >
-  Build lunaris and designer and pack each with what it needs beside it
+  Build one program (lunaris or designer) and pack it with what it needs beside it
   (lunaris: locales/) into dist/<app>-<os>-<arch>.zip (Windows) or .tar.gz.
 
 inputs:
+  app:
+    description: lunaris (the emulator, gui/egui) or designer (gui/designer)
+    required: true
   release:
     description: >
       "true" for a release build (`cargo install-bin --release`: LTO, and on Windows no
@@ -20,26 +23,27 @@ runs:
     - name: Build
       shell: bash
       env:
+        APP: ${{ inputs.app }}
         RELEASE: ${{ inputs.release }}
       run: |
         profile=()
         if [ "$RELEASE" = "true" ]; then profile=(--release); fi
-        cargo install-bin stage/lunaris --gui egui "${profile[@]}" --locked
-        cargo install-bin stage/designer --gui designer "${profile[@]}" --locked
+        gui=egui
+        if [ "$APP" = "designer" ]; then gui=designer; fi
+        cargo install-bin "stage/$APP" --gui "$gui" "${profile[@]}" --locked
 
     - name: Pack
       shell: bash
+      env:
+        APP: ${{ inputs.app }}
       run: |
         arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')
         os=$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')
         mkdir -p dist
-        for app in lunaris designer; do
-          stage="stage/$app"
-          name="$app-$os-$arch"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            (cd "$stage" && 7z a -tzip "../../dist/$name.zip" . > /dev/null)
-          else
-            tar -C "$stage" -czf "dist/$name.tar.gz" .
-          fi
-        done
+        name="$APP-$os-$arch"
+        if [ "$RUNNER_OS" = "Windows" ]; then
+          (cd "stage/$APP" && 7z a -tzip "../../dist/$name.zip" . > /dev/null)
+        else
+          tar -C "stage/$APP" -czf "dist/$name.tar.gz" .
+        fi
         ls -l dist

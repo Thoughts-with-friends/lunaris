@@ -21,10 +21,11 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.os }})
+    name: Build ${{ matrix.app }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        app: [lunaris, designer]
         os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
@@ -33,13 +34,14 @@ jobs:
           ref: ${{ env.TAG }}
       - uses: $/.github/actions/setup-rust
         with:
-          cache_key: release
+          cache_key: release-${{ matrix.app }}
       - uses: $/.github/actions/package
         with:
+          app: ${{ matrix.app }}
           release: "true"
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: lunaris-${{ runner.os }}-${{ runner.arch }}
+          name: ${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}
           path: dist/*
           if-no-files-found: error
 

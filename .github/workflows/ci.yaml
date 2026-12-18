@@ -66,20 +66,23 @@ jobs:
   # so it runs at full speed; only a tag gets the LTO build (release.yaml). The same
   # packing as a release, so a broken package shows here first.
   build:
-    name: Build (${{ matrix.os }})
+    name: Build ${{ matrix.app }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
+        app: [lunaris, designer]
         os: [ubuntu-22.04, macos-latest, windows-latest] # ubuntu-22.04: links glibc 2.35
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: $/.github/actions/setup-rust
         with:
-          cache_key: build
+          cache_key: build-${{ matrix.app }}
       - uses: $/.github/actions/package
+        with:
+          app: ${{ matrix.app }}
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: lunaris-${{ runner.os }}-${{ runner.arch }}
+          name: ${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}
           path: dist/*
           if-no-files-found: error
