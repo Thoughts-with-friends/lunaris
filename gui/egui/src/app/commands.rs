@@ -59,10 +59,13 @@ impl MelonEgui {
             Action::Quit => self.quit_after_sync(ctx),
             Action::TogglePause => self.toggle_pause(),
             Action::Reset => {
-                if let Some(emu) = &mut self.emu {
-                    emu.username.clone_from(&self.username);
+                let username = self.username.clone();
+                let reset = self.with_emu(|emu| {
+                    emu.username = username;
                     emu.nds.set_username(&emu.username);
                     emu.nds.boot();
+                });
+                if reset.is_some() {
                     self.frames_run = 0;
                     self.post(self.i18n().s(K::ResetDone));
                 }

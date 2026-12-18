@@ -217,7 +217,8 @@ impl MelonEgui {
     /// internal resolution (`<out>_core_top.png`, `<out>_core_bottom.png`):
     /// the window capture cannot show that the internal resolution was used.
     pub(crate) fn shot_core_picture(&mut self, path: PathBuf) {
-        let Some(emu) = &mut self.emu else { return };
+        let Some(console) = &self.emu else { return };
+        let mut emu = console.lock();
         let Some(output) = emu.nds.gl_output() else { return };
 
         let (w, h) = (output.width as usize, output.height as usize);

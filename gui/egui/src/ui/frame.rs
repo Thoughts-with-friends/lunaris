@@ -64,7 +64,8 @@ impl eframe::App for MelonEgui {
         // console runs (it is paced by the clock), while a client streams,
         // and while a worker thread or file dialog may answer — none of which
         // egui would wake up for. Paused and idle, the window sleeps.
-        if self.emu.is_some() && (!self.paused || self.step_pending)
+        let stepping = self.emu.as_ref().is_some_and(crate::app::Console::stepping);
+        if self.emu.is_some() && (!self.paused || self.step_pending || stepping)
             || self.mode == Mode::RemoteClient
             || self.lan_pending.is_some()
             || self.remote_pending.is_some()
@@ -86,9 +87,7 @@ impl eframe::App for MelonEgui {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        if let Some(emu) = &self.emu {
-            emu.flush_save();
-        }
+        self.with_emu(|emu| emu.flush_save());
         // The blitter's program and vertex array belong to eframe's context,
         // which is still current here and gone afterwards.
         if let (Some(gl), Some(screen)) = (gl, self.gl_screen.take()) {

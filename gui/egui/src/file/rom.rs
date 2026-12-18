@@ -31,7 +31,7 @@ impl MelonEgui {
         );
         match booted {
             Ok(emu) => {
-                self.emu = Some(emu);
+                self.emu = Some(Console::spawn(emu));
                 self.reload_cheats(rom);
                 if !self.cheats.is_empty() {
                     // Logged: a code file changes what the console does, and a

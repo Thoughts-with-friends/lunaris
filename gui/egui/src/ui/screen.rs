@@ -45,30 +45,28 @@ impl MelonEgui {
 
     /// Move the newly drawn frame to the GPU (called after frames ran).
     pub(crate) fn upload(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        let Some(emu) = &mut self.emu else {
-            return;
-        };
-        if emu.nds.gl_output().is_some() {
+        if self.gl_output().is_some() {
             self.filter_gl_2d(frame);
             // `ScreenSizing::Auto` cannot inspect a GPU texture cheaply, so
             // under OpenGL both screens count as live.
             self.screens_live = [true, true];
             return;
         }
-        let Some((top, bottom)) = emu.nds.framebuffers() else {
+        // Copied out under the lock, so the console's thread is held for a
+        // memcpy rather than for the conversion.
+        let copy = |emu: &mut Emu| {
+            emu.nds.framebuffers().map(|(top, bottom)| [top.to_vec(), bottom.to_vec()])
+        };
+        let Some(screens) = self.with_emu(copy).flatten() else {
             return;
         };
         // What `ScreenSizing::Auto` decides on: an all-black screen is unused.
-        self.screens_live = [crate::emu::has_picture(top), crate::emu::has_picture(bottom)];
+        self.screens_live = screens.each_ref().map(|screen| crate::emu::has_picture(screen));
         // xBRZ takes longer than a frame; on this thread it would hold the
         // console back (see `crate::ui::screen_worker`). Without it the
         // conversion is a copy, done here so the picture is not a frame late.
         if self.video.upscale != crate::upscale::Method::None {
-            self.screen_worker.submit(
-                [top.to_vec(), bottom.to_vec()],
-                self.video.upscale,
-                self.video.upscale_factor(),
-            );
+            self.screen_worker.submit(screens, self.video.upscale, self.video.upscale_factor());
             if let Some(images) = self.screen_worker.take() {
                 crate::ui::layout::upload_images(
                     ctx,
@@ -84,7 +82,7 @@ impl MelonEgui {
             ctx,
             &mut self.textures,
             ["ds-top", "ds-bottom"],
-            [top, bottom],
+            [&screens[0], &screens[1]],
             &self.video,
             &self.view,
         );
@@ -100,7 +98,7 @@ impl MelonEgui {
     fn filter_gl_2d(&mut self, frame: &eframe::Frame) {
         let Some(screen) = self.gl_screen.clone() else { return };
         let Some(gl) = frame.gl() else { return };
-        let Some(output) = self.emu.as_mut().and_then(|emu| emu.nds.gl_output()) else { return };
+        let Some(output) = self.gl_output() else { return };
 
         if self.video.upscale == crate::upscale::Method::None || !screen.can_filter() {
             // So switching the filter off cannot leave one more filtered frame.
@@ -122,6 +120,16 @@ impl MelonEgui {
         }
     }
 
+    /// The OpenGL renderer's output texture, if it is the one installed. Only
+    /// asked under an OpenGL setting, whose frames run on this thread: the
+    /// software renderer's thread is never waited for just to learn it is not.
+    fn gl_output(&self) -> Option<melon_core_api::GlOutput> {
+        if !self.video.renderer.is_gl() {
+            return None;
+        }
+        self.with_emu(|emu| emu.nds.gl_output()).flatten()
+    }
+
     /// Lay the screens out in `area` and paint them, remembering where the
     /// bottom one landed for the next repaint's touch mapping.
     pub(crate) fn screens(&mut self, ui: &mut egui::Ui, area: Rect) {
@@ -130,7 +138,7 @@ impl MelonEgui {
 
         // OpenGL: the picture is a texture in eframe's own GL context, drawn
         // by a callback inside egui's painter.
-        if let Some(output) = self.emu.as_mut().and_then(|emu| emu.nds.gl_output())
+        if let Some(output) = self.gl_output()
             && let Some(screen) = self.gl_screen.clone()
         {
             let filter =

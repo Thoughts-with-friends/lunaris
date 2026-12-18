@@ -34,11 +34,12 @@ impl MelonEgui {
 
     /// Ask where to write the cart's backup memory.
     pub(crate) fn export_savefile(&mut self) {
-        let Some(emu) = &self.emu else {
+        let Some(console) = &self.emu else {
             return self.post_error(self.i18n().s(K::ExportNoCart));
         };
-        let name = emu
-            .rom_path
+        let name = console
+            .cart
+            .rom
             .file_stem()
             .map_or_else(|| "save".to_owned(), |stem| stem.to_string_lossy().into_owned());
         self.ask(
@@ -52,10 +53,10 @@ impl MelonEgui {
 
     /// Perform the export the dialog asked about.
     pub(crate) fn export_savefile_to(&mut self, path: &Path) {
-        let Some(emu) = self.emu.as_mut() else {
+        let Some(exported) = self.with_emu(|emu| emu.export_save_to(path)) else {
             return self.post_error(self.i18n().s(K::ExportNoCart));
         };
-        match emu.export_save_to(path) {
+        match exported {
             Ok(bytes) => self.post_ok(self.i18n().f(K::Exported, &[&path.display(), &bytes])),
             Err(e) => self.post_error(self.i18n().f(K::ExportFailed, &[&e])),
         }
@@ -85,7 +86,7 @@ impl MelonEgui {
         // that "worked" leaves a game with no save in it.
         let (raw, note) = raw_save(&data);
         let raw = raw.to_vec();
-        let wanted = self.emu.as_mut().map_or(0, |emu| emu.nds.save_memory().len());
+        let wanted = self.with_emu(|emu| emu.nds.save_memory().len()).unwrap_or(0);
         log::info!(
             "importing {}: {} bytes on disk, {} raw, cart holds {wanted}",
             path.display(),
@@ -96,8 +97,8 @@ impl MelonEgui {
             self.post_warn(self.i18n().s(note));
         }
 
-        let Some(emu) = self.emu.as_mut() else { return };
-        match emu.import_save(&raw) {
+        let Some(imported) = self.with_emu(|emu| emu.import_save(&raw)) else { return };
+        match imported {
             // Importing restarts the console, so nothing from before survives.
             Ok(()) => {
                 self.undo_state = None;
@@ -112,12 +113,13 @@ impl MelonEgui {
     /// A numbered slot writes straight away; "File..." asks first and lands in
     /// [`Self::write_state_to`] once the dialog is answered.
     pub(crate) fn save_state(&mut self, slot: Option<u8>) {
-        let Some(emu) = &mut self.emu else { return };
+        let Some(console) = &self.emu else { return };
         let Some(slot) = slot else {
             // Pre-filled with the cart's own name, so "File..." does not open
             // on an empty name box beside eight slots that are named for you.
-            let suggestion = emu
-                .rom_path
+            let suggestion = console
+                .cart
+                .rom
                 .file_stem()
                 .map_or_else(|| "state".to_owned(), |stem| stem.to_string_lossy().into_owned());
             let directory = self.dialog_dir("states");
@@ -129,13 +131,13 @@ impl MelonEgui {
                     .directory(directory),
             );
         };
-        let path = emu.state_path(slot);
+        let Some(path) = self.with_emu(|emu| emu.state_path(slot)) else { return };
         self.write_state_to(&path);
     }
 
     pub(crate) fn write_state_to(&mut self, path: &Path) {
-        let Some(emu) = &mut self.emu else { return };
-        match emu.save_state_to(path) {
+        let Some(saved) = self.with_emu(|emu| emu.save_state_to(path)) else { return };
+        match saved {
             Ok(bytes) => {
                 let mib = bytes as f64 / (1024.0 * 1024.0);
                 let size = format!("{mib:.1}");
@@ -147,7 +149,9 @@ impl MelonEgui {
 
     /// As [`Self::save_state`]: a slot acts at once, "File..." asks first.
     pub(crate) fn load_state(&mut self, slot: Option<u8>) {
-        let Some(emu) = &mut self.emu else { return };
+        if self.emu.is_none() {
+            return;
+        }
         let Some(slot) = slot else {
             return self.ask(
                 DialogPurpose::LoadState,
@@ -156,14 +160,14 @@ impl MelonEgui {
                     .directory(self.dialog_dir("states")),
             );
         };
-        let path = emu.state_path(slot);
+        let Some(path) = self.with_emu(|emu| emu.state_path(slot)) else { return };
         self.read_state_from(&path);
     }
 
     /// Load a state, keeping the previous one for "Undo state load".
     pub(crate) fn read_state_from(&mut self, path: &Path) {
-        let Some(emu) = &mut self.emu else { return };
-        match emu.load_state_from(path) {
+        let Some(loaded) = self.with_emu(|emu| emu.load_state_from(path)) else { return };
+        match loaded {
             Ok(before) => {
                 self.undo_state = before;
                 self.post_ok(self.i18n().f(K::StateLoaded, &[&path.display()]));
@@ -173,11 +177,14 @@ impl MelonEgui {
     }
 
     pub(crate) fn undo_state_load(&mut self) {
-        let Some(emu) = &mut self.emu else { return };
+        if self.emu.is_none() {
+            return;
+        }
         let Some(before) = self.undo_state.take() else {
             return;
         };
-        match emu.nds.load_state(&before) {
+        let Some(undone) = self.with_emu(|emu| emu.nds.load_state(&before)) else { return };
+        match undone {
             Ok(()) => self.post_ok(self.i18n().s(K::StateLoadUndone)),
             Err(e) => self.post_error(self.i18n().f(K::UndoFailed, &[&e])),
         }

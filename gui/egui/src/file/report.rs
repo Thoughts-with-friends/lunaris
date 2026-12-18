@@ -34,13 +34,13 @@ impl MelonEgui {
     /// Who stopped and why, which cart, and how far each console had got.
     fn report_header(&mut self, who: &str, note: &str) -> String {
         let mut report = format!("lunaris: {who} {note}\n");
-        if let Some(emu) = &mut self.emu {
+        if let Some(console) = &self.emu {
+            let frames = console.lock().nds.frame_count();
+            let info = &console.cart.info;
             let _ = write!(
                 report,
-                "cart: {} [{}]\nframes run: console 0 = {}",
-                emu.info.title,
-                emu.info.gamecode,
-                emu.nds.frame_count()
+                "cart: {} [{}]\nframes run: console 0 = {frames}",
+                info.title, info.gamecode
             );
         }
         for (id, frames) in self.guest_frames() {

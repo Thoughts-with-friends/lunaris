@@ -124,7 +124,7 @@ impl MelonEgui {
         if self.lan_pending.is_some() {
             return self.post_warn(self.i18n().s(K::LanAlreadyPending));
         }
-        let Some(rom) = self.emu.as_ref().map(|emu| emu.rom_path.clone()) else {
+        let Some(rom) = self.emu.as_ref().map(|console| console.cart.rom.clone()) else {
             return self.post_warn(self.i18n().s(K::LoadCartFirst));
         };
         let name = self.lan_player_name.clone();
@@ -208,7 +208,7 @@ impl MelonEgui {
         match booted {
             Ok((emu, session)) => {
                 let host = lock(&session).is_host();
-                self.emu = Some(emu);
+                self.emu = Some(Console::spawn(emu));
                 self.lan = Some(session);
                 self.reload_cheats(&rom);
                 self.resume_fresh();

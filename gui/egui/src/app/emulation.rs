@@ -1,4 +1,4 @@
-//! Running the first console once per repaint.
+//! Driving the first console once per repaint.
 //!
 //! # One repaint of [`MelonEgui::advance`]
 //!
@@ -6,17 +6,18 @@
 //!  1. poll_background   finished LAN / Remote Desktop connections, file dialogs
 //!  2. (client only)     show the host's picture, send our input → return
 //!  3. poll pads         gamepad state, speed-button clicks
-//!  4. frames_due        how many frames wall-clock time has earned
-//!                       (0 while paused, capped burst for --shot / unlimited)
-//!  5. sample_input      keyboard + pad keys, stylus, the second window's input
+//!  4. sample_input      keyboard + pad keys, stylus
+//!  5. drive_console     hand pace and input to the console's thread
 //!  6. apply_core_settings  renderer, screen mask, cheats — only on a change
-//!  7. run_frames        run the frames; stop early if the console stops
+//!  7. frames            software: what the console's thread ran (thread_frames)
+//!                       OpenGL / --shot: run them here (frames_due, run_frames)
 //!  8. after_frames      other consoles' notes, audio, picture upload
 //!  9. bookkeeping       FPS readout (1 s window), save flush (1 s)
 //! ```
 //!
-//! The pacing itself is two pure functions at the bottom ([`earn_frames`],
-//! [`catch_up_limit`]) so it can be tested without a console.
+//! Who runs the frames is decided in `console.rs`. The pacing itself is two
+//! pure functions at the bottom ([`earn_frames`], [`catch_up_limit`]) shared
+//! by both, so it can be tested without a console.
 
 use super::*;
 
@@ -56,13 +57,19 @@ impl MelonEgui {
                 .iter()
                 .any(|it| it.guest.is_some() && ctx.input_for(it.viewport(), |i| i.focused));
         let unfocused = self.pause_when_unfocused && !focused;
-        let due = self.frames_due(elapsed, unfocused);
         let (keys, touch) = self.sample_input(ctx, pad.keys);
+        // Handed down before the renderer is applied: switching to OpenGL
+        // takes the frames back to this thread first (see `console.rs`).
+        let threaded = self.threaded();
+        self.drive_console(threaded, unfocused, keys, touch);
         self.apply_core_settings();
 
         // The other consoles run on threads of their own; their input is
         // handed to them while their windows are drawn (`guest_view`).
-        let host_frame = self.emu.as_mut().map(|emu| emu.nds.frame_count());
+        // Read only when there is someone to tell: it waits for the frame the
+        // console's thread is on.
+        let host_frame =
+            if self.has_guest() { self.with_emu(|emu| emu.nds.frame_count()) } else { None };
         for guest in self.guests() {
             if let Some(host_frame) = host_frame {
                 guest.set_host_frame(host_frame);
@@ -70,8 +77,13 @@ impl MelonEgui {
             guest.set_paused(self.paused || unfocused);
         }
 
-        let (ran, stopped) = self.run_frames(due, keys, touch);
-        self.after_frames(ctx, frame, ran, stopped);
+        let (ran, stopped) = if threaded {
+            self.thread_frames()
+        } else {
+            let due = self.frames_due(elapsed, unfocused);
+            self.run_frames(due, keys, touch)
+        };
+        self.after_frames(ctx, frame, threaded, ran, stopped);
         self.report_fps(Duration::from_secs(1));
         self.flush_saves_periodically();
     }
@@ -118,6 +130,61 @@ impl MelonEgui {
         }
     }
 
+    /// Whether the first console's own thread runs its frames: not under
+    /// OpenGL, whose context belongs to this thread, and not for `--shot`,
+    /// which has to stop on an exact frame.
+    pub(crate) fn threaded(&self) -> bool {
+        self.shot.is_none() && !self.video.renderer.is_gl()
+    }
+
+    /// Tell the console's thread what this repaint decided: who runs the
+    /// frames, at what pace, with which input.
+    fn drive_console(
+        &mut self,
+        threaded: bool,
+        unfocused: bool,
+        keys: u32,
+        touch: Option<(u16, u16)>,
+    ) {
+        let control = Control {
+            threaded,
+            running: !self.paused && !unfocused,
+            speed: self.effective_speed(),
+            limit: self.limit_framerate,
+            audio_sync: self.audio_sync,
+            keys,
+            touch,
+            mic_static: self.mic_static,
+        };
+        let fill = self.audio.as_ref().map_or(0.0, crate::audio::Audio::fill);
+        let Some(console) = &self.emu else { return };
+        console.set_control(control);
+        console.set_fill(fill);
+        if threaded && std::mem::take(&mut self.step_pending) {
+            console.step();
+        }
+    }
+
+    /// What the console's thread ran since the last repaint, reported as
+    /// [`Self::run_frames`] reports its own.
+    fn thread_frames(&mut self) -> (u32, bool) {
+        let Some(console) = self.emu.as_mut() else { return (0, false) };
+        let ran = console.take_frames();
+        let stop = console.take_stop();
+        self.collect_guest_notes();
+        let stopped = stop.is_some();
+        if let Some(note) = stop {
+            self.report_stop(&note);
+        }
+        (ran, stopped)
+    }
+
+    /// Say that the first console stopped, and write a crash report.
+    fn report_stop(&mut self, note: &str) {
+        self.post_error(self.i18n().f(K::ConsoleNote, &[&note]));
+        self.write_crash_report("console 0", note);
+    }
+
     /// This repaint's buttons and stylus for the first console.
     ///
     /// While the Input dialog waits for a key, the press becomes a binding
@@ -162,9 +229,9 @@ impl MelonEgui {
         if self.applied_jit == Some(wanted) {
             return;
         }
-        let Some(emu) = &mut self.emu else { return };
-        emu.nds.set_jit_with(wanted.0, wanted.1);
-        self.applied_jit = Some(wanted);
+        if self.with_emu(|emu| emu.nds.set_jit_with(wanted.0, wanted.1)).is_some() {
+            self.applied_jit = Some(wanted);
+        }
     }
 
     /// Run `due` frames on the first console with this input.
@@ -172,25 +239,26 @@ impl MelonEgui {
     /// Returns how many ran and whether the console stopped (in which case the
     /// stop is reported and a crash report written).
     fn run_frames(&mut self, due: u32, keys: u32, touch: Option<(u16, u16)>) -> (u32, bool) {
-        let Some(emu) = self.emu.as_mut() else { return (0, false) };
-        emu.set_input(keys, touch);
-        emu.nds.set_mic_static(self.mic_static);
-
-        let mut ran = 0;
-        let mut stop_note = None;
-        for _ in 0..due {
-            if let Err(note) = emu.run_frame_checked() {
-                stop_note = Some(note);
-                break;
+        let mic_static = self.mic_static;
+        let Some((ran, stop_note)) = self.with_emu(|emu| {
+            emu.set_input(keys, touch);
+            emu.nds.set_mic_static(mic_static);
+            let mut ran = 0;
+            for _ in 0..due {
+                if let Err(note) = emu.run_frame_checked() {
+                    return (ran, Some(note));
+                }
+                ran += 1;
             }
-            ran += 1;
-        }
+            (ran, None)
+        }) else {
+            return (0, false);
+        };
 
         self.collect_guest_notes();
         let stopped = stop_note.is_some();
         if let Some(note) = stop_note {
-            self.post_error(self.i18n().f(K::ConsoleNote, &[&note]));
-            self.write_crash_report("console 0", &note);
+            self.report_stop(&note);
         }
         (ran, stopped)
     }
@@ -237,10 +305,13 @@ impl MelonEgui {
         &mut self,
         ctx: &egui::Context,
         frame: &eframe::Frame,
+        threaded: bool,
         ran: u32,
         stopped: bool,
     ) {
-        if ran > 0 {
+        if threaded {
+            self.play_thread_audio();
+        } else if ran > 0 {
             self.drain_audio();
         }
         self.fps_frames += ran;
@@ -261,9 +332,7 @@ impl MelonEgui {
             return;
         }
         self.last_save_flush = Instant::now();
-        if let Some(emu) = &self.emu {
-            emu.flush_save();
-        }
+        self.with_emu(|emu| emu.flush_save());
         for guest in self.guests() {
             guest.send(crate::guest::Command::FlushSave);
         }
@@ -297,15 +366,19 @@ impl MelonEgui {
         if self.applied_renderer == Some(wanted) {
             return;
         }
-        let Some(emu) = &mut self.emu else { return };
-        let installed = Renderer::from_core(emu.nds.set_render_settings(wanted));
-        // The compute renderer builds its shaders on demand; without this the
-        // first frames come out empty. Bounded, so a driver that never reports
-        // done cannot hang the window.
-        let mut compiled = 0;
-        while emu.nds.gl_shader_compile_step().is_some() && compiled < SHADER_COMPILE_LIMIT {
-            compiled += 1;
-        }
+        let Some(installed) = self.with_emu(|emu| {
+            let installed = Renderer::from_core(emu.nds.set_render_settings(wanted));
+            // The compute renderer builds its shaders on demand; without this
+            // the first frames come out empty. Bounded, so a driver that never
+            // reports done cannot hang the window.
+            let mut compiled = 0;
+            while emu.nds.gl_shader_compile_step().is_some() && compiled < SHADER_COMPILE_LIMIT {
+                compiled += 1;
+            }
+            installed
+        }) else {
+            return;
+        };
 
         self.applied_renderer = Some(wanted);
         if installed.is_gl() {
@@ -345,19 +418,32 @@ impl MelonEgui {
         if self.applied_render == Some(wanted) {
             return;
         }
-        if let Some(emu) = &mut self.emu {
+        let applied = self.with_emu(|emu| {
             emu.nds.set_render(wanted.0);
             emu.nds.set_displayed_screens(wanted.1);
+        });
+        if applied.is_some() {
             self.applied_render = Some(wanted);
         }
     }
 
     /// Move whatever the SPU produced into the output ring.
     pub(crate) fn drain_audio(&mut self) {
-        let (Ok(audio), Some(emu)) = (&mut self.audio, &mut self.emu) else {
+        let (Ok(audio), Some(console)) = (&mut self.audio, &self.emu) else {
             return;
         };
-        let samples = emu.drain_audio(usize::MAX);
+        let samples = console.lock().drain_audio(usize::MAX);
+        if !samples.is_empty() {
+            audio.push(&samples);
+        }
+    }
+
+    /// Play what the console's thread drained since the last repaint.
+    fn play_thread_audio(&mut self) {
+        let (Ok(audio), Some(console)) = (&mut self.audio, &self.emu) else {
+            return;
+        };
+        let samples = console.take_audio();
         if !samples.is_empty() {
             audio.push(&samples);
         }

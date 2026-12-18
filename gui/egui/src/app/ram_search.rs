@@ -22,22 +22,24 @@ impl MelonEgui {
     /// Read the value at `addr` at the search's current width.
     pub fn ram_read(&mut self, addr: u32) -> u32 {
         let width = self.ram_search.width;
-        self.emu.as_mut().map_or(0, |emu| read(emu, width, addr))
+        self.with_emu(|emu| read(emu, width, addr)).unwrap_or(0)
     }
 
     /// Scan the whole of main RAM for the value, replacing any previous results.
     pub fn ram_first_scan(&mut self) {
         let Some(needle) = self.ram_search.parse_needle() else { return };
         let width = self.ram_search.width;
-        let Some(emu) = &mut self.emu else { return };
-
-        let len = emu.nds.main_ram().len();
-        let stride = width.size();
-        let hits: Vec<u32> = (0..len.saturating_sub(stride - 1))
-            .step_by(stride)
-            .map(|offset| MAIN_RAM_BASE + offset as u32)
-            .filter(|&addr| read(emu, width, addr) == needle)
-            .collect();
+        let Some(hits) = self.with_emu(|emu| {
+            let len = emu.nds.main_ram().len();
+            let stride = width.size();
+            (0..len.saturating_sub(stride - 1))
+                .step_by(stride)
+                .map(|offset| MAIN_RAM_BASE + offset as u32)
+                .filter(|&addr| read(emu, width, addr) == needle)
+                .collect::<Vec<u32>>()
+        }) else {
+            return;
+        };
         let found = hits.len();
         self.ram_search.hits = hits;
         self.post(self.i18n().f(K::RamSearchFound, &[&found, &needle]));
@@ -47,10 +49,12 @@ impl MelonEgui {
     pub fn ram_narrow(&mut self) {
         let Some(needle) = self.ram_search.parse_needle() else { return };
         let width = self.ram_search.width;
-        let Some(emu) = &mut self.emu else { return };
+        let Some(console) = &self.emu else { return };
 
         let before = self.ram_search.hits.len();
-        self.ram_search.hits.retain(|&addr| read(emu, width, addr) == needle);
+        let mut emu = console.lock();
+        self.ram_search.hits.retain(|&addr| read(&mut emu, width, addr) == needle);
+        drop(emu);
         let after = self.ram_search.hits.len();
         self.post(self.i18n().f(K::RamSearchNarrowed, &[&before, &after]));
     }

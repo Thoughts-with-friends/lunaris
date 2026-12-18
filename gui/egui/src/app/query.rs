@@ -44,9 +44,15 @@ impl MelonEgui {
     //
     // Everything below asks `active_instance` which console that is, so the
     // panes and chips are the same code in every window. The first console is
-    // `self.emu`, called directly; the others run on threads of their own, so
-    // they are read from what they last published and driven by queued
-    // commands.
+    // `self.emu`, locked for each call (see `console.rs`); the others run on
+    // threads of their own, so they are read from what they last published and
+    // driven by queued commands.
+
+    /// Run `f` on the first console, waiting for its thread to finish the
+    /// frame it is on. `None` without a cart.
+    pub(crate) fn with_emu<R>(&self, f: impl FnOnce(&mut Emu) -> R) -> Option<R> {
+        self.emu.as_ref().map(|console| f(&mut console.lock()))
+    }
 
     /// Whether the console this window drives is running a cart.
     pub fn is_loaded(&self) -> bool {
@@ -97,11 +103,10 @@ impl MelonEgui {
         }
         self.emu.as_ref().map_or_else(
             || self.i18n().s(K::None),
-            |emu| {
-                emu.rom_path.file_name().map_or_else(
-                    || emu.rom_path.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                )
+            |console| {
+                let rom = &console.cart.rom;
+                rom.file_name()
+                    .map_or_else(|| rom.display().to_string(), |n| n.to_string_lossy().into_owned())
             },
         )
     }
@@ -117,17 +122,14 @@ impl MelonEgui {
         if self.drives_guest() {
             return self.current_guest().map(crate::guest::Guest::power);
         }
-        let emu = self.emu.as_mut()?;
-        Some((emu.nds.lid_closed(), emu.nds.battery_okay()))
+        self.with_emu(|emu| (emu.nds.lid_closed(), emu.nds.battery_okay()))
     }
 
     pub fn set_lid_closed(&mut self, closed: bool) {
         if self.drives_guest() {
             return self.command_guest(self.active_instance, crate::guest::Command::SetLid(closed));
         }
-        if let Some(emu) = &mut self.emu {
-            emu.nds.set_lid_closed(closed);
-        }
+        self.with_emu(|emu| emu.nds.set_lid_closed(closed));
     }
 
     pub fn set_battery_okay(&mut self, okay: bool) {
@@ -135,9 +137,7 @@ impl MelonEgui {
             return self
                 .command_guest(self.active_instance, crate::guest::Command::SetBattery(okay));
         }
-        if let Some(emu) = &mut self.emu {
-            emu.nds.set_battery_okay(okay);
-        }
+        self.with_emu(|emu| emu.nds.set_battery_okay(okay));
     }
 
     /// The ROM info pane's rows: what each is called, and its value.
@@ -146,8 +146,8 @@ impl MelonEgui {
             let cart = self.current_guest()?.cart()?;
             (cart.info, cart.rom)
         } else {
-            let emu = self.emu.as_ref()?;
-            (emu.info.clone(), emu.rom_path.clone())
+            let cart = &self.emu.as_ref()?.cart;
+            (cart.info.clone(), cart.rom.clone())
         };
         Some(vec![
             (K::InfoTitle, info.title),
@@ -167,7 +167,11 @@ impl MelonEgui {
                 .and_then(|cart| cart.state_paths.get(index).cloned())
                 .is_some_and(|path| path.exists());
         }
-        self.emu.as_ref().is_some_and(|emu| emu.state_path(slot).exists())
+        let index = usize::from(slot.saturating_sub(1));
+        self.emu
+            .as_ref()
+            .and_then(|console| console.cart.state_paths.get(index))
+            .is_some_and(|path| path.exists())
     }
 
     pub const fn can_undo_state_load(&self) -> bool {
@@ -238,9 +242,8 @@ impl MelonEgui {
     pub fn apply_clock(&mut self) {
         let clock = self.clock;
         let tr = self.translations.get(&self.language);
-        match &mut self.emu {
-            Some(emu) => {
-                emu.set_clock(clock);
+        match self.with_emu(|emu| emu.set_clock(clock)) {
+            Some(()) => {
                 let when = format!(
                     "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
                     clock.year, clock.month, clock.day, clock.hour, clock.minute, clock.second

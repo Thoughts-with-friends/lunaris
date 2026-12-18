@@ -97,7 +97,7 @@ impl MelonEgui {
             }
             return self.post(self.i18n().s(K::SecondConsoleClosed));
         };
-        let Some(rom) = self.emu.as_ref().map(|emu| emu.rom_path.clone()) else {
+        let Some(rom) = self.emu.as_ref().map(|console| console.cart.rom.clone()) else {
             return self.post_warn(self.i18n().s(K::LoadCartFirst));
         };
         let cart = match self.guest_cart(id, &rom) {
@@ -111,7 +111,7 @@ impl MelonEgui {
         };
         // melonDS starts a wifi clock at `frames * 16716`, so a console booted
         // mid-session must start from the first console's frame count.
-        let start_frame = self.emu.as_mut().map_or(0, |host| host.nds.frame_count());
+        let start_frame = self.with_emu(|host| host.nds.frame_count()).unwrap_or(0);
         let stream = if id == REMOTE_INSTANCE { self.remote_host.clone() } else { None };
         let streamed = stream.is_some();
         if !streamed {

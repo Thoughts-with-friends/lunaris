@@ -67,7 +67,7 @@ impl MelonEgui {
                 .current_guest()
                 .map(|guest| Settings::redirect(Some(&dir), &guest.rom, "mch"));
         }
-        self.emu.as_ref().map(|emu| Self::cheat_path(&emu.rom_path))
+        self.emu.as_ref().map(|console| Self::cheat_path(&console.cart.rom))
     }
 
     /// Show `index` in the editor, loading its three boxes from the code it
@@ -229,8 +229,8 @@ impl MelonEgui {
             if let Some(guest) = self.current_guest() {
                 guest.send(crate::guest::Command::SetCheats(guest.rom.clone(), installed));
             }
-        } else if let Some(emu) = &mut self.emu {
-            emu.nds.set_cheats(&installed);
+        } else {
+            self.with_emu(|emu| emu.nds.set_cheats(&installed));
         }
         self.applied_cheats = Some(wanted);
     }

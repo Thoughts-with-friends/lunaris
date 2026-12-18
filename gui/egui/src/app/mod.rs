@@ -21,6 +21,7 @@
 //! |---------------------|----------------------------------------------------|
 //! | `boot.rs`           | construction, settings load/save                   |
 //! | `emulation.rs`      | pacing and running the first console               |
+//! | `console.rs`        | the first console's own thread                     |
 //! | `commands.rs`       | menu [`Action`] → work, per kind of window         |
 //! | `instance.rs`       | per-instance state, swapped in for its window      |
 //! | `instances.rs`      | opening/closing the other consoles                 |
@@ -61,6 +62,7 @@ pub(crate) use crate::{
 
 mod boot;
 mod commands;
+mod console;
 mod emulation;
 mod instance;
 mod instances;
@@ -71,6 +73,7 @@ mod ram_search;
 mod remote_session;
 mod worker;
 
+pub(crate) use console::{Console, Control};
 pub(crate) use gl_screen::FULL_CLIP;
 pub(crate) use instance::Instance;
 pub(crate) use instances::REMOTE_INSTANCE;
@@ -217,7 +220,8 @@ pub fn default_window_size() -> [f32; 2] {
 }
 
 pub struct MelonEgui {
-    pub(crate) emu: Option<Emu>,
+    /// The first console, on a thread of its own (see `console.rs`).
+    pub(crate) emu: Option<Console>,
 
     /// Every language's strings, read once at startup.
     pub translations: crate::i18n::Translations,
