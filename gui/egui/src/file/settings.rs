@@ -74,8 +74,31 @@ pub struct Settings {
     /// Which key and which pad button each DS button answers to. Defaults to
     /// melonDS's own map; see [`crate::bindings`].
     pub bindings: crate::bindings::Bindings,
+    /// Whether the keyboard drives the console. Off keeps the key map, so it
+    /// can be switched back without setting it up again.
+    pub keyboard_enabled: bool,
+    /// Whether a game controller drives the console, likewise.
+    pub pad_enabled: bool,
+    /// Which controller drives this instance's console.
+    pub pad: crate::pad::PadChoice,
+    /// Where this instance's sound goes.
+    pub audio_output: AudioOutput,
 
     pub window: crate::app::WindowConfig,
+}
+
+/// Where an instance's sound goes.
+#[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioOutput {
+    /// Whatever the system's default output is.
+    #[default]
+    Default,
+    /// The output device with this name, as `lunaris_audio::output_devices`
+    /// lists it.
+    Device(String),
+    /// No sound at all.
+    Off,
 }
 
 /// What the guest join box holds before anyone has typed in it: this machine,
@@ -115,6 +138,10 @@ impl Default for Settings {
             lan_max_players: 16,
             remote: ::remote::Tuning::default(),
             bindings: crate::bindings::Bindings::default(),
+            keyboard_enabled: true,
+            pad_enabled: true,
+            pad: crate::pad::PadChoice::Auto,
+            audio_output: AudioOutput::Default,
             window: crate::app::WindowConfig::default(),
         }
     }

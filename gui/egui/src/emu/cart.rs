@@ -1,6 +1,7 @@
 //! What a cart says about itself, and why a console stopped.
 
 /// What the cart header says about itself, for the ROM info pane.
+#[derive(Clone, Debug)]
 pub struct CartInfo {
     /// The 12-byte game title, trimmed of its padding.
     pub title: String,

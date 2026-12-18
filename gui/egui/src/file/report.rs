@@ -43,8 +43,8 @@ impl MelonEgui {
                 emu.nds.frame_count()
             );
         }
-        if let Some(guest) = &self.guest {
-            let _ = write!(report, ", second instance = {}", guest.frame_count());
+        for (id, frames) in self.guest_frames() {
+            let _ = write!(report, ", instance {id} = {frames}");
         }
         report.push('\n');
         report

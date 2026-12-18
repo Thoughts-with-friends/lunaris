@@ -154,7 +154,7 @@ impl MelonEgui {
         let mut action = None;
         let mut changed = false;
 
-        if chip(ui, "instance1", FAINT).clicked() {
+        if chip(ui, format!("instance{}", self.active_instance), FAINT).clicked() {
             action = Some(Action::OpenDirectory);
         }
         if chip(ui, crate::backend::CORE_CHIP, ACCENT_2).clicked() {

@@ -1,8 +1,9 @@
-//! The second console: opening it, closing it, and giving it orders.
+//! The other consoles (instance 2 onwards): opening them, closing them, and
+//! giving them orders.
 //!
 //! # Launch ([`MelonEgui::launch_instance`])
 //!
-//! 1. Use only the second console's save directory, or a private remote session.
+//! 1. Use only that instance's own save directory, or a private remote session.
 //! 2. Start it at the first console's frame count — the wifi clock's epoch —
 //!    so the two read each other's traffic as current.
 //! 3. Spawn it on its own thread ([`crate::guest::Guest::spawn`]), on seat 1
@@ -12,32 +13,38 @@
 use super::*;
 
 impl MelonEgui {
-    /// Hand a command to the second console, if there is one.
-    pub fn command_guest(&mut self, command: crate::guest::Command) {
-        match &self.guest {
+    /// Hand a command to the console of instance `id`, if it runs.
+    pub fn command_guest(&mut self, id: u32, command: crate::guest::Command) {
+        match self.guest_of(id) {
             Some(guest) => guest.send(command),
             None => self.post_warn(self.i18n().s(K::NoSecondConsole)),
         }
     }
 
-    /// Close the second console, if one is open.
-    pub(crate) fn close_guest(&mut self) {
-        self.guest_generation = self.guest_generation.wrapping_add(1);
-        self.guest = None;
-        self.guest_textures = None;
-        self.guest_touch = None;
+    /// Close the console of instance `id`, if it runs.
+    pub(crate) fn close_guest(&mut self, id: u32) {
+        if let Some(instance) = self.instance_mut(id) {
+            instance.close();
+        }
     }
 
-    fn guest_cart(&self, rom: &Path) -> Result<crate::guest::Cart, String> {
+    /// The cart instance `id` boots `rom` as: its own save and state
+    /// directories (which must not be the first console's), its own name.
+    fn guest_cart(&self, id: u32, rom: &Path) -> Result<crate::guest::Cart, String> {
         use crate::file::settings::instance_data_dir;
-        let profile = &self.instance2_settings;
-        let remote = self.remote_host.is_some();
+        let Some(profile) = self.instance(id).map(|instance| &instance.settings) else {
+            return Err(self.i18n().s(K::NoSecondConsole));
+        };
+        // Remote Desktop streams instance 2, whose saves stay in a private
+        // session directory.
+        let remote = self.remote_host.is_some() && id == REMOTE_INSTANCE;
         let (save_dir, state_dir) = if remote {
             let dir = crate::remote_save::session_dir().map_err(|e| e.to_string())?;
             (dir.clone(), dir)
         } else {
-            let save = profile.save_dir.clone().unwrap_or_else(|| instance_data_dir(2, "saves"));
-            let state = profile.state_dir.clone().unwrap_or_else(|| instance_data_dir(2, "states"));
+            let save = profile.save_dir.clone().unwrap_or_else(|| instance_data_dir(id, "saves"));
+            let state =
+                profile.state_dir.clone().unwrap_or_else(|| instance_data_dir(id, "states"));
             for (dir, first) in [(&save, self.save_dir.as_ref()), (&state, self.state_dir.as_ref())]
             {
                 std::fs::create_dir_all(dir)
@@ -60,18 +67,19 @@ impl MelonEgui {
             state_dir,
             username: profile.username.clone(),
             cheats_enabled: !remote && profile.cheats_enabled,
+            instance: id,
         })
     }
 
-    pub(crate) fn open_guest_rom(&mut self, rom: &Path) {
-        if self.guest.is_none() {
+    pub(crate) fn open_guest_rom(&mut self, id: u32, rom: &Path) {
+        if self.guest_of(id).is_none() {
             return;
         }
-        match self.guest_cart(rom) {
-            Ok(cart) if self.remote_host.is_some() => {
+        match self.guest_cart(id, rom) {
+            Ok(cart) if self.remote_host.is_some() && id == REMOTE_INSTANCE => {
                 self.set_rom_switch(crate::guest::RomSwitch::Selected(cart))
             }
-            Ok(cart) => self.command_guest(crate::guest::Command::OpenRom(cart)),
+            Ok(cart) => self.command_guest(id, crate::guest::Command::OpenRom(cart)),
             Err(e) => {
                 self.set_rom_switch(crate::guest::RomSwitch::Declined);
                 self.post_error(e);
@@ -79,17 +87,20 @@ impl MelonEgui {
         }
     }
 
-    /// Open a second console on the same cart and airwaves — or close it if
-    /// one is open. (melonDS launches a second process for this.)
+    /// Open another console on the same cart and airwaves, in the first free
+    /// instance — or, with every instance running, close the last one.
+    /// (melonDS launches a further process for this.)
     pub(crate) fn launch_instance(&mut self) {
-        if self.guest.is_some() {
-            self.close_guest();
+        let Some(id) = self.instances.iter().find(|it| it.guest.is_none()).map(|it| it.id) else {
+            if let Some(last) = self.instances.last().map(|it| it.id) {
+                self.close_guest(last);
+            }
             return self.post(self.i18n().s(K::SecondConsoleClosed));
-        }
+        };
         let Some(rom) = self.emu.as_ref().map(|emu| emu.rom_path.clone()) else {
             return self.post_warn(self.i18n().s(K::LoadCartFirst));
         };
-        let cart = match self.guest_cart(&rom) {
+        let cart = match self.guest_cart(id, &rom) {
             Ok(cart) => cart,
             Err(e) => {
                 if self.remote_host.is_some() {
@@ -101,13 +112,18 @@ impl MelonEgui {
         // melonDS starts a wifi clock at `frames * 16716`, so a console booted
         // mid-session must start from the first console's frame count.
         let start_frame = self.emu.as_mut().map_or(0, |host| host.nds.frame_count());
-        let stream = self.remote_host.clone();
+        let stream = if id == REMOTE_INSTANCE { self.remote_host.clone() } else { None };
         let streamed = stream.is_some();
         if !streamed {
-            self.load_guest_cheats(&rom);
+            self.load_instance_cheats(id, &rom);
         }
-        self.guest =
-            Some(crate::guest::Guest::spawn(cart, self.airwaves.client(1), start_frame, stream));
+        // Seat `id - 1`: the first console has seat 0.
+        let seat = self.airwaves.client(usize::try_from(id.saturating_sub(1)).unwrap_or(1));
+        let guest = crate::guest::Guest::spawn(cart, seat, start_frame, stream);
+        if let Some(instance) = self.instance_mut(id) {
+            instance.fps_window = (start_frame, Instant::now());
+            instance.guest = Some(guest);
+        }
         let said = if streamed { K::SecondConsoleStreamed } else { K::SecondConsoleLaunched };
         self.post(self.i18n().s(said));
     }
@@ -122,3 +138,6 @@ impl MelonEgui {
         self.reveal(&crate::file::settings::instance_dir(instance));
     }
 }
+
+/// The instance Remote Desktop streams to the remote player.
+pub(crate) const REMOTE_INSTANCE: u32 = 2;

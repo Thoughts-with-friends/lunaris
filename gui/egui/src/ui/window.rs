@@ -1,102 +1,116 @@
 //! The windows beside the main one, the `--shot` capture, and remembering the
 //! main window's position.
 //!
-//! # The second console's window ([`MelonEgui::guest_view`])
+//! # The other consoles' windows ([`MelonEgui::guest_view`])
 //!
-//! It has its own `instance2/settings.json` (view, language, theme...), yet it
-//! is drawn by the same `MelonEgui`. So each repaint:
+//! Each has its own `instanceN/settings.json` (view, language, theme,
+//! controls, sound...), yet is drawn by the same `MelonEgui` and the same
+//! panes. So each repaint, for each instance with a console (see
+//! [`crate::app::Instance`]):
 //!
 //! ```text
-//!  1. swap instance 2's settings in       (apply_runtime_settings(.., 2))
-//!  2. upload its newest picture
-//!  3. draw its viewport: menu bar, screens, panes; read its close button
-//!  4. save instance 2's settings if they changed, swap instance 1's back
-//!  5. act on its menu click                (apply_to_guest)
+//!  1. enter_instance        its settings and per-instance state in place
+//!  2. play its sound, upload its newest picture
+//!  3. draw its viewport: menu bar, status bar, screens, panes; hand its
+//!     input to its thread; read its close button
+//!  4. leave_instance        saved if changed, the first console's back
+//!  5. act on its menu click (apply_to_guest)
 //! ```
 
 use crate::app::*;
 
 impl MelonEgui {
-    /// Keys and touch for the second console, read from *its* viewport's input
-    /// (egui keeps one per viewport, so one keypress cannot drive both).
-    pub(crate) fn sample_guest_input(&self, ctx: &egui::Context) -> (u32, Option<(u16, u16)>) {
-        if self.guest.is_none() {
-            return (0, None);
+    /// Keys and touch for the console in place, read from *its* viewport's
+    /// input (egui keeps one per viewport, so one keypress cannot drive two
+    /// consoles), with its own bindings and controller. Runs inside its
+    /// viewport's pass, so the input is this pass's rather than the previous
+    /// one's.
+    fn send_guest_input(&mut self, ctx: &egui::Context, touch: Option<(u16, u16)>) {
+        self.poll_rebind(ctx);
+        let pad = self.pad_sample();
+        let keys = self.held_keys(ctx, pad.keys);
+        if let Some(guest) = self.current_guest() {
+            guest.set_input(keys, touch);
         }
-        let keys = ctx.input_for(guest_viewport_id(), |i| self.bindings.key_mask(i));
-        (keys, self.guest_touch)
     }
 
-    /// The second console's window: its own screens, menu, panes and input.
+    /// Every other console's window: its own screens, menu, panes and input.
     pub(crate) fn guest_view(&mut self, ctx: &egui::Context) {
-        if self.guest.is_none() {
-            return;
+        self.measure_instance_fps();
+        for index in 0..self.instances.len() {
+            self.instance_view(ctx, index);
         }
-        // The first console's settings as they are in effect, its game's own
-        // included; and that game set aside while the second console's settings
-        // are in, so nothing drawn there reads or saves it.
-        let host_settings = self.runtime_settings();
-        let game = self.game.take();
-        self.swap_guest_cheats();
-        self.apply_runtime_settings(&self.instance2_settings.clone(), 2);
-        if let Some([top, bottom]) = self.guest.as_ref().and_then(crate::guest::Guest::take_screens)
-        {
+    }
+
+    /// Instance `index`'s window, if its console runs.
+    fn instance_view(&mut self, ctx: &egui::Context, index: usize) {
+        let Some((id, true)) = self.instances.get(index).map(|it| (it.id, it.guest.is_some()))
+        else {
+            return;
+        };
+        // The first console's game and cheats are set aside with the rest of
+        // its state, so nothing drawn here reads or saves them.
+        let host_settings = self.enter_instance(index);
+        self.play_instance_audio();
+        let screens = self.current_guest().and_then(crate::guest::Guest::take_screens);
+        if let (Some([top, bottom]), Some(instance)) = (screens, self.instances.get_mut(index)) {
             let (video, view) = (self.video, self.view);
             upload_screens(
                 ctx,
-                &mut self.guest_textures,
-                ["guest-top", "guest-bottom"],
+                &mut instance.textures,
+                [&format!("instance{id}-top"), &format!("instance{id}-bottom")],
                 [&top, &bottom],
                 &video,
                 &view,
             );
         }
-        let mut shown =
-            self.guest_textures.clone().map(|textures| self.show_guest_window(ctx, textures));
+        let textures = self.instances.get(index).and_then(|it| it.textures.clone());
+        let mut shown = textures.map(|textures| self.show_guest_window(ctx, index, textures));
         // Settings belong to the viewport that opened them. Dispatch while
-        // instance 2's runtime settings are still installed.
+        // this instance's runtime settings are still installed.
         if let Some((action, _)) = &mut shown
             && matches!(action, Some(Action::OpenSettings | Action::TogglePane(_)))
             && let Some(action) = action.take()
         {
-            self.apply_to_guest(action);
+            self.apply_to_guest(id, action);
         }
-        if self.remote_host.is_none() {
+        if self.remote_host.is_none() || id != REMOTE_INSTANCE {
             self.apply_cheats();
         }
-        self.swap_guest_cheats();
-        self.store_guest_settings();
-        self.apply_runtime_settings(&host_settings, 1);
-        self.game = game;
+        self.leave_instance(index, &host_settings);
 
         let Some((action, closed)) = shown else { return };
         ctx.set_zoom_factor(self.ui_scale);
         self.set_theme(ctx, self.dark_theme);
-        // Routed to the *second* console (it used to drive the first one).
+        // Routed to *this* console (it used to drive the first one).
         if let Some(action) = action {
-            self.apply_to_guest(action);
+            self.apply_to_guest(id, action);
         }
         if closed {
-            if self.remote_host.is_some() {
+            if self.remote_host.is_some() && id == REMOTE_INSTANCE {
                 self.stop_remote();
             } else {
-                self.close_guest();
+                self.close_guest(id);
             }
         }
     }
 
-    /// Draw the second console's viewport. Returns its menu click (if any) and
-    /// whether its close button was pressed.
+    /// Draw instance `index`'s viewport. Returns its menu or status-bar click
+    /// (if any) and whether its close button was pressed.
     fn show_guest_window(
         &mut self,
         ctx: &egui::Context,
+        index: usize,
         textures: [TextureHandle; 2],
     ) -> (Option<Action>, bool) {
+        let Some(viewport) = self.instances.get(index).map(Instance::viewport) else {
+            return (None, false);
+        };
         let view = self.resolved_view();
         let builder = egui::ViewportBuilder::default()
             .with_title(format!(
                 "{} — {}",
-                self.i18n().t(crate::i18n::I18nKey::Instance2Title),
+                self.i18n().f(crate::i18n::I18nKey::InstanceTitle, &[&self.active_instance]),
                 self.cart_label()
             ))
             .with_inner_size(default_window_size())
@@ -105,14 +119,25 @@ impl MelonEgui {
             .with_drag_and_drop(false);
 
         let (mut action, mut closed) = (None, false);
-        ctx.show_viewport_immediate(guest_viewport_id(), builder, |ui, _class| {
+        ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
             let ctx = &ui.ctx().clone();
             ctx.set_zoom_factor(self.ui_scale);
             self.set_theme(ctx, self.dark_theme);
-            egui::Panel::top("guest-menu").show(ui, |ui| action = menu::bar(self, ui));
+            egui::Panel::top("instance-menu").show(ui, |ui| action = menu::bar(self, ui));
+            egui::Panel::bottom("instance-status")
+                .exact_size(crate::ui::status::STATUS_HEIGHT)
+                .show(ui, |ui| {
+                    if let Some(clicked) = self.status_bar(ui) {
+                        action = Some(clicked);
+                    }
+                });
             let bottom = screen_panel(ui, &view, &textures).bottom;
             super::screen::register_touch(ui, bottom);
-            self.guest_touch = super::screen::screen_touch(ctx, view.rotation);
+            let touch = super::screen::screen_touch(ctx, view.rotation);
+            if let Some(instance) = self.instances.get_mut(index) {
+                instance.touch = touch;
+            }
+            self.send_guest_input(ctx, touch);
             panes::show(self, ctx);
             // Resizing must use *this* viewport's context, or the wrong window
             // would resize.
@@ -123,18 +148,6 @@ impl MelonEgui {
             closed = ctx.input(|i| i.viewport().close_requested());
         });
         (action, closed)
-    }
-
-    /// Write `instance2/settings.json` when what it would hold has changed
-    /// (and once when the window opens), rather than on every repaint.
-    fn store_guest_settings(&mut self) {
-        let updated = self.settings();
-        let json = serde_json::to_string(&updated).unwrap_or_default();
-        if json != self.instance2_saved {
-            updated.save_for(2);
-            self.instance2_saved = json;
-        }
-        self.instance2_settings = updated;
     }
 
     /// A second window showing the *same* console (melonDS's "Open new

@@ -35,6 +35,7 @@ pub(crate) fn perform_commands(
                         *stepping = 0;
                         if let Ok(mut output) = shared.output.lock() {
                             output.opened = Some(cart.rom.clone());
+                            output.cart = Some(CartStatus::of(emu));
                         }
                         shared.say(Note::new(K::RomLoaded, &[&cart.rom.display()]));
                     }
@@ -104,6 +105,8 @@ pub(crate) fn perform_commands(
             }
             Command::FlushSave => emu.flush_save(),
             Command::SetClock(clock) => emu.set_clock(clock),
+            Command::SetLid(closed) => emu.nds.set_lid_closed(closed),
+            Command::SetBattery(okay) => emu.nds.set_battery_okay(okay),
             Command::Stop => {
                 emu.flush_save();
                 finish(shared, Note::new(K::GuestStoppedByUser, &[]));

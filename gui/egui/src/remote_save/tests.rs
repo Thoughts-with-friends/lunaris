@@ -176,6 +176,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
             state_dir: dir.clone(),
             username: "Test".into(),
             cheats_enabled: false,
+            instance: 2,
         },
         air.client(1),
         0,
@@ -207,6 +208,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
                         state_dir: second_dir.clone(),
                         username: "Guest".into(),
                         cheats_enabled: false,
+                        instance: 2,
                     });
                 }
             }

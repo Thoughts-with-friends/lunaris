@@ -19,6 +19,15 @@
 //!
 //! An unknown name is dropped rather than refused, leaving that button
 //! unbound — a file from a newer version must not stop the emulator starting.
+//!
+//! # Sticks
+//!
+//! Each DS button may also answer to one direction of either analog stick
+//! (`"LeftStickY+"` is the left stick pushed up). Out of the box the left stick
+//! is the D-pad and the right stick is free, but both are bound like anything
+//! else. A file written before sticks were bindable has no `axis` at all, and
+//! reads as those defaults rather than as "unbound", so nobody's stick stops
+//! working on upgrade.
 
 use melon_core_api::keys;
 
@@ -119,6 +128,17 @@ impl DsInput {
         }
     }
 
+    /// The default stick direction: the left stick is the D-pad.
+    fn default_axis(self) -> Option<&'static str> {
+        match self {
+            Self::Up => Some("LeftStickY+"),
+            Self::Down => Some("LeftStickY-"),
+            Self::Left => Some("LeftStickX-"),
+            Self::Right => Some("LeftStickX+"),
+            _ => None,
+        }
+    }
+
     /// The default pad button.
     ///
     /// The face buttons go by **position**, not by label: the DS's A is its
@@ -143,7 +163,7 @@ impl DsInput {
     }
 }
 
-/// What one DS button is bound to. Either half may be unbound.
+/// What one DS button is bound to. Any part may be unbound.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -152,6 +172,19 @@ pub struct Binding {
     pub key: Option<String>,
     /// A `gilrs::Button` by the name in [`PAD_BUTTONS`].
     pub button: Option<String>,
+    /// A stick direction by the name in [`STICK_DIRECTIONS`]. A file without
+    /// the field reads as [`AXIS_UNREAD`], which [`Bindings`] then turns into
+    /// the default; see the module's Sticks note.
+    #[serde(default = "axis_unread")]
+    pub axis: Option<String>,
+}
+
+/// What an `axis` missing from the file reads as, before [`Bindings`] puts
+/// the default in its place. Not a name any stick direction has.
+const AXIS_UNREAD: &str = "?";
+
+fn axis_unread() -> Option<String> {
+    Some(AXIS_UNREAD.to_owned())
 }
 
 impl Binding {
@@ -166,15 +199,36 @@ impl Binding {
     pub fn button(&self) -> Option<gilrs::Button> {
         self.button.as_deref().and_then(button_from_name)
     }
+
+    /// The stick direction this is bound to, if the name still means
+    /// something.
+    #[must_use]
+    pub fn axis(&self) -> Option<StickDirection> {
+        self.axis.as_deref().and_then(axis_from_name)
+    }
 }
 
 /// The whole map, one entry per DS button.
 ///
 /// A `Vec` of pairs rather than a map keyed by [`DsInput`]: it keeps the JSON
 /// in the dialog's order, which is what makes a hand-edited file readable.
-#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(transparent)]
 pub struct Bindings(Vec<(DsInput, Binding)>);
+
+impl<'de> serde::Deserialize<'de> for Bindings {
+    /// As written, except that an `axis` the file does not mention becomes
+    /// that button's default stick direction.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut entries = Vec::<(DsInput, Binding)>::deserialize(deserializer)?;
+        for (input, binding) in &mut entries {
+            if binding.axis.as_deref() == Some(AXIS_UNREAD) {
+                binding.axis = input.default_axis().map(str::to_owned);
+            }
+        }
+        Ok(Self(entries))
+    }
+}
 
 impl Default for Bindings {
     /// melonDS's defaults.
@@ -188,6 +242,7 @@ impl Default for Bindings {
                         Binding {
                             key: Some(input.default_key().name().to_owned()),
                             button: Some(button_name(input.default_button()).to_owned()),
+                            axis: input.default_axis().map(str::to_owned),
                         },
                     )
                 })
@@ -248,21 +303,44 @@ impl Bindings {
         self.set(input, binding);
     }
 
-    /// Leave `input` with no key, or no pad button.
+    /// Bind `input`'s stick direction, taking it off whatever else had it.
+    pub fn bind_axis(&mut self, input: DsInput, direction: StickDirection) {
+        for (other, binding) in &mut self.0 {
+            if *other != input && binding.axis() == Some(direction) {
+                binding.axis = None;
+            }
+        }
+        let mut binding = self.get(input);
+        binding.axis = Some(direction.name().to_owned());
+        self.set(input, binding);
+    }
+
+    /// Leave `input` with no key, no pad button, or no stick direction.
     pub fn clear(&mut self, input: DsInput, device: Device) {
         let mut binding = self.get(input);
         match device {
             Device::Keyboard => binding.key = None,
             Device::Pad => binding.button = None,
+            Device::Stick => binding.axis = None,
         }
         self.set(input, binding);
     }
 
-    /// The DS key mask the keyboard is holding.
+    /// The DS key mask the keyboard is holding, plus any key pressed during
+    /// this pass even if it was already let go: a tap shorter than a repaint
+    /// otherwise never reaches the console (the keyboard's version of
+    /// [`crate::pad`]'s Latency note).
     #[must_use]
     pub fn key_mask(&self, input: &egui::InputState) -> u32 {
+        let tapped = |key: egui::Key| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key { key: k, pressed: true, .. } if *k == key)
+            })
+        };
         self.entries()
-            .filter(|(_, binding)| binding.key().is_some_and(|key| input.key_down(key)))
+            .filter(|(_, binding)| {
+                binding.key().is_some_and(|key| input.key_down(key) || tapped(key))
+            })
             .fold(0, |mask, (it, _)| mask | it.bit())
     }
 
@@ -285,20 +363,88 @@ impl Bindings {
         self.button_bit(button) != 0
     }
 
-    /// The DS key mask one pad is holding.
+    /// The DS key mask one pad is holding, its buttons and its sticks.
     #[must_use]
     pub fn pad_mask(&self, pad: &gilrs::Gamepad<'_>) -> u32 {
         self.entries()
-            .filter(|(_, binding)| binding.button().is_some_and(|b| pad.is_pressed(b)))
+            .filter(|(_, binding)| {
+                binding.button().is_some_and(|b| pad.is_pressed(b))
+                    || binding.axis().is_some_and(|axis| axis.held(pad))
+            })
             .fold(0, |mask, (it, _)| mask | it.bit())
     }
 }
 
-/// Which half of a binding is being edited.
+/// Which part of a binding is being edited.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Device {
     Keyboard,
     Pad,
+    Stick,
+}
+
+/// Past this, a stick counts as pushed that way. Generous, because what it
+/// stands in for is a switch — an eighth of a push registering as "left" would
+/// make menus unusable.
+pub const STICK_THRESHOLD: f32 = 0.5;
+
+/// One direction of one stick: an axis and which end of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StickDirection {
+    pub axis: gilrs::Axis,
+    /// Whether the positive end (right, or up).
+    pub positive: bool,
+}
+
+impl StickDirection {
+    /// Whether `pad` is pushing this way, past [`STICK_THRESHOLD`].
+    #[must_use]
+    pub fn held(self, pad: &gilrs::Gamepad<'_>) -> bool {
+        let value = pad.value(self.axis);
+        if self.positive { value >= STICK_THRESHOLD } else { value <= -STICK_THRESHOLD }
+    }
+
+    /// What the Controls page shows: which stick, and an arrow.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        let right = matches!(self.axis, gilrs::Axis::RightStickX | gilrs::Axis::RightStickY);
+        let vertical = matches!(self.axis, gilrs::Axis::LeftStickY | gilrs::Axis::RightStickY);
+        match (right, vertical, self.positive) {
+            (false, true, true) => "L-Stick ↑",
+            (false, true, false) => "L-Stick ↓",
+            (false, false, false) => "L-Stick ←",
+            (false, false, true) => "L-Stick →",
+            (true, true, true) => "R-Stick ↑",
+            (true, true, false) => "R-Stick ↓",
+            (true, false, false) => "R-Stick ←",
+            (true, false, true) => "R-Stick →",
+        }
+    }
+
+    /// The name it is stored under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        STICK_DIRECTIONS.iter().find(|(it, _)| *it == self).map_or("Unknown", |(_, name)| *name)
+    }
+}
+
+/// Every stick direction the dialog offers, and the name it is stored under.
+/// Up is the positive end of a `Y` axis, as gilrs reports it.
+pub const STICK_DIRECTIONS: &[(StickDirection, &str)] = &[
+    (StickDirection { axis: gilrs::Axis::LeftStickY, positive: true }, "LeftStickY+"),
+    (StickDirection { axis: gilrs::Axis::LeftStickY, positive: false }, "LeftStickY-"),
+    (StickDirection { axis: gilrs::Axis::LeftStickX, positive: false }, "LeftStickX-"),
+    (StickDirection { axis: gilrs::Axis::LeftStickX, positive: true }, "LeftStickX+"),
+    (StickDirection { axis: gilrs::Axis::RightStickY, positive: true }, "RightStickY+"),
+    (StickDirection { axis: gilrs::Axis::RightStickY, positive: false }, "RightStickY-"),
+    (StickDirection { axis: gilrs::Axis::RightStickX, positive: false }, "RightStickX-"),
+    (StickDirection { axis: gilrs::Axis::RightStickX, positive: true }, "RightStickX+"),
+];
+
+/// The stick direction a stored name means, or nothing.
+#[must_use]
+pub fn axis_from_name(name: &str) -> Option<StickDirection> {
+    STICK_DIRECTIONS.iter().find(|(_, it)| *it == name).map(|(direction, _)| *direction)
 }
 
 /// Every pad button the dialog offers, and the name it is stored under.
@@ -340,7 +486,10 @@ pub fn button_from_name(name: &str) -> Option<gilrs::Button> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Binding, Bindings, Device, DsInput, PAD_BUTTONS, button_from_name, button_name};
+    use super::{
+        Binding, Bindings, Device, DsInput, PAD_BUTTONS, STICK_DIRECTIONS, axis_from_name,
+        button_from_name, button_name,
+    };
 
     /// The event-latched half of pad input: a press that has already ended has
     /// to reach the same bit `pad_mask` would have produced for it while held.
@@ -440,6 +589,45 @@ mod tests {
         assert!(binding.key().is_none() && binding.button().is_none());
         // And a button the file omits entirely.
         assert_eq!(bindings.get(DsInput::Start), Binding::default());
+    }
+
+    /// A file from before sticks were bindable has no `axis`; the left stick
+    /// must keep driving the D-pad rather than go dead on upgrade.
+    #[test]
+    fn a_file_without_sticks_reads_as_the_default_sticks() {
+        let json = r#"[["up", {"key": "W", "button": "DPadUp"}], ["a", {"key": "X"}]]"#;
+        let bindings: Bindings = serde_json::from_str(json).expect("readable");
+        assert_eq!(bindings.get(DsInput::Up).axis.as_deref(), Some("LeftStickY+"));
+        assert_eq!(bindings.get(DsInput::A).axis, None, "A has no default direction");
+        // A stick deliberately unbound stays unbound.
+        let json = r#"[["up", {"key": "W", "axis": null}]]"#;
+        let bindings: Bindings = serde_json::from_str(json).expect("readable");
+        assert_eq!(bindings.get(DsInput::Up).axis, None);
+    }
+
+    #[test]
+    fn binding_a_stick_direction_takes_it_off_whatever_had_it() {
+        let mut bindings = Bindings::default();
+        let up = axis_from_name("LeftStickY+").expect("offered");
+        bindings.bind_axis(DsInput::X, up);
+        assert_eq!(bindings.get(DsInput::X).axis(), Some(up));
+        assert_eq!(bindings.get(DsInput::Up).axis, None);
+        bindings.clear(DsInput::X, Device::Stick);
+        assert_eq!(bindings.get(DsInput::X).axis, None);
+        assert_eq!(bindings.get(DsInput::X).button.as_deref(), Some("North"));
+    }
+
+    #[test]
+    fn every_offered_stick_direction_round_trips() {
+        for (direction, name) in STICK_DIRECTIONS {
+            assert_eq!(direction.name(), *name);
+            assert_eq!(axis_from_name(name), Some(*direction));
+        }
+        let right = Bindings::default();
+        assert!(
+            right.entries().all(|(_, b)| !b.axis.unwrap_or_default().starts_with("Right")),
+            "the right stick is free out of the box"
+        );
     }
 
     #[test]

@@ -30,6 +30,9 @@ impl MelonEgui {
             crate::bindings::Device::Pad => {
                 self.pads.first_pressed().map(|b| self.bindings.bind_button(input, b)).is_some()
             }
+            crate::bindings::Device::Stick => {
+                self.pads.first_pushed().map(|d| self.bindings.bind_axis(input, d)).is_some()
+            }
         };
         if bound {
             self.listening = None;
@@ -37,22 +40,40 @@ impl MelonEgui {
         }
     }
 
+    // -- the console this window drives -----------------------------------
+    //
+    // Everything below asks `active_instance` which console that is, so the
+    // panes and chips are the same code in every window. The first console is
+    // `self.emu`, called directly; the others run on threads of their own, so
+    // they are read from what they last published and driven by queued
+    // commands.
+
+    /// Whether the console this window drives is running a cart.
     pub fn is_loaded(&self) -> bool {
-        self.emu.is_some()
+        if self.drives_guest() { self.current_guest().is_some() } else { self.emu.is_some() }
+    }
+
+    /// Whether the window being drawn is another console's than the first.
+    pub(crate) const fn drives_guest(&self) -> bool {
+        self.active_instance != 1
     }
 
     pub const fn is_paused(&self) -> bool {
         self.paused
     }
 
-    /// The second console's frame count, or `None` without one. A number that
-    /// keeps climbing shows the pair really runs concurrently.
-    pub fn guest_frames(&self) -> Option<u32> {
-        self.guest.as_ref().map(crate::guest::Guest::frame_count)
+    /// Each other running console's id and frame count. Numbers that keep
+    /// climbing show the consoles really run concurrently.
+    pub fn guest_frames(&self) -> Vec<(u32, u32)> {
+        self.instances
+            .iter()
+            .filter_map(|it| it.guest.as_ref().map(|guest| (it.id, guest.frame_count())))
+            .collect()
     }
 
-    pub const fn has_guest(&self) -> bool {
-        self.guest.is_some()
+    /// Whether any console runs beside the first.
+    pub fn has_guest(&self) -> bool {
+        self.guests().next().is_some()
     }
 
     pub fn recent_roms(&self) -> &[PathBuf] {
@@ -69,8 +90,8 @@ impl MelonEgui {
 
     /// What melonDS shows next to "DS slot:".
     pub fn cart_label(&self) -> String {
-        if self.active_instance == 2
-            && let Some(guest) = &self.guest
+        if self.drives_guest()
+            && let Some(guest) = self.current_guest()
         {
             return guest.rom.file_name().unwrap_or_default().to_string_lossy().into_owned();
         }
@@ -85,25 +106,35 @@ impl MelonEgui {
         )
     }
 
-    /// The game controllers the last repaint saw, for the Input pane.
-    pub fn connected_pads(&self) -> &[String] {
-        self.pads.connected()
+    /// The game controllers the last repaint saw, for the Controls page.
+    pub fn connected_pads(&self) -> Vec<String> {
+        self.pads.connected().map(str::to_owned).collect()
     }
 
     /// `(lid closed, battery okay)` read from the core, or `None` without a
     /// cart. Read rather than mirrored, so a cart's own changes show.
     pub fn power_state(&mut self) -> Option<(bool, bool)> {
+        if self.drives_guest() {
+            return self.current_guest().map(crate::guest::Guest::power);
+        }
         let emu = self.emu.as_mut()?;
         Some((emu.nds.lid_closed(), emu.nds.battery_okay()))
     }
 
     pub fn set_lid_closed(&mut self, closed: bool) {
+        if self.drives_guest() {
+            return self.command_guest(self.active_instance, crate::guest::Command::SetLid(closed));
+        }
         if let Some(emu) = &mut self.emu {
             emu.nds.set_lid_closed(closed);
         }
     }
 
     pub fn set_battery_okay(&mut self, okay: bool) {
+        if self.drives_guest() {
+            return self
+                .command_guest(self.active_instance, crate::guest::Command::SetBattery(okay));
+        }
         if let Some(emu) = &mut self.emu {
             emu.nds.set_battery_okay(okay);
         }
@@ -111,17 +142,31 @@ impl MelonEgui {
 
     /// The ROM info pane's rows: what each is called, and its value.
     pub fn cart_info(&self) -> Option<Vec<(K, String)>> {
-        let emu = self.emu.as_ref()?;
+        let (info, rom) = if self.drives_guest() {
+            let cart = self.current_guest()?.cart()?;
+            (cart.info, cart.rom)
+        } else {
+            let emu = self.emu.as_ref()?;
+            (emu.info.clone(), emu.rom_path.clone())
+        };
         Some(vec![
-            (K::InfoTitle, emu.info.title.clone()),
-            (K::InfoGameCode, emu.info.gamecode.clone()),
-            (K::InfoMakerCode, emu.info.maker.clone()),
-            (K::InfoRomSize, format!("{:.1} MiB", emu.info.size as f64 / (1024.0 * 1024.0))),
-            (K::InfoFile, emu.rom_path.display().to_string()),
+            (K::InfoTitle, info.title),
+            (K::InfoGameCode, info.gamecode),
+            (K::InfoMakerCode, info.maker),
+            (K::InfoRomSize, format!("{:.1} MiB", info.size as f64 / (1024.0 * 1024.0))),
+            (K::InfoFile, rom.display().to_string()),
         ])
     }
 
     pub fn state_slot_exists(&self, slot: u8) -> bool {
+        if self.drives_guest() {
+            let index = usize::from(slot.saturating_sub(1));
+            return self
+                .current_guest()
+                .and_then(crate::guest::Guest::cart)
+                .and_then(|cart| cart.state_paths.get(index).cloned())
+                .is_some_and(|path| path.exists());
+        }
         self.emu.as_ref().is_some_and(|emu| emu.state_path(slot).exists())
     }
 
@@ -145,11 +190,12 @@ impl MelonEgui {
         self.audio.is_ok()
     }
 
-    pub fn volume(&self) -> f32 {
-        self.audio.as_ref().map_or(1.0, |audio| audio.volume)
+    pub const fn volume(&self) -> f32 {
+        self.volume_level
     }
 
     pub fn set_volume(&mut self, volume: f32) {
+        self.volume_level = volume;
         if let Ok(audio) = &mut self.audio {
             audio.volume = volume;
         }
@@ -203,10 +249,10 @@ impl MelonEgui {
             }
             None => self.clock_note = Notice::new(Severity::Warn, tr.s(K::NoCartLoaded)),
         }
-        // Both consoles, always: two carts that disagree about the date behave
+        // Every console, always: two carts that disagree about the date behave
         // differently in any game that checks it, and on a link that is a
         // desync waiting to happen.
-        if let Some(guest) = &self.guest {
+        for guest in self.guests() {
             guest.send(crate::guest::Command::SetClock(clock));
         }
     }

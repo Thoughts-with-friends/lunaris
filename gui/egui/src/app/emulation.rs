@@ -11,7 +11,7 @@
 //!  5. sample_input      keyboard + pad keys, stylus, the second window's input
 //!  6. apply_core_settings  renderer, screen mask, cheats — only on a change
 //!  7. run_frames        run the frames; stop early if the console stops
-//!  8. after_frames      second console's notes, audio, picture upload
+//!  8. after_frames      other consoles' notes, audio, picture upload
 //!  9. bookkeeping       FPS readout (1 s window), save flush (1 s)
 //! ```
 //!
@@ -36,8 +36,11 @@ impl MelonEgui {
         }
 
         // Pumped even without a cart: gilrs only notices a pad being plugged
-        // in while its queue is drained, and the Input pane lists pads anyway.
-        let pad = self.pads.poll(&self.bindings);
+        // in while its queue is drained, and the Controls page lists pads
+        // anyway. Polled once for both consoles; each takes its own pad.
+        self.pads.poll();
+        self.ensure_audio();
+        let pad = self.pad_sample();
         for _ in 0..pad.speed_clicks {
             self.cycle_speed();
         }
@@ -46,18 +49,24 @@ impl MelonEgui {
         }
 
         // melonDS's "pause when unfocused": state kept, frames not advanced.
-        let unfocused = self.pause_when_unfocused && !ctx.input(|i| i.focused);
+        // Either console's window having the focus counts.
+        let focused = ctx.input(|i| i.focused)
+            || self
+                .instances
+                .iter()
+                .any(|it| it.guest.is_some() && ctx.input_for(it.viewport(), |i| i.focused));
+        let unfocused = self.pause_when_unfocused && !focused;
         let due = self.frames_due(elapsed, unfocused);
         let (keys, touch) = self.sample_input(ctx, pad.keys);
-        let (guest_keys, guest_touch) = self.sample_guest_input(ctx);
         self.apply_core_settings();
 
-        // The second console runs on its own thread; it only gets its input.
-        if let Some(guest) = &self.guest {
-            if let Some(emu) = &mut self.emu {
-                guest.set_host_frame(emu.nds.frame_count());
+        // The other consoles run on threads of their own; their input is
+        // handed to them while their windows are drawn (`guest_view`).
+        let host_frame = self.emu.as_mut().map(|emu| emu.nds.frame_count());
+        for guest in self.guests() {
+            if let Some(host_frame) = host_frame {
+                guest.set_host_frame(host_frame);
             }
-            guest.set_input(guest_keys, guest_touch);
             guest.set_paused(self.paused || unfocused);
         }
 
@@ -118,13 +127,24 @@ impl MelonEgui {
         (self.held_keys(ctx, pad_keys), self.sample_touch(ctx))
     }
 
-    /// The keyboard's DS key mask merged with the pads', or 0 while rebinding.
+    /// This console's controller, if it has one and it is switched on.
+    pub(crate) fn pad_sample(&self) -> crate::pad::PadSample {
+        if self.pad_enabled {
+            self.pads.sample(&self.pad_choice, self.active_instance, &self.bindings)
+        } else {
+            crate::pad::PadSample::default()
+        }
+    }
+
+    /// The keyboard's DS key mask merged with the pad's, or 0 while
+    /// rebinding. Either is left out while switched off in Controls.
     pub(crate) fn held_keys(&self, ctx: &egui::Context, pad_keys: u32) -> u32 {
         if self.listening.is_some() {
-            0
-        } else {
-            ctx.input(|i| self.bindings.key_mask(i)) | pad_keys
+            return 0;
         }
+        let keys = if self.keyboard_enabled { ctx.input(|i| self.bindings.key_mask(i)) } else { 0 };
+        let pad = if self.pad_enabled { pad_keys } else { 0 };
+        keys | pad
     }
 
     /// Push every setting the core holds a copy of, each only when it changed.
@@ -174,29 +194,40 @@ impl MelonEgui {
         (ran, stopped)
     }
 
-    /// Report what the second console's thread said, and close it once it has
-    /// stopped for good.
+    /// Report what the other consoles' threads said, and close each once it
+    /// has stopped for good.
     fn collect_guest_notes(&mut self) {
-        if let Some(guest) = self.guest.as_mut()
-            && let Some(rom) = guest.output.lock().ok().and_then(|mut out| out.opened.take())
-        {
+        let ids: Vec<u32> = self.instances.iter().map(|it| it.id).collect();
+        for id in ids {
+            self.collect_notes_of(id);
+        }
+    }
+
+    fn collect_notes_of(&mut self, id: u32) {
+        let streamed = self.remote_host.is_some();
+        let Some(instance) = self.instance_mut(id) else { return };
+        let Some(guest) = instance.guest.as_mut() else { return };
+        let opened = guest.output.lock().ok().and_then(|mut out| out.opened.take());
+        if let Some(rom) = opened {
             guest.rom.clone_from(&rom);
-            if self.remote_host.is_none() {
-                self.instance2_settings.push_recent(&rom);
-                self.instance2_settings.save_for(2);
-                self.load_guest_cheats(&rom);
+            if !streamed {
+                instance.settings.push_recent(&rom);
+                instance.settings.save_for(id);
+                self.load_instance_cheats(id, &rom);
             }
         }
-        let finished = |app: &Self| app.guest.as_ref().is_some_and(crate::guest::Guest::finished);
-        if let Some(note) = self.guest.as_ref().and_then(crate::guest::Guest::take_note) {
-            self.post_warn(self.i18n().f(K::SecondConsoleNote, &[&note.render(self.i18n())]));
-            if finished(self) {
+        let Some(guest) = self.guest_of(id) else { return };
+        let finished = guest.finished();
+        if let Some(note) = guest.take_note() {
+            let said = self.i18n().f(K::InstanceNote, &[&id, &note.render(self.i18n())]);
+            self.post_warn(said);
+            if finished {
                 // The report is a diagnostic file, kept in English.
-                self.write_crash_report("second instance", &note.english());
+                self.write_crash_report(&format!("instance {id}"), &note.english());
             }
         }
-        if finished(self) {
-            self.close_guest();
+        if finished {
+            self.close_guest(id);
         }
     }
 
@@ -232,7 +263,7 @@ impl MelonEgui {
         if let Some(emu) = &self.emu {
             emu.flush_save();
         }
-        if let Some(guest) = &self.guest {
+        for guest in self.guests() {
             guest.send(crate::guest::Command::FlushSave);
         }
     }
@@ -341,7 +372,7 @@ impl MelonEgui {
     /// Whether the speed is held at real time (so the UI can say why).
     #[must_use]
     pub fn speed_locked(&self) -> bool {
-        self.lan.is_some() || self.guest.is_some()
+        self.lan.is_some() || self.has_guest()
     }
 
     /// Step to the next speed (the pad's left-stick click) and announce it.

@@ -56,14 +56,17 @@ fn air_status(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     let tr = app.i18n();
     ui.heading(tr.t(K::Status));
-    match app.guest_frames() {
-        // The second console runs on a thread of its own, so this climbing is
-        // what says the pair is running *concurrently* -- which is what makes
-        // a wireless round's reply arrive while the host is still asking for
-        // it. See `crate::guest`.
-        Some(frames) => ui.label(tr.f(K::SecondConsoleRunning, &[&frames])),
-        None => ui.label(tr.t(K::NoSecondConsoleHint)),
-    };
+    // The other consoles run on threads of their own, so these climbing is
+    // what says they run *concurrently* with this one -- which is what makes a
+    // wireless round's reply arrive while the host is still asking for it. See
+    // `crate::guest`.
+    let frames = app.guest_frames();
+    if frames.is_empty() {
+        ui.label(tr.t(K::NoSecondConsoleHint));
+    }
+    for (id, frames) in frames {
+        ui.label(tr.f(K::InstanceRunning, &[&id, &frames]));
+    }
     if live.is_empty() {
         ui.label(tr.t(K::NobodyOnAir));
     } else if cmds == 0 {

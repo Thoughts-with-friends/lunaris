@@ -314,7 +314,7 @@ i18n_keys! {
 
     // -- OSD messages: the console ----------------------------------------------
     ConsoleNote => "console {0}",
-    SecondConsoleNote => "second instance: {0}",
+    InstanceNote => "instance {0}: {1}",
     CoreStopped => "core stopped",
     RendererNowSoftwareThreaded => "renderer: software, threaded",
     RendererNowSoftware => "renderer: software",
@@ -346,7 +346,7 @@ i18n_keys! {
     GuestSaveDirFailed => "Cannot create the second console's folder {0}: {1}",
     GuestDirectoryConflict => "Choose a separate folder for the second console: {0}",
     DsUsername => "DS username",
-    GuestUsername => "Second DS username",
+    InstanceUsername => "Instance {0} DS username",
     UsernameHint => "Up to 10 UTF-16 units. Takes effect on reset or next boot. Does not rename a saved character.",
     FollowMainLanguage => "Use the first window’s language",
     RequestRom => "Request a ROM change…",
@@ -546,16 +546,41 @@ i18n_keys! {
     Controllers => "Controllers",
     NoControllers => "None connected. A pad is picked up as soon as it is plugged in.",
     StickExplained =>
-        "The left stick always steers, whatever the D-pad is bound to: a stick is an axis and \
-        the D-pad is four switches, and many pads report their D-pad as that axis anyway. \
-        Pad and keyboard are merged, so either works at any time.",
+        "Out of the box the left stick is the D-pad and the right stick is free; bind either \
+        stick's directions to any button. Keyboard and controller are merged, so either works \
+        at any time, unless switched off above.",
+    InputDevices => "Devices",
+    UseKeyboard => "Use the keyboard",
+    UseController => "Use a controller",
+    PadNone => "None",
+    PadAuto => "Automatic: controller #{0} ({1})",
+    PadNoneConnected => "none connected",
+    NotConnected => "{0} (not connected)",
+    Redetect => "Detect again",
+    NoControllerSupport => "No controller support on this system: {0}",
+    ButtonsSection => "Buttons",
+    ControllerButton => "Controller button",
+    Stick => "Stick",
+
+    // -- Settings sections ----------------------------------------------------------
+    NamesSection => "Names",
+    PacingSection => "Pacing",
+    ConsoleSection => "Console",
+    WindowSection => "Window",
+    AudioOutputSection => "Output",
+    AudioDevice => "Device",
+    AudioDefaultDevice => "System default",
+    AudioOffChoice => "Off (no sound)",
+    AudioOff => "sound is off for this console",
+    Refresh => "Refresh",
+    Microphone => "Microphone",
 
     // -- Window titles ----------------------------------------------------------
     CheatCodesTitle => "Cheat codes",
     CrashTitle => "Why the console stopped",
     PreferencesTitle => "Preferences",
     AboutTitle => "About lunaris",
-    Instance2Title => "lunaris - instance 2",
+    InstanceTitle => "lunaris - instance {0}",
     SecondViewTitle => "lunaris - second view",
 
     // -- Power / Date and time / ROM info / Stop report ---------------------------
@@ -667,7 +692,7 @@ i18n_keys! {
 
     // -- Wireless status --------------------------------------------------------------
     Status => "Status",
-    SecondConsoleRunning => "Second console: running, frame {0}",
+    InstanceRunning => "Instance {0}: running, frame {1}",
     NoSecondConsoleHint => "No second console. Multiplayer ▸ Launch new instance.",
     NobodyOnAir =>
         "No console is on the air yet. A cart only joins when it opens its wireless menu, so \

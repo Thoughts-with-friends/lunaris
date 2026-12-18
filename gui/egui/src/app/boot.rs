@@ -2,7 +2,7 @@
 //!
 //! # Startup ([`MelonEgui::new`], called once by eframe)
 //!
-//! 1. Load `instance1/settings.json` and `instance2/settings.json`.
+//! 1. Load `instance1/settings.json`, and each other instance's own.
 //! 2. Build the state from them (the sound device opens on its own thread).
 //! 3. `--renderer` overrides the saved renderer for this run only.
 //! 4. Bind OpenGL to eframe's context and build the blitter (`init_gl`).
@@ -26,7 +26,6 @@ impl MelonEgui {
         launch_second: bool,
     ) -> Self {
         let settings = Settings::load();
-        let instance2_settings = Settings::load_for(2);
         let now = Instant::now();
         let mut app = Self {
             emu: None,
@@ -62,10 +61,17 @@ impl MelonEgui {
             crash_report: None,
             font_fallback: None,
             pads: crate::pad::Pads::new(),
-            // Opened here rather than lazily: `CreationContext` already runs
-            // after winit has taken the UI thread, and `Audio::spawn` puts the
-            // device on a thread of its own regardless.
-            audio: Audio::spawn(),
+            keyboard_enabled: settings.keyboard_enabled,
+            pad_enabled: settings.pad_enabled,
+            pad_choice: settings.pad.clone(),
+            // Opened below by `ensure_audio`, once the strings it reports in
+            // can be looked up. `CreationContext` already runs after winit has
+            // taken the UI thread, and the device gets a thread of its own
+            // regardless.
+            audio: Err(String::new()),
+            audio_output: settings.audio_output.clone(),
+            audio_opened: None,
+            volume_level: settings.volume,
             audio_sync: settings.audio_sync,
             pause_when_unfocused: false,
             confirm_on_quit: false,
@@ -92,9 +98,7 @@ impl MelonEgui {
             game: None,
             second_window: false,
             airwaves: Airwaves::new(),
-            guest: None,
-            guest_generation: 0,
-            guest_cheats: Default::default(),
+            instances: (2..=crate::file::settings::INSTANCE_COUNT).map(Instance::load).collect(),
             lan_pending: None,
             lan_rom: None,
             lan: None,
@@ -126,10 +130,6 @@ impl MelonEgui {
             // Filled in below, once the strings can be looked up.
             lan_status: Notice::default(),
             lan_room: String::new(),
-            instance2_settings,
-            instance2_saved: String::new(),
-            guest_textures: None,
-            guest_touch: None,
             screens_live: [true, true],
             frame_debt: 0.0,
             last_tick: now,
@@ -144,9 +144,7 @@ impl MelonEgui {
             shot_capture: None,
             window: crate::app::WindowConfig::default(),
         };
-        if let Ok(audio) = &mut app.audio {
-            audio.volume = settings.volume;
-        }
+        app.ensure_audio();
         if let Some((renderer, scale)) = renderer {
             app.video.renderer = renderer;
             app.video.internal_scale = scale;
@@ -158,9 +156,6 @@ impl MelonEgui {
         app.lan_status = Notice::quiet(Severity::Info, app.i18n().s(K::LanStatusOffline));
         app.lan_room = app.i18n().s(K::LanNoRoom);
         app.report_translation_problems();
-        // Logged at startup because a missing sound card is otherwise only
-        // visible if the user opens Settings ▸ Audio.
-        log::info!("{}", app.audio_status().text);
         // Before the theme, so the first frame drawn already has it: a ROM
         // title in kana is otherwise a row of boxes until something else
         // rebuilds the font atlas.
@@ -265,6 +260,10 @@ impl MelonEgui {
             lan_max_players: self.lan_max_players,
             remote: self.remote_tuning,
             bindings: self.bindings.clone(),
+            keyboard_enabled: self.keyboard_enabled,
+            pad_enabled: self.pad_enabled,
+            pad: self.pad_choice.clone(),
+            audio_output: self.audio_output.clone(),
             window: self.window.clone(),
         }
     }
@@ -300,6 +299,11 @@ impl MelonEgui {
         self.lan_max_players = settings.lan_max_players;
         self.remote_tuning = settings.remote;
         self.bindings = settings.bindings.clone();
+        self.keyboard_enabled = settings.keyboard_enabled;
+        self.pad_enabled = settings.pad_enabled;
+        self.pad_choice = settings.pad.clone();
+        self.audio_output = settings.audio_output.clone();
+        self.volume_level = settings.volume;
         if instance == 1 || !settings.follow_main_language {
             self.set_language(&settings.language);
         }

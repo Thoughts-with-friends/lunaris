@@ -11,9 +11,10 @@
 
 use crate::app::*;
 
-/// The second console's window. A stable id, so the viewport survives repaints.
-pub(crate) fn guest_viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("lunaris-instance-2")
+/// Instance `instance`'s window. A stable id, so the viewport survives
+/// repaints.
+pub(crate) fn instance_viewport_id(instance: u32) -> egui::ViewportId {
+    egui::ViewportId::from_hash_of(("lunaris-instance", instance))
 }
 
 /// Paint one screen into `rect`, rotated.

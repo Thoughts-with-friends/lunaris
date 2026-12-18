@@ -7,14 +7,18 @@
 //!
 //! # What it maps to
 //!
-//! Whatever [`crate::bindings`] says, which starts as melonDS's own map and is
-//! editable in `Settings ▸ Controls`. The one thing not in that map is
-//! the left stick: it stands in for the D-pad unconditionally, because a cart
-//! cannot tell the two apart and nobody wants to bind a stick to four
-//! directions by hand.
+//! Whatever [`crate::bindings`] says, which starts as melonDS's own map (and the
+//! left stick as the D-pad) and is editable in `Settings ▸ Controls`.
+//!
+//! # Which pad drives which console
+//!
+//! Each instance picks one ([`PadChoice`]): none, a pad by name, or "auto" —
+//! the Nth connected pad for instance N, so two pads drive two consoles with no
+//! setup. A pad plugged in after startup is seen on the next poll; one the
+//! platform missed is picked up by [`Pads::redetect`].
 //!
 //! Input is *merged* with the keyboard rather than replacing it: a key and a
-//! button held together are one press, and neither has to be chosen up front.
+//! button held together are one press.
 //!
 //! # Latency
 //!
@@ -29,23 +33,33 @@
 //! very first frame after it happened whatever its length, and a button that
 //! was down for one microsecond still counts for one emulated frame.
 
-use melon_core_api::keys;
-
-use crate::bindings::Bindings;
+use crate::bindings::{Bindings, PAD_BUTTONS, STICK_DIRECTIONS, StickDirection};
 
 /// The pad button that steps the emulation speed: the left stick's click.
 ///
 /// Not part of [`crate::bindings`] and not a DS button, so it is free unless
-/// the user has deliberately bound it -- [`Pads::poll`] checks, and leaves it
+/// the user has deliberately bound it -- [`Pads::sample`] checks, and leaves it
 /// alone when they have.
 pub const SPEED_BUTTON: gilrs::Button = gilrs::Button::LeftThumb;
 
-/// One repaint's worth of controller input.
+/// Which pad an instance reads.
+#[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadChoice {
+    /// No pad: the keyboard only.
+    None,
+    /// The Nth connected pad for instance N.
+    #[default]
+    Auto,
+    /// The pad with this label, as [`Pads::connected`] lists it.
+    Named(String),
+}
+
+/// One repaint's worth of controller input for one instance.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct PadSample {
-    /// The DS key mask every connected pad is holding between them, plus
-    /// anything pressed and released since the last poll (active-high, see
-    /// [`melon_core_api::keys`]).
+    /// The DS key mask the pad is holding, plus anything pressed and released
+    /// since the last poll (active-high, see [`melon_core_api::keys`]).
     pub keys: u32,
     /// How many times [`SPEED_BUTTON`] was clicked since the last poll.
     ///
@@ -55,120 +69,165 @@ pub struct PadSample {
     pub speed_clicks: u32,
 }
 
-/// Past this, the left stick counts as a direction held. Generous, because the
-/// D-pad it stands in for is a switch and not an axis — an eighth of a push
-/// registering as "left" would make menus unusable.
-const STICK_THRESHOLD: f32 = 0.5;
+/// A connected pad, as the last poll saw it.
+struct Pad {
+    id: gilrs::GamepadId,
+    /// Its name, with `#2`, `#3`... after it when several share one.
+    label: String,
+    /// Buttons pressed since the previous poll, held or not.
+    pressed: Vec<gilrs::Button>,
+}
 
 /// The host's game controllers, polled once per repaint.
 pub struct Pads {
     /// `None` when the platform has no controller support at all, which is not
     /// an error worth stopping for — it just means no pad can be used.
     gilrs: Option<gilrs::Gilrs>,
-    /// What the last poll produced, so the front end can show it without
-    /// polling again.
-    connected: Vec<String>,
+    /// Why there is no `gilrs`, for the Controls pane.
+    error: Option<String>,
+    pads: Vec<Pad>,
 }
 
 impl Pads {
     /// Open the controller subsystem. Failure here (no permission, no back end)
     /// leaves a [`Pads`] that reports no pads rather than none at all.
     pub fn new() -> Self {
-        let (gilrs, error) = match gilrs::Gilrs::new() {
-            Ok(gilrs) => (Some(gilrs), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
-        if let Some(e) = error {
-            log::warn!("no controller support ({e}); keyboard only");
-        }
-        Self { gilrs, connected: Vec::new() }
+        let mut pads = Self { gilrs: None, error: None, pads: Vec::new() };
+        pads.redetect();
+        pads
     }
 
-    /// Read every connected pad, returning what they are holding and how
-    /// often the speed button was clicked.
+    /// Start the controller subsystem over, so that a pad it missed (or one
+    /// that changed driver) is found.
+    pub fn redetect(&mut self) {
+        // Dropped first: two live instances of some back ends fight over the
+        // devices.
+        self.gilrs = None;
+        match gilrs::Gilrs::new() {
+            Ok(gilrs) => (self.gilrs, self.error) = (Some(gilrs), None),
+            Err(e) => {
+                log::warn!("no controller support ({e}); keyboard only");
+                self.error = Some(e.to_string());
+            }
+        }
+        self.pads.clear();
+        self.poll();
+    }
+
+    /// Why no pad can be used at all, if that is the case.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Drain the event queue, noting which buttons each pad pressed since the
+    /// last poll, and list the pads connected now.
     ///
     /// The queue is drained *for* its payload rather than merely to keep gilrs
     /// updating: a `ButtonPressed` is the only record of a press too short to
     /// still be held when this runs, and dropping those is what made a quick
     /// tap feel like a missed one. See the module's Latency note.
-    pub fn poll(&mut self, bindings: &Bindings) -> PadSample {
+    pub fn poll(&mut self) {
         let Some(gilrs) = &mut self.gilrs else {
-            return PadSample::default();
+            self.pads.clear();
+            return;
         };
-
-        // Whether the speed button is doing its own job or the user's. Read
-        // before the drain, since a binding wins over the built-in use.
-        let speed_button_free = !bindings.is_bound(SPEED_BUTTON);
-        let mut latched = 0;
-        let mut speed_clicks = 0;
+        let mut pressed: Vec<(gilrs::GamepadId, gilrs::Button)> = Vec::new();
         while let Some(event) = gilrs.next_event() {
-            let gilrs::EventType::ButtonPressed(button, _) = event.event else {
-                continue;
-            };
-            latched |= bindings.button_bit(button);
-            if speed_button_free && button == SPEED_BUTTON {
-                speed_clicks += 1;
+            if let gilrs::EventType::ButtonPressed(button, _) = event.event {
+                pressed.push((event.id, button));
             }
         }
 
-        self.connected.clear();
-        let mut mask = latched;
-        for (_id, pad) in gilrs.gamepads() {
-            self.connected.push(pad.name().to_owned());
-            mask |= bindings.pad_mask(&pad) | Self::stick_mask(&pad);
+        let mut pads: Vec<Pad> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for (id, pad) in gilrs.gamepads() {
+            let name = pad.name().to_owned();
+            let same = names.iter().filter(|seen| **seen == name).count();
+            names.push(name.clone());
+            let label =
+                if same == 0 { name } else { format!("{name} #{}", same.saturating_add(1)) };
+            let pressed = pressed.iter().filter(|(of, _)| *of == id).map(|(_, b)| *b).collect();
+            pads.push(Pad { id, label, pressed });
         }
-        PadSample { keys: mask, speed_clicks }
+        self.pads = pads;
     }
 
-    /// The first button any connected pad is holding, for the Input dialog to
-    /// bind.
+    /// The pad `choice` names for `instance`, if it is connected.
+    fn chosen(&self, choice: &PadChoice, instance: u32) -> Option<&Pad> {
+        match choice {
+            PadChoice::None => None,
+            PadChoice::Auto => {
+                self.pads.get(usize::try_from(instance.saturating_sub(1)).unwrap_or(usize::MAX))
+            }
+            PadChoice::Named(label) => self.pads.iter().find(|pad| pad.label == *label),
+        }
+    }
+
+    /// What `instance`'s pad is holding, through its `bindings`.
+    #[must_use]
+    pub fn sample(&self, choice: &PadChoice, instance: u32, bindings: &Bindings) -> PadSample {
+        let (Some(gilrs), Some(pad)) = (&self.gilrs, self.chosen(choice, instance)) else {
+            return PadSample::default();
+        };
+        // Whether the speed button is doing its own job or the user's: a
+        // binding wins over the built-in use.
+        let speed_button_free = !bindings.is_bound(SPEED_BUTTON);
+        let mut keys = pad.pressed.iter().fold(0, |mask, b| mask | bindings.button_bit(*b));
+        if let Some(state) = gilrs.connected_gamepad(pad.id) {
+            keys |= bindings.pad_mask(&state);
+        }
+        let clicks = pad.pressed.iter().filter(|b| **b == SPEED_BUTTON).count();
+        let speed_clicks =
+            if speed_button_free { u32::try_from(clicks).unwrap_or(u32::MAX) } else { 0 };
+        PadSample { keys, speed_clicks }
+    }
+
+    /// The first button any connected pad is holding, for the Controls page
+    /// to bind.
     ///
     /// Read from state rather than from an event, so that the dialog cannot
     /// miss a press that landed between two repaints — the same reason
-    /// [`Self::poll`] does.
+    /// [`Self::poll`] latches.
     #[must_use]
-    pub fn first_pressed(&mut self) -> Option<gilrs::Button> {
-        let gilrs = self.gilrs.as_mut()?;
-        while gilrs.next_event().is_some() {}
+    pub fn first_pressed(&self) -> Option<gilrs::Button> {
+        let gilrs = self.gilrs.as_ref()?;
         gilrs.gamepads().find_map(|(_id, pad)| {
-            crate::bindings::PAD_BUTTONS
-                .iter()
-                .find(|(button, _)| pad.is_pressed(*button))
-                .map(|(button, _)| *button)
+            PAD_BUTTONS.iter().find(|(button, _)| pad.is_pressed(*button)).map(|(b, _)| *b)
         })
     }
 
-    /// The names of the pads the last [`Self::poll`] saw.
-    pub fn connected(&self) -> &[String] {
-        &self.connected
+    /// The first stick direction any connected pad is pushed past the
+    /// threshold, for the Controls page to bind.
+    #[must_use]
+    pub fn first_pushed(&self) -> Option<StickDirection> {
+        let gilrs = self.gilrs.as_ref()?;
+        gilrs.gamepads().find_map(|(_id, pad)| {
+            STICK_DIRECTIONS.iter().find(|(direction, _)| direction.held(&pad)).map(|(d, _)| *d)
+        })
     }
 
-    /// The left stick as a DS D-pad mask.
-    ///
-    /// Not part of [`crate::bindings`] on purpose: a stick is an axis and the
-    /// D-pad is four switches, so there is nothing sensible to *bind* it to
-    /// one of. Many pads also report their D-pad as this axis, which is the
-    /// other reason it is always read.
-    fn stick_mask(pad: &gilrs::Gamepad<'_>) -> u32 {
-        use gilrs::Axis;
+    /// The labels of the pads the last [`Self::poll`] saw, in connection
+    /// order (which is what [`PadChoice::Auto`] counts in).
+    pub fn connected(&self) -> impl Iterator<Item = &str> {
+        self.pads.iter().map(|pad| pad.label.as_str())
+    }
 
-        let mut mask = 0;
-        // A pad whose D-pad is reported as an axis (many are) shows up here
-        // instead, and so does the left stick. Up is positive on both.
-        let x = pad.value(Axis::LeftStickX);
-        let y = pad.value(Axis::LeftStickY);
-        if x <= -STICK_THRESHOLD {
-            mask |= keys::LEFT;
-        }
-        if x >= STICK_THRESHOLD {
-            mask |= keys::RIGHT;
-        }
-        if y >= STICK_THRESHOLD {
-            mask |= keys::UP;
-        }
-        if y <= -STICK_THRESHOLD {
-            mask |= keys::DOWN;
-        }
-        mask
+    /// The label of the pad `choice` resolves to for `instance`, if any.
+    #[must_use]
+    pub fn resolved(&self, choice: &PadChoice, instance: u32) -> Option<&str> {
+        self.chosen(choice, instance).map(|pad| pad.label.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PadChoice;
+
+    #[test]
+    fn the_choice_is_stored_readably() {
+        let json = serde_json::to_string(&PadChoice::Named("Pad".to_owned())).unwrap_or_default();
+        assert_eq!(json, r#"{"named":"Pad"}"#);
+        assert_eq!(serde_json::to_string(&PadChoice::Auto).unwrap_or_default(), r#""auto""#);
+        assert_eq!(serde_json::from_str::<PadChoice>(r#""none""#).ok(), Some(PadChoice::None));
     }
 }

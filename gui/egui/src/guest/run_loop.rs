@@ -42,6 +42,9 @@ pub(crate) fn run(config: RunConfig) {
     // The wireless clock's epoch is the frame count, so a console joining a
     // session in progress has to start from its peer's.
     emu.nds.set_frame_count(start_frame);
+    if let Ok(mut out) = shared.output.lock() {
+        out.cart = Some(CartStatus::of(&emu));
+    }
     shared.say(Note::new(K::GuestRunningFrom, &[&start_frame]));
 
     let frame_time = Duration::from_secs_f64(1.0 / FRAME_RATE);
@@ -62,7 +65,7 @@ pub(crate) fn run(config: RunConfig) {
                 emu.nds.set_frame_count(host_frame.load(Ordering::Relaxed));
                 undo = None;
                 if reboot && cart.cheats_enabled {
-                    load_cheats(&mut emu, &cart.rom);
+                    load_cheats(&mut emu, &cart.rom, cart.instance);
                 }
                 next = Instant::now();
             }
@@ -149,9 +152,10 @@ fn frames_due(next: &mut Instant, frame_time: Duration) -> u32 {
     due
 }
 
-/// Read this console's own `.mch` and install its codes.
-pub(super) fn load_cheats(emu: &mut Emu, rom: &Path) {
-    let dir = crate::file::settings::instance_data_dir(2, "cheats");
+/// Read this console's own `.mch` (instance `instance`'s) and install its
+/// codes.
+pub(super) fn load_cheats(emu: &mut Emu, rom: &Path, instance: u32) {
+    let dir = crate::file::settings::instance_data_dir(instance, "cheats");
     let path = crate::file::settings::Settings::redirect(Some(&dir), rom, "mch");
     let cheats: Vec<Cheat> = crate::file::mch::load(&path)
         .unwrap_or_default()
@@ -160,7 +164,11 @@ pub(super) fn load_cheats(emu: &mut Emu, rom: &Path) {
         .collect();
     if !cheats.is_empty() {
         emu.nds.set_cheats(&cheats);
-        log::info!("instance2 loaded {} cheat codes from {}", cheats.len(), path.display());
+        log::info!(
+            "instance{instance} loaded {} cheat codes from {}",
+            cheats.len(),
+            path.display()
+        );
     }
 }
 
@@ -205,12 +213,30 @@ fn after_frames(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     // Drained even without a stream: the core buffers its output until read,
     // so leaving it would be a backlog that only grows.
     let samples = emu.drain_audio(AUDIO_DRAIN_PAIRS);
-    if let Some(stream) = stream
-        && !samples.is_empty()
-    {
-        stream.send_audio(&samples);
+    let power = (emu.nds.lid_closed(), emu.nds.battery_okay());
+    match stream {
+        Some(stream) if !samples.is_empty() => stream.send_audio(&samples),
+        Some(_) => {}
+        // Played here, on this instance's own output.
+        None => {
+            if let Ok(mut out) = shared.output.lock() {
+                out.power = power;
+                if out.audio.len().saturating_add(samples.len()) <= AUDIO_BACKLOG {
+                    out.audio.extend_from_slice(&samples);
+                }
+            }
+            return;
+        }
+    }
+    if let Ok(mut out) = shared.output.lock() {
+        out.power = power;
     }
 }
+
+/// The most unplayed sound kept for the UI thread: a quarter second of
+/// stereo. Past that the window is not taking it, and older sound is worth
+/// less than none.
+const AUDIO_BACKLOG: usize = 48_000 / 2;
 
 /// Hand the picture to the UI thread and, in Remote Desktop mode, to the
 /// encoder — both from **one** read of the framebuffers, so neither misses

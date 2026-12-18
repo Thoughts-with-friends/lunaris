@@ -10,8 +10,9 @@
 //! apartment, while winit initialises the UI thread as a single-threaded one for
 //! drag-and-drop. Doing both on one thread fails with `RPC_E_CHANGED_MODE`.
 //! Building the stream on a dedicated thread gives each its own apartment. That
-//! thread then parks forever holding the stream, because a `cpal::Stream` is
-//! `!Send` and stops playing when dropped.
+//! thread then holds the stream until the [`Audio`] is dropped, because a
+//! `cpal::Stream` is `!Send` and stops playing when dropped — which is also how
+//! switching to another device closes the old one.
 
 use std::sync::mpsc;
 
@@ -64,6 +65,9 @@ pub struct Audio {
     pub volume: f32,
     /// A short description of the device, for the Audio settings pane.
     description: String,
+    /// Dropped with this, which is what tells the stream's thread to close the
+    /// device. Never sent on.
+    _close: mpsc::Sender<()>,
 }
 
 impl Audio {
@@ -72,21 +76,32 @@ impl Audio {
     /// Returns the error rather than panicking: a machine with no sound card is
     /// one this front end should still start on.
     pub fn spawn() -> Result<Self, String> {
+        Self::spawn_on(None)
+    }
+
+    /// Open the output device called `device` (as [`output_devices`] names
+    /// it), or the default one for `None`.
+    ///
+    /// A named device that has gone (unplugged since the setting was saved) is
+    /// an error rather than a silent switch to the default, so the Audio pane
+    /// can say which one is missing.
+    pub fn spawn_on(device: Option<&str>) -> Result<Self, String> {
+        let device = device.map(str::to_owned);
         let (tx, rx) = mpsc::channel();
+        let (close, closed) = mpsc::channel::<()>();
         std::thread::Builder::new()
             .name("lunaris-audio".to_owned())
-            .spawn(move || match build_stream() {
+            .spawn(move || match build_stream(device.as_deref()) {
                 Ok((stream, ring, device_rate, capacity, description)) => {
                     if let Err(e) = stream.play() {
                         let _ = tx.send(Err(format!("cannot start audio stream: {e}")));
                         return;
                     }
                     let _ = tx.send(Ok((ring, device_rate, capacity, description)));
-                    // The stream stops when dropped, so this thread holds it for
-                    // the life of the process.
-                    loop {
-                        std::thread::park();
-                    }
+                    // Nothing is ever sent: this returns when the `Audio` is
+                    // dropped, and the stream is closed with it.
+                    let _ = closed.recv();
+                    drop(stream);
                 }
                 Err(e) => {
                     let _ = tx.send(Err(e));
@@ -103,6 +118,7 @@ impl Audio {
             capacity,
             volume: 1.0,
             description,
+            _close: close,
         })
     }
 
@@ -235,12 +251,40 @@ fn rate_trim(fill: f32) -> f32 {
 
 type Built = (cpal::Stream, HeapProd<[f32; 2]>, u32, usize, String);
 
-fn build_stream() -> Result<Built, String> {
+/// The names of the host's output devices, as [`Audio::spawn_on`] takes them.
+///
+/// Asked on a thread of its own for the same reason the stream is built on one
+/// (see the module's notes): on Windows, enumerating initialises COM.
+#[must_use]
+pub fn output_devices() -> Vec<String> {
+    std::thread::Builder::new()
+        .name("lunaris-audio-devices".to_owned())
+        .spawn(|| {
+            let host = cpal::default_host();
+            host.output_devices()
+                .map(|devices| devices.filter_map(|device| device_name(&device)).collect())
+                .unwrap_or_default()
+        })
+        .ok()
+        .and_then(|thread| thread.join().ok())
+        .unwrap_or_default()
+}
+
+fn device_name(device: &cpal::Device) -> Option<String> {
+    device.description().ok().map(|description| description.name().to_owned())
+}
+
+fn build_stream(wanted: Option<&str>) -> Result<Built, String> {
     let host = cpal::default_host();
-    let device = host.default_output_device().ok_or("no audio output device")?;
-    let name = device
-        .description()
-        .map_or_else(|_| "unknown device".to_owned(), |description| description.name().to_owned());
+    let device = match wanted {
+        None => host.default_output_device().ok_or("no audio output device")?,
+        Some(wanted) => host
+            .output_devices()
+            .map_err(|e| format!("cannot list audio devices: {e}"))?
+            .find(|device| device_name(device).as_deref() == Some(wanted))
+            .ok_or_else(|| format!("no audio output device called {wanted}"))?,
+    };
+    let name = device_name(&device).unwrap_or_else(|| "unknown device".to_owned());
     let supported = device.default_output_config().map_err(|e| format!("no output config: {e}"))?;
     let format = supported.sample_format();
     let config: cpal::StreamConfig = supported.into();

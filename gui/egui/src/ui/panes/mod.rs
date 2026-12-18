@@ -193,6 +193,9 @@ pub fn show(app: &mut MelonEgui, ctx: &Context) {
     }
 }
 
+/// The settings dialog's first and smallest size.
+const SETTINGS_SIZE: egui::Vec2 = egui::vec2(680.0, 500.0);
+
 /// The one settings dialog, showing `page`.
 fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui::Pos2) {
     let mut open = true;
@@ -204,9 +207,12 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(centre)
-        .default_size([620.0, 460.0])
+        // By its corner and with a floor on its size, so switching to a page
+        // of a different size neither re-centres nor shrinks it (see
+        // `game::properties`).
+        .default_pos(centre - SETTINGS_SIZE / 2.0)
+        .default_size(SETTINGS_SIZE)
+        .min_size(SETTINGS_SIZE)
         .show(ctx, |ui| {
             let tr = app.translations.get(&app.language);
             egui::Panel::left("settings-pages").resizable(false).exact_size(150.0).show(ui, |ui| {
@@ -239,7 +245,7 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
                 ui.heading(heading);
                 ui.separator();
                 egui::ScrollArea::vertical()
-                    .id_salt(("settings-page", page))
+                    .id_salt("settings-page")
                     .auto_shrink(false)
                     .show(ui, |ui| body(app, page, ui));
             });

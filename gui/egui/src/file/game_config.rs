@@ -19,8 +19,9 @@
 //! can change those behind its back); [`GameConfig::sync`] refreshes the rest
 //! before the properties dialog shows them.
 //!
-//! The file is `instances/instance1/games/<rom stem>.json`, named the way the
-//! cart's `.mch` is.
+//! The file is `instances/instanceN/games/<rom stem>.json` for instance N,
+//! named the way the cart's `.mch` is: each console keeps its own, the way it
+//! keeps its own settings.
 
 use std::path::{Path, PathBuf};
 
@@ -246,16 +247,16 @@ pub struct GameConfig {
 }
 
 impl GameConfig {
-    /// Where `rom`'s settings are kept.
-    pub fn path_for(rom: &Path) -> PathBuf {
+    /// Where `instance`'s settings for `rom` are kept.
+    pub fn path_for(instance: u32, rom: &Path) -> PathBuf {
         let stem = rom.file_stem().map_or_else(|| "game".into(), |s| s.to_string_lossy());
-        crate::file::settings::instance_data_dir(1, "games").join(format!("{stem}.json"))
+        crate::file::settings::instance_data_dir(instance, "games").join(format!("{stem}.json"))
     }
 
-    /// Start `rom`: remember the globals in `app`, then put the game's own
-    /// values in effect.
+    /// Start `rom` on the console whose state is in `app`: remember the
+    /// globals, then put the game's own values in effect.
     pub fn begin(app: &mut MelonEgui, rom: &Path) {
-        let path = Self::path_for(rom);
+        let path = Self::path_for(app.active_instance, rom);
         let overrides = read(&path);
         let globals = Globals::read(app);
         overrides.apply(&globals, app);
@@ -278,6 +279,17 @@ impl GameConfig {
     /// Bring `overrides` and `globals` up to what `app` holds now.
     pub fn sync(&mut self, app: &MelonEgui) {
         self.overrides.sync(&mut self.globals, app);
+    }
+
+    /// Take the globals afresh from `app`, which has just been given its
+    /// global settings again, and put the game's own values back on top.
+    ///
+    /// For a console whose state was set aside and is being put back: what it
+    /// saved are the globals (see [`Self::globals_into`]), and a global changed
+    /// meanwhile has to be the one a setting the game does not override reads.
+    pub fn reapply(&mut self, app: &mut MelonEgui) {
+        self.globals = Globals::read(app);
+        self.overrides.apply(&self.globals, app);
     }
 
     /// Put every setting's value in effect into `app` after `overrides`

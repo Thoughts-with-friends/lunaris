@@ -12,28 +12,41 @@
 
 use crate::app::*;
 
+/// One instance's cheat list and the cheat dialog's state for it, kept while
+/// another instance's are in the app's fields (see [`crate::app::Instance`]).
 #[derive(Default)]
-pub(crate) struct GuestCheats {
+pub(crate) struct InstanceCheats {
     list: Vec<Cheat>,
     selected: Option<usize>,
     editor: crate::ui::panes::CheatEditor,
     applied: Option<(bool, Vec<Cheat>)>,
 }
 
-impl MelonEgui {
-    pub(crate) fn swap_guest_cheats(&mut self) {
-        let guest = &mut self.guest_cheats;
-        std::mem::swap(&mut self.cheats, &mut guest.list);
-        std::mem::swap(&mut self.cheat_selected, &mut guest.selected);
-        std::mem::swap(&mut self.cheat_editor, &mut guest.editor);
-        std::mem::swap(&mut self.applied_cheats, &mut guest.applied);
+impl InstanceCheats {
+    /// Exchange these with the app's own.
+    pub(crate) fn swap_with(
+        &mut self,
+        list: &mut Vec<Cheat>,
+        selected: &mut Option<usize>,
+        editor: &mut crate::ui::panes::CheatEditor,
+        applied: &mut Option<(bool, Vec<Cheat>)>,
+    ) {
+        std::mem::swap(list, &mut self.list);
+        std::mem::swap(selected, &mut self.selected);
+        std::mem::swap(editor, &mut self.editor);
+        std::mem::swap(applied, &mut self.applied);
     }
+}
 
-    pub(crate) fn load_guest_cheats(&mut self, rom: &Path) {
-        let dir = crate::file::settings::instance_data_dir(2, "cheats");
+impl MelonEgui {
+    /// Read instance `id`'s codes for `rom` into its set-aside list.
+    pub(crate) fn load_instance_cheats(&mut self, id: u32, rom: &Path) {
+        let dir = crate::file::settings::instance_data_dir(id, "cheats");
         let path = Settings::redirect(Some(&dir), rom, "mch");
-        self.guest_cheats =
-            GuestCheats { list: mch::load(&path).unwrap_or_default(), ..Default::default() };
+        if let Some(instance) = self.instance_mut(id) {
+            instance.cheats =
+                InstanceCheats { list: mch::load(&path).unwrap_or_default(), ..Default::default() };
+        }
     }
 }
 
@@ -48,11 +61,10 @@ impl MelonEgui {
 
     /// The path the running cart's codes are read from and written to.
     pub fn cheat_file(&self) -> Option<PathBuf> {
-        if self.active_instance == 2 {
-            let dir = crate::file::settings::instance_data_dir(2, "cheats");
+        if self.drives_guest() {
+            let dir = crate::file::settings::instance_data_dir(self.active_instance, "cheats");
             return self
-                .guest
-                .as_ref()
+                .current_guest()
                 .map(|guest| Settings::redirect(Some(&dir), &guest.rom, "mch"));
         }
         self.emu.as_ref().map(|emu| Self::cheat_path(&emu.rom_path))
@@ -203,10 +215,9 @@ impl MelonEgui {
     /// takes effect on the next frame.
     pub(crate) fn apply_cheats(&mut self) {
         let wanted = (self.cheats_enabled, self.cheats.clone());
-        if self.applied_cheats.as_ref() == Some(&wanted) || self.emu.is_none() {
+        if self.applied_cheats.as_ref() == Some(&wanted) || !self.is_loaded() {
             return;
         }
-        let Some(emu) = &mut self.emu else { return };
         // Cheats off is an empty list rather than a flag: melonDS runs whatever
         // is in the console's list, so this is the only way to stop it.
         let installed: Vec<melon_core_api::Cheat> = if self.cheats_enabled {
@@ -214,11 +225,11 @@ impl MelonEgui {
         } else {
             Vec::new()
         };
-        if self.active_instance == 2 {
-            if let Some(guest) = &self.guest {
+        if self.drives_guest() {
+            if let Some(guest) = self.current_guest() {
                 guest.send(crate::guest::Command::SetCheats(guest.rom.clone(), installed));
             }
-        } else {
+        } else if let Some(emu) = &mut self.emu {
             emu.nds.set_cheats(&installed);
         }
         self.applied_cheats = Some(wanted);
@@ -227,8 +238,8 @@ impl MelonEgui {
     /// Ask for a `.mch` cheat file to merge into the current cart's list.
     pub fn ask_for_cheat_file(&mut self) {
         self.ask(
-            if self.active_instance == 2 {
-                DialogPurpose::GuestImportCheats
+            if self.drives_guest() {
+                DialogPurpose::GuestImportCheats(self.active_instance)
             } else {
                 DialogPurpose::ImportCheats
             },

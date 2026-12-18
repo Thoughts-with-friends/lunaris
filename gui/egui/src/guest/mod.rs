@@ -46,7 +46,7 @@ mod orders;
 mod run_loop;
 
 pub use command::Command;
-pub(crate) use handle::Shared;
+pub(crate) use handle::{CartStatus, Shared};
 pub use handle::{Guest, Note};
 pub(crate) use orders::perform_commands;
 pub(crate) use run_loop::{Outcome, RunConfig, finish, run};
@@ -69,6 +69,9 @@ pub struct Cart {
     pub state_dir: PathBuf,
     pub username: String,
     pub cheats_enabled: bool,
+    /// Which instance it is: names its cheat directory and its console number
+    /// on the airwaves (`instance - 1`; the first console is 0).
+    pub instance: u32,
 }
 
 impl Cart {
@@ -77,12 +80,12 @@ impl Cart {
             &self.rom,
             Some(&self.save_dir),
             Some(&self.state_dir),
-            1,
+            self.instance.saturating_sub(1),
             mp,
             &self.username,
         )?;
         if self.cheats_enabled {
-            run_loop::load_cheats(&mut emu, &self.rom);
+            run_loop::load_cheats(&mut emu, &self.rom, self.instance);
         }
         Ok(emu)
     }
@@ -116,6 +119,7 @@ mod tests {
             state_dir: dir.clone(),
             username: "Second".to_owned(),
             cheats_enabled: false,
+            instance: 2,
         };
         let guest = Guest::spawn(cart.clone(), air.client(1), 0, None);
         guest.set_paused(true);

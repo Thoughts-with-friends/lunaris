@@ -69,7 +69,7 @@ impl eframe::App for MelonEgui {
             || self.lan_pending.is_some()
             || self.remote_pending.is_some()
             || self.dialog.is_some()
-            || self.guest.is_some()
+            || self.has_guest()
         {
             ctx.request_repaint();
         } else if self.remote_probe.is_some() {

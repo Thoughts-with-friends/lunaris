@@ -168,7 +168,7 @@ impl MelonEgui {
         self.mode = Mode::RemoteHost;
         // (Re)launched *after* the session exists: the stream a console sends
         // to is fixed when its thread starts.
-        self.close_guest();
+        self.close_guest(crate::app::REMOTE_INSTANCE);
         self.launch_instance();
         self.lan_room = self.i18n().s(K::RdRoomHosting);
         let status = self.i18n().f(K::RdClientConnected, &[&remote, &local]);
@@ -183,7 +183,7 @@ impl MelonEgui {
         crate::file::game_config::GameConfig::end(self);
         self.emu = None;
         self.drop_link();
-        self.close_guest();
+        self.close_guest(crate::app::REMOTE_INSTANCE);
         self.textures = None;
         let remote = client.remote_addr();
         let local = client.local_addr().map_or_else(|_| "?".to_owned(), |addr| addr.to_string());
@@ -226,7 +226,7 @@ impl MelonEgui {
             return self.post_warn(self.i18n().s(K::RdNoSession));
         }
         // The host's second console was the remote player's; it goes with them.
-        self.close_guest();
+        self.close_guest(crate::app::REMOTE_INSTANCE);
         self.remote_host = None;
         self.remote_client = None;
         self.remote_stats = None;
@@ -246,7 +246,8 @@ impl MelonEgui {
         //    of it. (Touch uses last repaint's screen rectangle; only wrong
         //    for a repaint while resizing.) Speed clicks are dropped: the
         //    speed belongs to the host.
-        let pad_keys = self.pads.poll(&self.bindings).keys;
+        self.pads.poll();
+        let pad_keys = self.pad_sample().keys;
         client.send_input(self.held_keys(ctx, pad_keys), self.sample_touch(ctx));
 
         // 2. The newest picture, if any tile changed.

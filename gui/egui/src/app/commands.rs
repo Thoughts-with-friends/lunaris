@@ -6,7 +6,7 @@
 //! | dispatcher                       | window                                  |
 //! |----------------------------------|-----------------------------------------|
 //! | [`MelonEgui::apply`]             | the main window (first console)         |
-//! | [`MelonEgui::apply_to_guest`]    | the second console's window             |
+//! | [`MelonEgui::apply_to_guest`]    | another instance's window               |
 //! | [`MelonEgui::apply_as_client`]   | a Remote Desktop client (no console)    |
 //!
 //! Each `match` is exhaustive on purpose: adding a menu entry is a compile
@@ -85,76 +85,85 @@ impl MelonEgui {
         }
     }
 
-    /// Perform a menu action from the second console's window.
+    /// Perform a menu action from the window of instance `id`'s console.
     ///
-    /// Console work is queued for the second console's thread
+    /// Console work is queued for that console's thread
     /// ([`crate::guest::Command`]); window-only work is done here.
-    pub(crate) fn apply_to_guest(&mut self, action: Action) {
+    pub(crate) fn apply_to_guest(&mut self, id: u32, action: Action) {
         use crate::guest::Command;
+        let streamed = self.remote_host.is_some() && id == REMOTE_INSTANCE;
         match action {
-            Action::OpenRom | Action::InsertCart => self.pick_guest_rom(),
+            Action::OpenRom | Action::InsertCart => self.pick_guest_rom(id),
             Action::OpenRecent(index) => {
-                if let Some(rom) = self.instance2_settings.recents.get(index).cloned() {
-                    self.open_guest_rom(&rom);
+                let rom = self.instance(id).and_then(|it| it.settings.recents.get(index).cloned());
+                if let Some(rom) = rom {
+                    self.open_guest_rom(id, &rom);
                 }
             }
             Action::TogglePause => self.toggle_pause(),
             Action::Reset => {
-                self.command_guest(Command::Reset(self.instance2_settings.username.clone()))
+                let name = self.instance(id).map(|it| it.settings.username.clone());
+                self.command_guest(id, Command::Reset(name.unwrap_or_default()));
             }
             Action::FrameStep => {
                 self.paused = true;
-                self.command_guest(Command::FrameStep);
+                self.command_guest(id, Command::FrameStep);
             }
-            Action::Stop | Action::EjectCart if self.remote_host.is_some() => self.stop_remote(),
+            Action::Stop | Action::EjectCart if streamed => self.stop_remote(),
             Action::Stop | Action::EjectCart => {
-                self.command_guest(Command::Stop);
-                self.close_guest();
+                self.command_guest(id, Command::Stop);
+                self.close_guest(id);
                 self.post(self.i18n().s(K::SecondConsoleStopped));
             }
             Action::SaveState(Some(slot)) => {
-                self.command_guest(Command::SaveState(Some(slot), None));
+                self.command_guest(id, Command::SaveState(Some(slot), None));
             }
             Action::LoadState(Some(slot)) => {
-                self.command_guest(Command::LoadState(Some(slot), None));
+                self.command_guest(id, Command::LoadState(Some(slot), None));
             }
             Action::SaveState(None) => self.ask_for_guest_file(
-                DialogPurpose::GuestSaveState,
+                id,
+                DialogPurpose::GuestSaveState(id),
                 crate::file::picker::Request::save(self.i18n().s(K::PickSaveGuestState)),
                 (K::FilterSavestate, &[crate::backend::STATE_EXT1]),
                 "states",
             ),
             Action::LoadState(None) => self.ask_for_guest_file(
-                DialogPurpose::GuestLoadState,
+                id,
+                DialogPurpose::GuestLoadState(id),
                 crate::file::picker::Request::open(self.i18n().s(K::PickLoadGuestState)),
                 (K::FilterSavestate, &[crate::backend::STATE_EXT1]),
                 "states",
             ),
-            Action::UndoStateLoad => self.command_guest(Command::UndoStateLoad),
+            Action::UndoStateLoad => self.command_guest(id, Command::UndoStateLoad),
             Action::ImportSavefile => self.ask_for_guest_file(
-                DialogPurpose::GuestImportSave,
+                id,
+                DialogPurpose::GuestImportSave(id),
                 crate::file::picker::Request::open(self.i18n().s(K::PickImportGuestSave)),
                 (K::FilterSaveFile, &["sav", "dsv", "bin"]),
                 "saves",
             ),
             Action::ExportSavefile => self.ask_for_guest_file(
-                DialogPurpose::GuestExportSave,
+                id,
+                DialogPurpose::GuestExportSave(id),
                 crate::file::picker::Request::save(self.i18n().s(K::PickExportGuestSave)),
                 (K::FilterSaveFile, &["sav"]),
                 "saves",
             ),
-            Action::OpenDirectory => self.open_instance_directory(2),
-            // Resizing is done against the second window's own context, in
+            Action::OpenDirectory => self.open_instance_directory(id),
+            // Resizing is done against the instance window's own context, in
             // `guest_view`; reaching here means that window has already gone.
             Action::ScreenSize(_) => {}
-            Action::Quit if self.remote_host.is_some() => self.stop_remote(),
+            Action::Quit if streamed => self.stop_remote(),
             Action::Quit => {
-                self.close_guest();
+                self.close_guest(id);
                 self.post(self.i18n().s(K::SecondConsoleClosed));
             }
             Action::ClearRecent => {
-                self.instance2_settings.recents.clear();
-                self.instance2_settings.save_for(2);
+                if let Some(it) = self.instance_mut(id) {
+                    it.settings.recents.clear();
+                    it.settings.save_for(id);
+                }
             }
             Action::NewWindow => self.second_window = !self.second_window,
             Action::TogglePane(pane) => self.toggle_pane(pane),
@@ -222,16 +231,17 @@ impl MelonEgui {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
     }
 
-    /// Open a file dialog for the second console, starting in its own
-    /// `instance2/<kind>` directory.
+    /// Open a file dialog for instance `id`'s console, starting in its own
+    /// `instanceN/<kind>` directory.
     fn ask_for_guest_file(
         &mut self,
+        id: u32,
         purpose: DialogPurpose,
         request: crate::file::picker::Request,
         (filter, extensions): (K, &[&str]),
         kind: &str,
     ) {
-        let dir = crate::file::settings::instance_data_dir(2, kind);
+        let dir = crate::file::settings::instance_data_dir(id, kind);
         let request = request.filter(self.i18n().t(filter), extensions).directory(Some(dir));
         self.ask(purpose, request);
     }

@@ -41,10 +41,10 @@ impl MelonEgui {
         else {
             return;
         };
-        if let DialogPurpose::GuestOpenRom(id) = purpose {
-            if id == self.guest_generation {
+        if let DialogPurpose::GuestOpenRom(instance, generation) = purpose {
+            if self.instance(instance).is_some_and(|it| it.generation == generation) {
                 match path {
-                    Some(path) => self.open_guest_rom(&path),
+                    Some(path) => self.open_guest_rom(instance, &path),
                     None => self.set_rom_switch(crate::guest::RomSwitch::Declined),
                 }
             }
@@ -54,7 +54,7 @@ impl MelonEgui {
         let Some(path) = path else { return };
         match purpose {
             DialogPurpose::OpenRom => self.load(&path),
-            DialogPurpose::GuestOpenRom(_) => unreachable!(),
+            DialogPurpose::GuestOpenRom(..) => unreachable!(),
             DialogPurpose::ImportSave => self.import_savefile_from(&path),
             DialogPurpose::ExportSave => self.export_savefile_to(&path),
             DialogPurpose::RemoteImport(id) => self.remote_file(id, path, false),
@@ -62,40 +62,42 @@ impl MelonEgui {
             DialogPurpose::SaveState => self.write_state_to(&path),
             DialogPurpose::LoadState => self.read_state_from(&path),
             DialogPurpose::ImportCheats => self.import_cheats(&path),
-            DialogPurpose::GuestImportCheats => {
-                self.swap_guest_cheats();
-                self.import_cheats(&path);
-                self.swap_guest_cheats();
+            DialogPurpose::GuestImportCheats(instance) => {
+                // Into that instance's list, through the same code as the
+                // first console's: its state goes in place for the duration.
+                if let Some(index) = self.instances.iter().position(|it| it.id == instance) {
+                    let host = self.enter_instance(index);
+                    self.import_cheats(&path);
+                    self.leave_instance(index, &host);
+                }
             }
-            DialogPurpose::GuestImportSave => match std::fs::read(&path) {
-                Ok(data) => self.command_guest(crate::guest::Command::ImportSave(data)),
+            DialogPurpose::GuestImportSave(instance) => match std::fs::read(&path) {
+                Ok(data) => self.command_guest(instance, crate::guest::Command::ImportSave(data)),
                 Err(error) => {
                     self.post_error(self.i18n().f(K::CannotRead, &[&path.display(), &error]));
                 }
             },
-            DialogPurpose::GuestExportSave => {
-                self.command_guest(crate::guest::Command::ExportSave(path));
+            DialogPurpose::GuestExportSave(instance) => {
+                self.command_guest(instance, crate::guest::Command::ExportSave(path));
             }
-            DialogPurpose::GuestSaveState => {
-                self.command_guest(crate::guest::Command::SaveState(None, Some(path)));
+            DialogPurpose::GuestSaveState(instance) => {
+                self.command_guest(instance, crate::guest::Command::SaveState(None, Some(path)));
             }
-            DialogPurpose::GuestLoadState => {
-                self.command_guest(crate::guest::Command::LoadState(None, Some(path)));
+            DialogPurpose::GuestLoadState(instance) => {
+                self.command_guest(instance, crate::guest::Command::LoadState(None, Some(path)));
             }
-            DialogPurpose::Directory(2, setting) => {
-                match setting {
-                    crate::ui::panes::PathSetting::Saves => {
-                        self.instance2_settings.save_dir = Some(path)
-                    }
-                    crate::ui::panes::PathSetting::States => {
-                        self.instance2_settings.state_dir = Some(path)
-                    }
-                }
-                self.instance2_settings.save_for(2);
-            }
-            DialogPurpose::Directory(_, setting) => {
+            DialogPurpose::Directory(1, setting) => {
                 setting.set(self, path);
                 self.persist();
+            }
+            DialogPurpose::Directory(instance, setting) => {
+                if let Some(it) = self.instance_mut(instance) {
+                    match setting {
+                        crate::ui::panes::PathSetting::Saves => it.settings.save_dir = Some(path),
+                        crate::ui::panes::PathSetting::States => it.settings.state_dir = Some(path),
+                    }
+                    it.settings.save_for(instance);
+                }
             }
         }
     }

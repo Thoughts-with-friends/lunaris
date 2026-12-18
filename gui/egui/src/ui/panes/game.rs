@@ -55,6 +55,9 @@ impl Tab {
     }
 }
 
+/// The properties window's first and smallest size.
+const PROPERTIES_SIZE: egui::Vec2 = egui::vec2(700.0, 470.0);
+
 /// Draw the properties window, if it is open.
 pub(super) fn properties(app: &mut MelonEgui, ctx: &Context, centre: egui::Pos2) {
     let mut open = true;
@@ -72,14 +75,17 @@ pub(super) fn properties(app: &mut MelonEgui, ctx: &Context, centre: egui::Pos2)
     let mut changed = false;
     let mut reset = false;
 
+    // Placed by its corner rather than pivoted on its centre, and never
+    // smaller than its first size: a centred window whose tab's content is a
+    // different size re-centres, which is the jump switching tabs used to make.
     egui::Window::new(title)
         .id(Pane::GameProperties.id())
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(centre)
-        .default_size([680.0, 460.0])
+        .default_pos(centre - PROPERTIES_SIZE / 2.0)
+        .default_size(PROPERTIES_SIZE)
+        .min_size(PROPERTIES_SIZE)
         .show(ctx, |ui| {
             let Some(game) = &mut game else {
                 ui.label(app.i18n().t(K::NoGameRunning));
@@ -109,7 +115,9 @@ pub(super) fn properties(app: &mut MelonEgui, ctx: &Context, centre: egui::Pos2)
                     }
                 });
                 ui.separator();
-                egui::ScrollArea::vertical().id_salt(("game-tab", tab)).auto_shrink(false).show(
+                // One scroll area for every tab: a new one per tab measured
+                // itself on its first frame, resizing the window for a frame.
+                egui::ScrollArea::vertical().id_salt("game-tab").auto_shrink(false).show(
                     ui,
                     |ui| {
                         if tab == Tab::Cheats {

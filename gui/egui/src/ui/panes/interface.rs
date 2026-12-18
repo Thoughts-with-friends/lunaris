@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) fn interface(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    if app.active_instance == 2 {
+    if app.active_instance != 1 {
         let label = app.i18n().s(K::FollowMainLanguage);
         ui.checkbox(&mut app.follow_main_language, label);
     }
@@ -74,7 +74,7 @@ pub(super) fn language_picker(app: &mut MelonEgui, ui: &mut egui::Ui) {
         app.reload_translations();
     }
     if let Some(language) = chosen.filter(|language| *language != app.language) {
-        if app.active_instance == 2 {
+        if app.active_instance != 1 {
             app.follow_main_language = false;
         }
         app.set_language(&language);

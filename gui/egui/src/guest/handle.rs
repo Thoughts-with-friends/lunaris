@@ -108,6 +108,21 @@ impl Guest {
         self.output.lock().is_ok_and(|out| out.finished)
     }
 
+    /// `(lid closed, battery okay)`, as of the last frame.
+    pub fn power(&self) -> (bool, bool) {
+        self.output.lock().map_or((false, true), |out| out.power)
+    }
+
+    /// The running cart, once it has booted.
+    pub(crate) fn cart(&self) -> Option<CartStatus> {
+        self.output.lock().ok()?.cart.clone()
+    }
+
+    /// The sound made since the last call.
+    pub fn take_audio(&self) -> Vec<i16> {
+        self.output.lock().map(|mut out| std::mem::take(&mut out.audio)).unwrap_or_default()
+    }
+
     /// Frames run, for the stop report.
     pub fn frame_count(&self) -> u32 {
         self.frames.load(Ordering::Relaxed)
@@ -146,6 +161,35 @@ pub(crate) struct Output {
     pub(crate) note: Option<Note>,
     /// Set once the console has stopped for good.
     pub(crate) finished: bool,
+    /// `(lid closed, battery okay)` as the core last said, for the Power
+    /// management dialog.
+    pub(crate) power: (bool, bool),
+    /// The running cart, for the ROM info and Properties dialogs.
+    pub(crate) cart: Option<CartStatus>,
+    /// Sound not yet played, interleaved stereo at the SPU's rate. The UI
+    /// thread plays it on the instance's own output; capped, so a window that
+    /// stops taking it does not grow it forever.
+    pub(crate) audio: Vec<i16>,
+}
+
+/// What the UI shows about the second console's cart, which only its own
+/// thread can read.
+#[derive(Clone, Debug)]
+pub(crate) struct CartStatus {
+    pub(crate) rom: PathBuf,
+    pub(crate) info: crate::emu::CartInfo,
+    /// Each numbered savestate slot's file, so the menu can tell which exist.
+    pub(crate) state_paths: Vec<PathBuf>,
+}
+
+impl CartStatus {
+    pub(crate) fn of(emu: &Emu) -> Self {
+        Self {
+            rom: emu.rom_path.clone(),
+            info: emu.info.clone(),
+            state_paths: (1..=crate::app::STATE_SLOTS).map(|slot| emu.state_path(slot)).collect(),
+        }
+    }
 }
 
 /// The halves of [`Guest`] the thread keeps.

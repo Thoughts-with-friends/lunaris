@@ -9,7 +9,7 @@
 //!     ├─ menu::bar()      draw menus → Action    (ui/menu)
 //!     ├─ screens/osd      draw the picture       (ui/screen.rs, ui/osd.rs)
 //!     ├─ panes::show()    settings windows       (ui/panes)
-//!     ├─ guest_view()     second console window  (ui/window.rs)
+//!     ├─ guest_view()     other consoles' windows (ui/window.rs)
 //!     └─ apply(Action)    do what was clicked    (app/commands.rs)
 //!                            │
 //!                            └─ disk work        (file/*)
@@ -22,7 +22,8 @@
 //! | `boot.rs`           | construction, settings load/save                   |
 //! | `emulation.rs`      | pacing and running the first console               |
 //! | `commands.rs`       | menu [`Action`] → work, per kind of window         |
-//! | `instances.rs`      | opening/closing the second console                 |
+//! | `instance.rs`       | per-instance state, swapped in for its window      |
+//! | `instances.rs`      | opening/closing the other consoles                 |
 //! | `lan_session.rs`    | LAN mode: wireless carried over UDP                |
 //! | `remote_session.rs` | Remote Desktop mode: picture out, input back       |
 //! | `net_address.rs`    | parsing the address boxes                          |
@@ -61,6 +62,7 @@ pub(crate) use crate::{
 mod boot;
 mod commands;
 mod emulation;
+mod instance;
 mod instances;
 mod lan_session;
 mod net_address;
@@ -70,13 +72,15 @@ mod remote_session;
 mod worker;
 
 pub(crate) use gl_screen::FULL_CLIP;
+pub(crate) use instance::Instance;
+pub(crate) use instances::REMOTE_INSTANCE;
 pub(crate) use lan_session::LanSession;
 pub(crate) use net_address::parse_remote_address;
 
 /// Every translatable string; `self.i18n().t(K::…)` turns one into text.
 pub(crate) use crate::i18n::I18nKey as K;
 pub(crate) use crate::ui::{
-    layout::{guest_viewport_id, paint_screens, screen_panel, touch_coords, upload_screens},
+    layout::{paint_screens, screen_panel, touch_coords, upload_screens},
     window::WindowConfig,
 };
 
@@ -127,7 +131,8 @@ pub(crate) enum RemoteSession {
 pub enum DialogPurpose {
     /// A cart to boot.
     OpenRom,
-    GuestOpenRom(u64),
+    /// A cart for instance `.0`, while its console is generation `.1`.
+    GuestOpenRom(u32, u64),
     /// A `.sav` to write into the cart's backup memory.
     ImportSave,
     /// Where to write the cart's backup memory.
@@ -138,17 +143,17 @@ pub enum DialogPurpose {
     LoadState,
     /// A `.mch` cheat file to merge in.
     ImportCheats,
-    GuestImportCheats,
-    /// Which console the answer is for: the second one, for each of the above.
-    /// Kept as separate variants rather than a flag so that a missing case is a
-    /// compile error rather than a command that quietly drives the wrong
-    /// console — which is the bug this whole mechanism exists to prevent.
-    GuestImportSave,
-    GuestExportSave,
+    /// The same, for the console of instance `.0`. Kept as separate variants
+    /// rather than a flag so that a missing case is a compile error rather than
+    /// a command that quietly drives the wrong console — which is the bug this
+    /// whole mechanism exists to prevent.
+    GuestImportCheats(u32),
+    GuestImportSave(u32),
+    GuestExportSave(u32),
     RemoteImport(u64),
     RemoteExport(u64),
-    GuestSaveState,
-    GuestLoadState,
+    GuestSaveState(u32),
+    GuestLoadState(u32),
     /// A directory for one of the Path settings.
     Directory(u32, crate::ui::panes::PathSetting),
 }
@@ -278,10 +283,24 @@ pub struct MelonEgui {
     /// written to a file, because a console that stops has to explain itself
     /// to someone who is not watching a terminal.
     pub crash_report: Option<String>,
-    /// The host's game controllers, merged into the keyboard's key mask.
+    /// The host's game controllers, shared by both consoles; which one drives
+    /// which is [`Self::pad_choice`].
     pub(crate) pads: crate::pad::Pads,
+    /// Whether the keyboard drives this console; off keeps the key map.
+    pub keyboard_enabled: bool,
+    /// Whether a controller drives this console; off keeps the button map.
+    pub pad_enabled: bool,
+    /// Which controller drives this console.
+    pub pad_choice: crate::pad::PadChoice,
     /// The output stream, or the reason there is none.
     pub(crate) audio: Result<Audio, String>,
+    /// Where the settings say the sound goes, and where [`Self::audio`] was
+    /// opened (`None`: not yet), so it is reopened only on a change.
+    pub audio_output: crate::file::settings::AudioOutput,
+    pub(crate) audio_opened: Option<crate::file::settings::AudioOutput>,
+    /// The volume, 0.0 to 2.0, kept apart from the stream so that it survives
+    /// a device that is off or missing.
+    pub(crate) volume_level: f32,
     /// Pace emulation against the sound card rather than the clock, so audio
     /// plays without gaps even if the two clocks disagree slightly.
     pub audio_sync: bool,
@@ -322,11 +341,11 @@ pub struct MelonEgui {
     pub(crate) second_window: bool,
     /// The shared wireless medium every console here sits on.
     pub airwaves: Airwaves,
-    /// The second console ("Launch new instance"): a separate DS on the same
-    /// airwaves, running on a thread of its own — see [`crate::guest`].
-    pub(crate) guest: Option<crate::guest::Guest>,
-    pub(crate) guest_generation: u64,
-    pub(crate) guest_cheats: crate::file::cheats::GuestCheats,
+    /// The consoles beside this one ("Launch new instance"), instance 2
+    /// onwards: each a separate DS on the same airwaves, running on a thread of
+    /// its own (see [`crate::guest`]) in a window of its own (see
+    /// [`instance`]). One per id up to `INSTANCE_COUNT`, running or not.
+    pub(crate) instances: Vec<Instance>,
     /// A LAN session being established (a client takes up to 5 s).
     pub(crate) lan_pending: Option<Receiver<Result<melon_net::Lan, String>>>,
     pub(crate) lan_rom: Option<PathBuf>,
@@ -374,14 +393,6 @@ pub struct MelonEgui {
     /// Human-readable LAN room and connection status.
     pub lan_status: Notice,
     pub lan_room: String,
-    /// Settings persisted independently for the second console.
-    pub(crate) instance2_settings: Settings,
-    /// The JSON last written to `instance2/settings.json`, so it is only
-    /// rewritten when something changed.
-    pub(crate) instance2_saved: String,
-    pub(crate) guest_textures: Option<[TextureHandle; 2]>,
-    /// Touch captured inside the guest viewport, where egui knows its active widget.
-    pub(crate) guest_touch: Option<(u16, u16)>,
     /// Whether each screen had anything on it last frame, which is what
     /// `ScreenSizing::Auto` decides on.
     pub(crate) screens_live: [bool; 2],

@@ -8,23 +8,25 @@ use super::*;
 
 pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
-    ui.checkbox(&mut app.limit_framerate, tr.t(K::LimitFramerate))
-        .on_hover_text(tr.t(K::LimitFramerateHint));
-    ui.checkbox(&mut app.audio_sync, tr.t(K::AudioSync)).on_hover_text(tr.t(K::AudioSyncSpeedHint));
-    ui.separator();
+    section(ui, tr.t(K::PacingSection), |ui| {
+        ui.checkbox(&mut app.limit_framerate, tr.t(K::LimitFramerate))
+            .on_hover_text(tr.t(K::LimitFramerateHint));
+        ui.checkbox(&mut app.audio_sync, tr.t(K::AudioSync))
+            .on_hover_text(tr.t(K::AudioSyncSpeedHint));
+    });
+    let title = tr.s(K::EmulationSpeed);
+    section(ui, &title, |ui| emulation_speed(app, ui));
 
-    emulation_speed(app, ui);
-    ui.separator();
     let tr = app.translations.get(&app.language);
-    ui.label(tr.t(K::ConsoleKind));
-    ui.label(tr.t(K::NoOtherBootMode));
-    ui.separator();
-    ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
-        .on_hover_text(tr.t(K::MicWhiteNoiseHint));
-    if melon_core_api::JIT_AVAILABLE {
-        ui.separator();
-        ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
-    }
+    section(ui, tr.t(K::ConsoleSection), |ui| {
+        ui.label(tr.t(K::ConsoleKind));
+        ui.label(tr.t(K::NoOtherBootMode));
+        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
+            .on_hover_text(tr.t(K::MicWhiteNoiseHint));
+        if melon_core_api::JIT_AVAILABLE {
+            ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
+        }
+    });
 }
 
 /// The Emu settings pane's speed control.
@@ -34,8 +36,6 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// are views of it. See [`crate::speed`].
 fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
-    ui.heading(tr.t(K::EmulationSpeed));
-
     let mut speed = app.speed;
     let slider = egui::Slider::new(&mut speed, crate::speed::MIN..=crate::speed::MAX)
         .step_by(0.05)
@@ -65,39 +65,76 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
-    let mut guest_changed = false;
-    egui::Grid::new("console-names").show(ui, |ui| {
-        ui.label(tr.t(K::DsUsername));
-        username_field(ui, &mut app.username);
-        ui.end_row();
-        if app.active_instance == 1 {
-            ui.label(tr.t(K::GuestUsername));
-            guest_changed = username_field(ui, &mut app.instance2_settings.username);
+    let mut changed_instances = Vec::new();
+    section(ui, tr.t(K::NamesSection), |ui| {
+        egui::Grid::new("console-names").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+            ui.label(tr.t(K::DsUsername));
+            username_field(ui, &mut app.username);
             ui.end_row();
-        }
-        ui.label(tr.t(K::LanPlayerName));
-        ui.text_edit_singleline(&mut app.lan_player_name);
-        ui.end_row();
+            // The first console's window names the others too, so every
+            // console's name can be set before any of them is launched.
+            if app.active_instance == 1 {
+                for instance in &mut app.instances {
+                    ui.label(tr.f(K::InstanceUsername, &[&instance.id]));
+                    if username_field(ui, &mut instance.settings.username) {
+                        changed_instances.push(instance.id);
+                    }
+                    ui.end_row();
+                }
+            }
+            ui.label(tr.t(K::LanPlayerName));
+            ui.add(egui::TextEdit::singleline(&mut app.lan_player_name).desired_width(NAME_WIDTH));
+            ui.end_row();
+        });
+        ui.small(tr.t(K::UsernameHint));
     });
-    if guest_changed {
-        app.instance2_settings.save_for(2);
+    for id in changed_instances {
+        if let Some(instance) = app.instance(id) {
+            instance.settings.save_for(id);
+        }
     }
-    ui.small(tr.t(K::UsernameHint));
-    ui.separator();
-    ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
-    ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
-    ui.separator();
-    ui.label(tr.t(K::SettingsWrittenTo));
-    ui.monospace(config::instance_dir(app.active_instance).display().to_string());
+    section(ui, tr.t(K::WindowSection), |ui| {
+        ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
+        ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
+    });
+    section(ui, tr.t(K::SettingsWrittenTo), |ui| {
+        ui.monospace(config::instance_dir(app.active_instance).display().to_string());
+    });
 }
 
+/// How wide a name box is: room for the longest name without scrolling.
+const NAME_WIDTH: f32 = 260.0;
+
 fn username_field(ui: &mut egui::Ui, name: &mut String) -> bool {
-    let response =
-        ui.add(egui::TextEdit::singleline(name).hint_text(melon_core_api::DEFAULT_USERNAME));
+    let response = ui.add(
+        egui::TextEdit::singleline(name)
+            .hint_text(melon_core_api::DEFAULT_USERNAME)
+            .desired_width(NAME_WIDTH),
+    );
     if response.changed() {
         name.truncate(melon_core_api::nickname_prefix(name).len());
     }
     response.changed()
+}
+
+/// A titled group box: how every page bundles the settings that belong
+/// together, so a page reads as a few blocks rather than one long column.
+pub(super) fn section<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let inner = egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.strong(title);
+            ui.add_space(2.0);
+            add(ui)
+        })
+        .inner;
+    ui.add_space(6.0);
+    inner
 }
 
 /// melonDS's Video settings dialog, control for control, one heading per
@@ -371,91 +408,240 @@ fn aspect_ratio(app: &mut MelonEgui, ui: &mut egui::Ui) {
 }
 
 pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    app.audio_status().show(ui);
-    ui.separator();
+    use crate::file::settings::AudioOutput;
+
+    // Listed once and kept, since asking the system is slow; Refresh asks
+    // again (a device plugged in since).
+    let devices_id = egui::Id::unique("lunaris-audio-devices");
+    let devices: Vec<String> = ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_insert_with(devices_id, crate::audio::output_devices).clone()
+    });
 
     let tr = app.translations.get(&app.language);
+    let mut output = app.audio_output.clone();
+    let mut refresh = false;
+    section(ui, tr.t(K::AudioOutputSection), |ui| {
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::AudioDevice));
+            let label = |output: &AudioOutput| match output {
+                AudioOutput::Default => tr.s(K::AudioDefaultDevice),
+                AudioOutput::Off => tr.s(K::AudioOffChoice),
+                AudioOutput::Device(name) if devices.contains(name) => name.clone(),
+                AudioOutput::Device(name) => tr.f(K::NotConnected, &[name]),
+            };
+            egui::ComboBox::from_id_salt("audio-device")
+                .width(280.0)
+                .selected_text(label(&output))
+                .show_ui(ui, |ui| {
+                    let mut choices = vec![AudioOutput::Default];
+                    choices.extend(devices.iter().cloned().map(AudioOutput::Device));
+                    if let AudioOutput::Device(name) = &output
+                        && !devices.contains(name)
+                    {
+                        choices.push(output.clone());
+                    }
+                    choices.push(AudioOutput::Off);
+                    for choice in choices {
+                        let text = label(&choice);
+                        ui.selectable_value(&mut output, choice, text);
+                    }
+                });
+            refresh = ui.button(tr.t(K::Refresh)).clicked();
+        });
+    });
+    if refresh {
+        ui.ctx().data_mut(|d| d.remove::<Vec<String>>(devices_id));
+        // A device that failed to open may be back.
+        app.audio_opened = None;
+    }
+    if output != app.audio_output {
+        app.audio_output = output;
+        app.ensure_audio();
+        app.save_settings();
+    }
+    app.audio_status().show(ui);
+    ui.add_space(6.0);
+
+    let tr = app.translations.get(&app.language);
+    let has_audio = app.has_audio();
     let mut volume = app.volume();
-    // Past 100% is a boost rather than a normalisation: the DS's own mix sits
-    // some way below full scale, so unity is quieter than most other things on
-    // the desktop. Loud material will clip up here, hence the hint below.
-    let slider = egui::Slider::new(&mut volume, 0.0..=2.0)
-        .text(tr.t(K::Volume))
-        .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
-    if ui.add_enabled(app.has_audio(), slider).changed() {
+    let mut changed = false;
+    section(ui, tr.t(K::Volume), |ui| {
+        // Past 100% is a boost rather than a normalisation: the DS's own mix
+        // sits some way below full scale, so unity is quieter than most other
+        // things on the desktop. Loud material will clip up here.
+        let slider = egui::Slider::new(&mut volume, 0.0..=2.0)
+            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
+        changed = ui.add(slider).changed();
+        if volume > 1.0 {
+            ui.label(tr.t(K::VolumeBoost));
+        }
+        ui.add_enabled(has_audio, egui::Checkbox::new(&mut app.audio_sync, tr.t(K::AudioSync)))
+            .on_hover_text(tr.t(K::AudioSyncHint));
+    });
+    if changed {
         app.set_volume(volume);
     }
-    let tr = app.translations.get(&app.language);
-    if volume > 1.0 {
-        ui.label(tr.t(K::VolumeBoost));
-    }
-    ui.add_enabled(app.has_audio(), egui::Checkbox::new(&mut app.audio_sync, tr.t(K::AudioSync)))
-        .on_hover_text(tr.t(K::AudioSyncHint));
-    ui.separator();
 
-    ui.label(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
-    ui.separator();
-    ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise));
+    let tr = app.translations.get(&app.language);
+    section(ui, tr.t(K::Microphone), |ui| {
+        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise));
+    });
+    ui.weak(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
 }
 
-/// melonDS's Input dialog: one row per DS button, a keyboard column and a
-/// controller column, and a click to rebind.
+/// melonDS's Input dialog: which devices drive this console, then one row
+/// per DS button with a keyboard, a controller-button and a stick column, and
+/// a click to rebind.
 ///
 /// # How rebinding works
 ///
-/// Clicking a cell arms it; the next key — or the next pad button — becomes the
-/// binding. While a cell is armed the app stops handing key presses to the
-/// console (see `MelonEgui::listening`), so binding `Start` does not also press
-/// Start. `Escape` cancels and right-clicking a cell clears it, which is the
-/// only way to leave a button deliberately unbound.
+/// Clicking a cell arms it; the next key — or the next pad button, or stick
+/// push — becomes the binding. While a cell is armed the app stops handing key
+/// presses to the console (see `MelonEgui::listening`), so binding `Start` does
+/// not also press Start. `Escape` cancels and right-clicking a cell clears it,
+/// which is the only way to leave a button deliberately unbound.
 pub(super) fn input(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    devices(app, ui);
+    bindings(app, ui);
+}
+
+/// Which keyboard and controller drive this console.
+fn devices(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    use crate::pad::PadChoice;
+
+    let connected = app.connected_pads();
+    let instance = app.active_instance;
+    let auto = app.pads.resolved(&PadChoice::Auto, instance).map(str::to_owned);
+    let error = app.pads.error().map(str::to_owned);
+    let tr = app.translations.get(&app.language);
+    let mut changed = false;
+    let mut redetect = false;
+    section(ui, tr.t(K::InputDevices), |ui| {
+        changed |= ui.checkbox(&mut app.keyboard_enabled, tr.t(K::UseKeyboard)).changed();
+        changed |= ui.checkbox(&mut app.pad_enabled, tr.t(K::UseController)).changed();
+        ui.add_enabled_ui(app.pad_enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr.t(K::Controller));
+                let label = |choice: &PadChoice| match choice {
+                    PadChoice::None => tr.s(K::PadNone),
+                    PadChoice::Auto => {
+                        let now = auto.clone().unwrap_or_else(|| tr.s(K::PadNoneConnected));
+                        tr.f(K::PadAuto, &[&instance, &now])
+                    }
+                    PadChoice::Named(name) if connected.contains(name) => name.clone(),
+                    PadChoice::Named(name) => tr.f(K::NotConnected, &[name]),
+                };
+                let mut choice = app.pad_choice.clone();
+                egui::ComboBox::from_id_salt("pad-choice")
+                    .width(280.0)
+                    .selected_text(label(&choice))
+                    .show_ui(ui, |ui| {
+                        let mut choices = vec![PadChoice::Auto];
+                        choices.extend(connected.iter().cloned().map(PadChoice::Named));
+                        if let PadChoice::Named(name) = &choice
+                            && !connected.contains(name)
+                        {
+                            choices.push(choice.clone());
+                        }
+                        choices.push(PadChoice::None);
+                        for option in choices {
+                            let text = label(&option);
+                            ui.selectable_value(&mut choice, option, text);
+                        }
+                    });
+                if choice != app.pad_choice {
+                    app.pad_choice = choice;
+                    changed = true;
+                }
+                redetect = ui.button(tr.t(K::Redetect)).clicked();
+            });
+        });
+        ui.add_space(4.0);
+        match (&error, connected.is_empty()) {
+            (Some(error), _) => {
+                ui.label(tr.f(K::NoControllerSupport, &[error]));
+            }
+            (None, true) => {
+                ui.label(tr.t(K::NoControllers));
+            }
+            (None, false) => {
+                for (n, pad) in connected.iter().enumerate() {
+                    ui.label(format!("#{}  {pad}", n.saturating_add(1)));
+                }
+            }
+        }
+    });
+    if redetect {
+        app.pads.redetect();
+    }
+    if changed {
+        app.save_settings();
+    }
+}
+
+/// The DS buttons and what each is bound to.
+fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     use crate::bindings::{Device, DsInput};
 
     // Collected first and applied after the grid: the closures below borrow
     // `app` for the whole of it.
     let mut arm: Option<(DsInput, Device)> = None;
     let mut clear: Option<(DsInput, Device)> = None;
+    let mut reset = false;
     let listening = app.listening;
     let tr = app.translations.get(&app.language);
 
-    egui::Grid::new("bindings").striped(true).num_columns(3).show(ui, |ui| {
-        ui.label("");
-        ui.strong(tr.t(K::Keyboard));
-        ui.strong(tr.t(K::Controller));
-        ui.end_row();
-
-        for input in DsInput::ALL {
-            let binding = app.bindings.get(input);
-            ui.label(input.label(tr));
-            for (device, bound) in
-                [(Device::Keyboard, binding.key.clone()), (Device::Pad, binding.button.clone())]
-            {
-                let armed = listening == Some((input, device));
-                let text = if armed {
-                    tr.s(K::PressKey)
-                } else {
-                    bound.unwrap_or_else(|| "—".to_owned())
-                };
-                let cell = ui
-                    .add_sized(
-                        [130.0, 20.0],
-                        egui::Button::new(text).selected(armed).min_size(egui::vec2(130.0, 20.0)),
-                    )
-                    .on_hover_text(tr.t(K::RebindHint));
-                if cell.clicked() {
-                    arm = Some((input, device));
-                }
-                if cell.secondary_clicked() {
-                    clear = Some((input, device));
-                }
-            }
+    section(ui, tr.t(K::ButtonsSection), |ui| {
+        egui::Grid::new("bindings").striped(true).num_columns(4).show(ui, |ui| {
+            ui.label("");
+            ui.strong(tr.t(K::Keyboard));
+            ui.strong(tr.t(K::ControllerButton));
+            ui.strong(tr.t(K::Stick));
             ui.end_row();
-        }
 
-        ui.label(tr.t(K::Touch));
-        ui.monospace(tr.t(K::TouchHow));
-        ui.monospace("—");
-        ui.end_row();
+            for input in DsInput::ALL {
+                let binding = app.bindings.get(input);
+                ui.label(input.label(tr));
+                for (device, bound) in [
+                    (Device::Keyboard, binding.key.clone()),
+                    (Device::Pad, binding.button.clone()),
+                    (Device::Stick, binding.axis().map(|axis| axis.label().to_owned())),
+                ] {
+                    let armed = listening == Some((input, device));
+                    let text = if armed {
+                        tr.s(K::PressKey)
+                    } else {
+                        bound.unwrap_or_else(|| "—".to_owned())
+                    };
+                    let cell = ui
+                        .add(
+                            egui::Button::new(text)
+                                .selected(armed)
+                                .min_size(egui::vec2(120.0, 20.0)),
+                        )
+                        .on_hover_text(tr.t(K::RebindHint));
+                    if cell.clicked() {
+                        arm = Some((input, device));
+                    }
+                    if cell.secondary_clicked() {
+                        clear = Some((input, device));
+                    }
+                }
+                ui.end_row();
+            }
+
+            ui.label(tr.t(K::Touch));
+            ui.monospace(tr.t(K::TouchHow));
+            ui.monospace("—");
+            ui.monospace("—");
+            ui.end_row();
+        });
+        if listening.is_some() {
+            ui.label(tr.t(K::WaitingForPress));
+        }
+        ui.label(tr.t(K::StickExplained));
+        reset = ui.button(tr.t(K::ResetBindings)).clicked();
     });
 
     if let Some(armed) = arm {
@@ -466,29 +652,9 @@ pub(super) fn input(app: &mut MelonEgui, ui: &mut egui::Ui) {
         app.listening = None;
         app.save_settings();
     }
-
-    let tr = app.translations.get(&app.language);
-    if app.listening.is_some() {
-        ui.label(tr.t(K::WaitingForPress));
-    }
-    if ui.button(tr.t(K::ResetBindings)).clicked() {
+    if reset {
         app.bindings = crate::bindings::Bindings::default();
         app.listening = None;
         app.save_settings();
     }
-    ui.separator();
-
-    let tr = app.translations.get(&app.language);
-    ui.heading(tr.t(K::Controllers));
-    match app.connected_pads() {
-        [] => {
-            ui.label(tr.t(K::NoControllers));
-        }
-        pads => {
-            for pad in pads {
-                ui.label(pad);
-            }
-        }
-    }
-    ui.label(tr.t(K::StickExplained));
 }

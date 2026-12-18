@@ -22,20 +22,23 @@ impl MelonEgui {
     }
 
     pub(crate) fn set_rom_switch(&self, state: crate::guest::RomSwitch) {
-        if let Some(guest) = &self.guest
+        if let Some(guest) = self.guest_of(crate::app::REMOTE_INSTANCE)
             && let Ok(mut out) = guest.output.lock()
         {
             out.switch = state;
         }
     }
 
-    pub(crate) fn pick_guest_rom(&mut self) {
+    /// Ask for a cart for instance `id`'s console.
+    pub(crate) fn pick_guest_rom(&mut self, id: u32) {
         if self.dialog.is_some() {
             return;
         }
-        let directory = self.guest.as_ref().and_then(|g| g.rom.parent().map(Path::to_owned));
+        let Some(instance) = self.instance(id) else { return };
+        let directory = instance.guest.as_ref().and_then(|g| g.rom.parent().map(Path::to_owned));
+        let generation = instance.generation;
         self.ask(
-            DialogPurpose::GuestOpenRom(self.guest_generation),
+            DialogPurpose::GuestOpenRom(id, generation),
             Request::open(self.i18n().s(K::PickOpenRom))
                 .filter(self.i18n().t(K::FilterDsRom), &["nds", "dsi", "srl"])
                 .directory(directory),
@@ -49,7 +52,7 @@ impl MelonEgui {
     pub(crate) fn rom_request_bar(&mut self, ui: &mut egui::Ui) {
         use crate::guest::RomSwitch;
         if self.remote_host.is_none()
-            || !self.guest.as_ref().is_some_and(|guest| {
+            || !self.guest_of(crate::app::REMOTE_INSTANCE).is_some_and(|guest| {
                 guest.output.lock().is_ok_and(|o| matches!(o.switch, RomSwitch::Requested))
             })
         {
@@ -65,7 +68,7 @@ impl MelonEgui {
                     )
                     .clicked()
                 {
-                    self.pick_guest_rom();
+                    self.pick_guest_rom(crate::app::REMOTE_INSTANCE);
                 }
                 if ui.button(self.i18n().t(K::DeclineRom)).clicked() {
                     self.set_rom_switch(RomSwitch::Declined);

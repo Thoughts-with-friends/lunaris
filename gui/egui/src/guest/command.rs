@@ -32,6 +32,10 @@ pub enum Command {
     FlushSave,
     /// Set the emulated real-time clock.
     SetClock(crate::emu::Clock),
+    /// Open or close the lid, as `System ▸ Power management` does.
+    SetLid(bool),
+    /// Say the battery is fine (`true`) or low.
+    SetBattery(bool),
     /// Stop the console for good, closing its window.
     Stop,
 }
