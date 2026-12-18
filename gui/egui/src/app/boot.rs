@@ -56,6 +56,7 @@ impl MelonEgui {
             applied_cheats: None,
             jit: settings.jit,
             applied_jit: None,
+            jit_fast_memory: settings.jit_fast_memory,
             cheat_editor: CheatEditor::default(),
             cheat_selected: None,
             crash_report: None,
@@ -243,6 +244,7 @@ impl MelonEgui {
             speed: self.speed,
             cheats_enabled: self.cheats_enabled,
             jit: self.jit,
+            jit_fast_memory: self.jit_fast_memory,
             volume: self.volume(),
             state_dir: self.state_dir.clone(),
             save_dir: self.save_dir.clone(),
@@ -280,6 +282,7 @@ impl MelonEgui {
         self.speed = crate::speed::clamp(settings.speed);
         self.cheats_enabled = settings.cheats_enabled;
         self.jit = settings.jit;
+        self.jit_fast_memory = settings.jit_fast_memory;
         self.dark_theme = settings.dark_theme;
         self.ui_scale = if settings.ui_scale > 0.0 { settings.ui_scale } else { 1.0 };
         self.window_opacity = clamp_opacity(settings.window_opacity);

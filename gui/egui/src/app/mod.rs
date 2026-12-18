@@ -262,7 +262,9 @@ pub struct MelonEgui {
     /// melonDS's "Enable JIT", as the Emu settings pane holds it.
     pub jit: bool,
     /// What the core was last told, so it is only told on a change.
-    pub(crate) applied_jit: Option<bool>,
+    pub(crate) applied_jit: Option<(bool, bool)>,
+    /// melonDS's "JIT ▸ Fast memory".
+    pub jit_fast_memory: bool,
     /// The Cheat codes dialog's right-hand editor, kept here so the pane itself
     /// stays a function of the app rather than owning state of its own.
     pub cheat_editor: CheatEditor,

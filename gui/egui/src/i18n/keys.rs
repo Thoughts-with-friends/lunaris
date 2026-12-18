@@ -447,6 +447,11 @@ i18n_keys! {
     MicWhiteNoise => "Microphone: white noise",
     MicWhiteNoiseHint => "The only mic input this build has; carts wanting a breath hear static.",
     EnableJit => "JIT recompiler",
+    JitFastMemory => "Fast memory",
+    JitFastMemoryHint =>
+        "Maps the console's memory into this process so the JIT's loads and stores skip the \
+        memory map, as melonDS's option does. Turn it off to rule it out when something \
+        misbehaves under the JIT.",
     EnableJitHint => "melonDS's recompiler: much faster than the interpreter, and as melonDS's own, not quite as exact.",
     EmulationSpeed => "Emulation speed",
     Speed => "Speed",

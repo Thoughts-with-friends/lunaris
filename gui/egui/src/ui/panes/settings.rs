@@ -25,6 +25,12 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
             .on_hover_text(tr.t(K::MicWhiteNoiseHint));
         if melon_core_api::JIT_AVAILABLE {
             ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
+            ui.add_enabled_ui(app.jit, |ui| {
+                ui.indent("jit-options", |ui| {
+                    ui.checkbox(&mut app.jit_fast_memory, tr.t(K::JitFastMemory))
+                        .on_hover_text(tr.t(K::JitFastMemoryHint));
+                });
+            });
         }
     });
 }

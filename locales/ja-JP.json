@@ -549,5 +549,7 @@
   "instance_title": "lunaris - インスタンス {0}",
   "instance_username": "インスタンス {0} のユーザー名",
   "pacing_section": "速度の調整",
-  "console_section": "本体"
+  "console_section": "本体",
+  "jit_fast_memory": "ファストメモリ",
+  "jit_fast_memory_hint": "本体のメモリをこのプロセスに割り当て、JIT の読み書きがメモリマップを経由しないようにします (melonDS の同名オプション)。JIT で不具合が出たとき、原因から外すためにオフにできます。"
 }

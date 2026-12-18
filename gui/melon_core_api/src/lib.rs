@@ -545,14 +545,24 @@ impl Nds {
     // const only in a build without the JIT
     #[allow(clippy::missing_const_for_fn)]
     pub fn set_jit(&mut self, on: bool) -> bool {
+        self.set_jit_with(on, true)
+    }
+
+    /// [`Self::set_jit`], choosing whether the JIT uses fast memory (melonDS's
+    /// "JIT ▸ Fast memory"): guest memory mapped into the host's address space
+    /// so loads and stores skip the memory map.
+    pub fn set_jit_with(&mut self, on: bool, fast_memory: bool) -> bool {
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         {
-            self.core.set_jit_args(on.then(melon_core::armjit::JitArgs::default));
+            self.core.set_jit_args(on.then(|| melon_core::armjit::JitArgs {
+                fast_memory,
+                ..melon_core::armjit::JitArgs::default()
+            }));
             self.core.is_jit_enabled()
         }
         #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
         {
-            let _ = on;
+            let _ = (on, fast_memory);
             false
         }
     }

@@ -41,6 +41,8 @@ pub struct Settings {
     pub cheats_enabled: bool,
     /// melonDS's "Enable JIT"; only acted on in a build with the JIT.
     pub jit: bool,
+    /// melonDS's "JIT ▸ Fast memory"; only acted on with the JIT on.
+    pub jit_fast_memory: bool,
     /// Output volume, 0.0 to 1.0.
     pub volume: f32,
     /// Where savestates go. Empty means "beside the ROM", melonDS's default.
@@ -122,6 +124,7 @@ impl Default for Settings {
             speed: crate::speed::DEFAULT,
             cheats_enabled: false,
             jit: false,
+            jit_fast_memory: true,
             volume: 0.2,
             state_dir: None,
             save_dir: None,
