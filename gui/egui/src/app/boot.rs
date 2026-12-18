@@ -53,7 +53,7 @@ impl MelonEgui {
             gl_share: None,
             applied_renderer: None,
             limit_framerate: settings.limit_framerate,
-            mic_static: false,
+            mic_level: 0,
             speed: crate::speed::clamp(settings.speed),
             cheats: Vec::new(),
             cheats_enabled: settings.cheats_enabled,

@@ -21,7 +21,7 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     section(ui, tr.t(K::ConsoleSection), |ui| {
         ui.label(tr.t(K::ConsoleKind));
         ui.label(tr.t(K::NoOtherBootMode));
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
             .on_hover_text(tr.t(K::MicWhiteNoiseHint));
         if melon_core_api::JIT_AVAILABLE {
             ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
@@ -491,7 +491,7 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::Microphone), |ui| {
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise));
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise));
     });
     ui.weak(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
 }

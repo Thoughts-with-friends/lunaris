@@ -64,6 +64,11 @@ fn settled(slider: &egui::Response) -> bool {
     slider.drag_stopped() || slider.changed() && !slider.dragged()
 }
 
+/// The mic's white noise loudness, 0 to 100 percent (also in the settings).
+pub(crate) fn mic_level_slider(ui: &mut Ui, level: &mut u8, label: &str) -> egui::Response {
+    ui.add(egui::Slider::new(level, 0..=100).suffix("%").text(label))
+}
+
 /// A tinted, rounded button.
 fn chip(ui: &mut Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     ui.add(chip_button(text, color))
@@ -194,6 +199,14 @@ impl MelonEgui {
         let volume = ui.add(chip_button(text, color).min_size(egui::vec2(68.0, 0.0)));
         changed |= popup_above(&volume, |ui| self.volume_popup(ui)).unwrap_or(false);
 
+        // White noise on the mic, for carts that want a breath; not saved.
+        let (text, color) = match self.mic_level {
+            0 => (self.i18n().s(K::StatusMicOff), FAINT),
+            level => (self.i18n().f(K::StatusMicLevel, &[&level]), WARNING),
+        };
+        let mic = ui.add(chip_button(text, color).min_size(egui::vec2(64.0, 0.0)));
+        popup_above(&mic, |ui| self.mic_popup(ui));
+
         // View > Show FPS; a click toggles the framerate limiter.
         if self.is_loaded() && self.view.show_fps {
             let tr = self.translations.get(&self.language);
@@ -263,6 +276,19 @@ impl MelonEgui {
             }
         });
         changed
+    }
+
+    /// The mic's white noise: a slider, and a way to switch it off.
+    fn mic_popup(&mut self, ui: &mut Ui) {
+        ui.set_width(240.0);
+        let tr = self.i18n();
+        let [label, off] = [K::MicWhiteNoise, K::StatusMicOff].map(|key| tr.s(key));
+        ui.spacing_mut().slider_width = 180.0;
+        mic_level_slider(ui, &mut self.mic_level, "");
+        ui.label(RichText::new(label).small());
+        if ui.add_enabled(self.mic_level > 0, egui::Button::new(off)).clicked() {
+            self.mic_level = 0;
+        }
     }
 
     /// Emulation speed: a slider, the pad's steps, and the limiter.

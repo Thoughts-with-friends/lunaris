@@ -252,8 +252,9 @@ pub struct MelonEgui {
     /// Whether to pace the core against wall-clock time. Off, it runs as fast
     /// as it can, matching melonDS's "Limit framerate".
     pub limit_framerate: bool,
-    /// White noise on the microphone, the only mic input this build has.
-    pub mic_static: bool,
+    /// White noise on the microphone, the only mic input this build has:
+    /// its loudness, 0 (silence) to 100 percent. Not saved, as blowing is brief.
+    pub mic_level: u8,
     /// How fast the console runs relative to real time, 0.5x to 4x. Stepped by
     /// the pad's left-stick click and by the Emu settings pane; see
     /// [`crate::speed`] and [`Self::effective_speed`].

@@ -743,6 +743,8 @@ i18n_keys! {
     StatusNoGame => "No game · Open ROM...",
     StatusUnlimited => "unlimited",
     StatusMuted => "muted",
+    StatusMicOff => "mic off",
+    StatusMicLevel => "mic {0}%",
     StatusXbrzOff => "xBRZ off",
     StatusRemoteWaiting => "⇄ Remote: waiting for a client",
     StatusRemoteConnecting => "⇄ Remote: connecting...",

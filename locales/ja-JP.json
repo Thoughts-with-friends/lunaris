@@ -512,6 +512,8 @@
   "status_no_game": "ゲームなし · ROM を開く...",
   "status_unlimited": "無制限",
   "status_muted": "ミュート",
+  "status_mic_off": "マイク オフ",
+  "status_mic_level": "マイク {0}%",
   "status_xbrz_off": "xBRZ オフ",
   "status_remote_waiting": "⇄ リモート: クライアント待ち",
   "status_remote_connecting": "⇄ リモート: 接続中...",

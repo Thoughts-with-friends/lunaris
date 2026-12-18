@@ -75,7 +75,7 @@ pub(crate) struct Control {
     /// The stylus, or `None` lifted.
     pub(crate) touch: Option<(u16, u16)>,
     /// Feed the microphone white noise.
-    pub(crate) mic_static: bool,
+    pub(crate) mic_level: u8,
 }
 
 impl Default for Control {
@@ -88,7 +88,7 @@ impl Default for Control {
             audio_sync: false,
             keys: 0,
             touch: None,
-            mic_static: false,
+            mic_level: 0,
         }
     }
 }
@@ -472,7 +472,7 @@ fn run_one(emu: &Mutex<Emu>, link: &Link, gl: Option<&glow::Context>) -> bool {
         return false;
     }
     guard.set_input(control.keys, control.touch);
-    guard.nds.set_mic_static(control.mic_static);
+    guard.nds.set_mic_level(control.mic_level);
     let result = guard.run_frame_checked();
     link.clock.store(guard.nds.frame_count(), Ordering::Release);
     if let Some(gl) = gl {

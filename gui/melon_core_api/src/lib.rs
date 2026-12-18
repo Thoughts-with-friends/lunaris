@@ -19,7 +19,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
 };
 
@@ -237,7 +237,7 @@ pub const JIT_AVAILABLE: bool = cfg!(all(feature = "jit", target_arch = "x86_64"
 pub struct Nds {
     core: Box<Core>,
     host: SharedHost,
-    mic_static: Arc<AtomicBool>,
+    mic_level: Arc<AtomicU8>,
     top: Vec<u32>,
     bottom: Vec<u32>,
     have_frame: bool,
@@ -278,8 +278,8 @@ impl Nds {
     /// A console with nothing in the slot.
     pub fn without_cart(instance_id: u32, host: Box<dyn Host>) -> Self {
         let host = Arc::new(Mutex::new(host));
-        let mic_static = Arc::new(AtomicBool::new(false));
-        let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_static));
+        let mic_level = Arc::new(AtomicU8::new(0));
+        let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_level));
         let mut core = Core::new(0, Box::new(bridge));
 
         let firmware = &mut core.spi.firmware_mem.firmware;
@@ -290,7 +290,7 @@ impl Nds {
         Self {
             core,
             host,
-            mic_static,
+            mic_level,
             top: vec![0; SCREEN_WIDTH.wrapping_mul(SCREEN_HEIGHT)],
             bottom: vec![0; SCREEN_WIDTH.wrapping_mul(SCREEN_HEIGHT)],
             have_frame: false,
@@ -403,9 +403,9 @@ impl Nds {
         self.core.release_screen();
     }
 
-    /// Mic input as white noise while on (set per frame).
-    pub fn set_mic_static(&mut self, on: bool) {
-        self.mic_static.store(on, Ordering::Relaxed);
+    /// Mic input as white noise at `percent` loudness, 0 for silence (set per frame).
+    pub fn set_mic_level(&mut self, percent: u8) {
+        self.mic_level.store(percent.min(100), Ordering::Relaxed);
     }
 
     /// Whether the framebuffers follow the console (off: they hold the
