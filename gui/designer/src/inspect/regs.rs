@@ -1,14 +1,16 @@
 //! Live registers of every block: I/O address, name, width, a reader and
 //! the bit fields to decode it with (GBATEK names and layouts).
 //!
-//! Readers look at core state directly (getters and fields) rather than
-//! going through the CPU bus, so inspecting never has side effects: no
-//! FIFO is popped, no cartridge word consumed, nothing is logged.
+//! Registers are read the way their CPU reads them, except for those whose
+//! reading does something (KEYINPUT ends a lag frame) or that cannot be read
+//! (the BG offsets): these come from the core's fields. FIFO and cartridge
+//! data ports are not in the catalogue, so inspecting consumes nothing.
 
 use std::collections::HashMap;
 
-use ds_emu::Emulator;
-use ds_peripherals::ipc::Side;
+use melon_core::nds::Nds;
+
+use crate::{console::Console, diagram::hw::Cpu};
 
 /// Bits `lo..=hi` of a register.
 pub struct Field {
@@ -25,7 +27,7 @@ impl Field {
     }
 }
 
-pub type Reader = Box<dyn Fn(&Emulator) -> u32>;
+pub type Reader = Box<dyn Fn(&mut Console) -> u32>;
 
 pub struct Reg {
     /// I/O address; 0 for core-internal state (CPU registers...).
@@ -45,10 +47,24 @@ fn reg(
     addr: u32,
     name: impl Into<String>,
     bits: u8,
-    read: impl Fn(&Emulator) -> u32 + 'static,
+    read: impl Fn(&mut Nds) -> u32 + 'static,
     fields: &'static [Field],
 ) -> Reg {
-    Reg { addr, name: name.into(), bits, read: Box::new(read), fields }
+    let read = Box::new(move |console: &mut Console| read(console.core()));
+    Reg { addr, name: name.into(), bits, read, fields }
+}
+
+/// The register at `addr` as `cpu` reads it.
+fn io(cpu: Cpu, addr: u32, name: impl Into<String>, bits: u8, fields: &'static [Field]) -> Reg {
+    let read = move |nds: &mut Nds| match (cpu, bits) {
+        (Cpu::Arm9, 8) => nds.arm9_read::<u8>(addr).into(),
+        (Cpu::Arm9, 16) => nds.arm9_read::<u16>(addr).into(),
+        (Cpu::Arm9, _) => nds.arm9_read::<u32>(addr),
+        (Cpu::Arm7, 8) => nds.arm7_read::<u8>(addr).into(),
+        (Cpu::Arm7, 16) => nds.arm7_read::<u16>(addr).into(),
+        (Cpu::Arm7, _) => nds.arm7_read::<u32>(addr),
+    };
+    reg(addr, name, bits, read, fields)
 }
 
 const DISPCNT: &[Field] = &[
@@ -281,7 +297,11 @@ const CPSR: &[Field] = &[
 ];
 const NONE: &[Field] = &[];
 
-fn cpu_regs(arm9: bool) -> Vec<Reg> {
+fn cpu_regs(cpu: Cpu) -> Vec<Reg> {
+    let arm = move |nds: &mut Nds| match cpu {
+        Cpu::Arm9 => (nds.arm9.arm.r, nds.arm9.arm.cpsr, nds.arm9.arm.halted),
+        Cpu::Arm7 => (nds.arm7.arm.r, nds.arm7.arm.cpsr, nds.arm7.arm.halted),
+    };
     let mut regs: Vec<Reg> = (0..16)
         .map(|i| {
             let name = match i {
@@ -290,168 +310,86 @@ fn cpu_regs(arm9: bool) -> Vec<Reg> {
                 15 => "PC".to_owned(),
                 _ => format!("R{i}"),
             };
-            reg(0, name, 32, move |e| (if arm9 { &e.arm9 } else { &e.arm7 }).regs[i], NONE)
+            reg(0, name, 32, move |nds| arm(nds).0[i], NONE)
         })
         .collect();
-    regs.push(reg(0, "CPSR", 32, move |e| (if arm9 { &e.arm9 } else { &e.arm7 }).cpsr.get(), CPSR));
-    regs.push(reg(
-        0,
-        "HALTED",
-        8,
-        move |e| u32::from((if arm9 { &e.arm9 } else { &e.arm7 }).halted),
-        NONE,
-    ));
+    regs.push(reg(0, "CPSR", 32, move |nds| arm(nds).1, CPSR));
+    regs.push(reg(0, "HALTED", 8, move |nds| arm(nds).2.into(), NONE));
     regs
 }
 
-fn engine_2d(b: bool) -> Vec<Reg> {
-    let base = if b { 0x0400_1000 } else { 0x0400_0000 };
-    let mut regs = vec![reg(
-        base,
-        "DISPCNT",
-        32,
-        move |e| if b { e.gpu.get_dispcnt_b() } else { e.gpu.get_dispcnt_a() },
-        DISPCNT,
-    )];
+fn engine_2d(engine: usize) -> Vec<Reg> {
+    let base = 0x0400_0000 + 0x1000 * engine as u32;
+    let mut regs = vec![io(Cpu::Arm9, base, "DISPCNT", 32, DISPCNT)];
     for i in 0..4 {
-        regs.push(reg(
-            base + 8 + 2 * i as u32,
-            format!("BG{i}CNT"),
-            16,
-            move |e| u32::from(if b { e.gpu.get_bgcnt_b(i) } else { e.gpu.get_bgcnt_a(i) }),
-            BGCNT,
-        ));
+        regs.push(io(Cpu::Arm9, base + 8 + 2 * i, format!("BG{i}CNT"), 16, BGCNT));
     }
     for i in 0..4 {
+        let at = base + 0x10 + 4 * i as u32;
         regs.push(reg(
-            base + 0x10 + 4 * i as u32,
+            at,
             format!("BG{i}HOFS"),
             16,
-            move |e| u32::from(if b { e.gpu.get_bghofs_b(i) } else { e.gpu.get_bghofs_a(i) }),
+            move |nds| nds.gpu.gpu2d[engine].bg_x_pos[i].into(),
             NONE,
         ));
         regs.push(reg(
-            base + 0x12 + 4 * i as u32,
+            at + 2,
             format!("BG{i}VOFS"),
             16,
-            move |e| u32::from(if b { e.gpu.get_bgvofs_b(i) } else { e.gpu.get_bgvofs_a(i) }),
+            move |nds| nds.gpu.gpu2d[engine].bg_y_pos[i].into(),
             NONE,
         ));
     }
-    regs.push(reg(
-        base + 0x48,
-        "WININ",
-        16,
-        move |e| u32::from(if b { e.gpu.get_winin_b() } else { e.gpu.get_winin_a() }),
-        NONE,
-    ));
-    regs.push(reg(
-        base + 0x4A,
-        "WINOUT",
-        16,
-        move |e| u32::from(if b { e.gpu.get_winout_b() } else { e.gpu.get_winout_a() }),
-        NONE,
-    ));
-    regs.push(reg(
-        base + 0x50,
-        "BLDCNT",
-        16,
-        move |e| u32::from(if b { e.gpu.get_bldcnt_b() } else { e.gpu.get_bldcnt_a() }),
-        NONE,
-    ));
-    regs.push(reg(
-        base + 0x52,
-        "BLDALPHA",
-        16,
-        move |e| u32::from(if b { e.gpu.get_bldalpha_b() } else { e.gpu.get_bldalpha_a() }),
-        NONE,
-    ));
-    regs.push(reg(
-        base + 0x6C,
-        "MASTER_BRIGHT",
-        16,
-        move |e| {
-            u32::from(if b { e.gpu.get_master_bright_b() } else { e.gpu.get_master_bright_a() })
-        },
-        MASTER_BRIGHT,
-    ));
-    if !b {
-        regs.push(reg(0x0400_0064, "DISPCAPCNT", 32, |e| e.gpu.get_dispcapcnt_a(), NONE));
+    for (at, name, fields) in [
+        (0x48, "WININ", NONE),
+        (0x4A, "WINOUT", NONE),
+        (0x50, "BLDCNT", NONE),
+        (0x52, "BLDALPHA", NONE),
+        (0x6C, "MASTER_BRIGHT", MASTER_BRIGHT),
+    ] {
+        regs.push(io(Cpu::Arm9, base + at, name, 16, fields));
+    }
+    if engine == 0 {
+        regs.push(io(Cpu::Arm9, 0x0400_0064, "DISPCAPCNT", 32, NONE));
     }
     regs
 }
 
-fn dma(arm7: bool) -> Vec<Reg> {
-    let mut regs = Vec::new();
-    for ch in 0..4 {
-        let index = ch + if arm7 { 4 } else { 0 };
-        let base = 0x0400_00B0 + 12 * ch as u32;
-        regs.push(reg(base, format!("DMA{ch}SAD"), 32, move |e| e.dma.read_source(index), NONE));
-        regs.push(reg(
-            base + 8,
-            format!("DMA{ch}CNT_L"),
-            16,
-            move |e| u32::from(e.dma.read_len(index)),
-            NONE,
-        ));
-        regs.push(reg(
-            base + 10,
-            format!("DMA{ch}CNT_H"),
-            16,
-            move |e| u32::from(e.dma.read_cnt(index)),
-            DMACNT,
-        ));
-    }
-    regs
+fn dma(cpu: Cpu) -> Vec<Reg> {
+    (0..4)
+        .flat_map(|ch| {
+            let base = 0x0400_00B0 + 12 * ch;
+            [
+                io(cpu, base, format!("DMA{ch}SAD"), 32, NONE),
+                io(cpu, base + 8, format!("DMA{ch}CNT_L"), 16, NONE),
+                io(cpu, base + 10, format!("DMA{ch}CNT_H"), 16, DMACNT),
+            ]
+        })
+        .collect()
 }
 
-fn timers(arm7: bool) -> Vec<Reg> {
-    let mut regs = Vec::new();
-    for t in 0..4 {
-        let index = t + if arm7 { 0 } else { 4 };
-        let base = 0x0400_0100 + 4 * t as u32;
-        regs.push(reg(
-            base,
-            format!("TM{t}CNT_L"),
-            16,
-            move |e| u32::from(e.nds_timing.read_lo(index)),
-            NONE,
-        ));
-        regs.push(reg(
-            base + 2,
-            format!("TM{t}CNT_H"),
-            16,
-            move |e| u32::from(e.nds_timing.read_hi(index)),
-            TMCNT,
-        ));
-    }
-    regs
+fn timers(cpu: Cpu) -> Vec<Reg> {
+    (0..4)
+        .flat_map(|t| {
+            let base = 0x0400_0100 + 4 * t;
+            [
+                io(cpu, base, format!("TM{t}CNT_L"), 16, NONE),
+                io(cpu, base + 2, format!("TM{t}CNT_H"), 16, TMCNT),
+            ]
+        })
+        .collect()
 }
 
-fn irq(arm7: bool) -> Vec<Reg> {
-    let fields = if arm7 { IRQ7 } else { IRQ9 };
+fn irq(cpu: Cpu) -> Vec<Reg> {
+    let fields = match cpu {
+        Cpu::Arm9 => IRQ9,
+        Cpu::Arm7 => IRQ7,
+    };
     vec![
-        reg(
-            0x0400_0208,
-            "IME",
-            32,
-            move |e| (if arm7 { &e.int7_reg } else { &e.int9_reg }).ime,
-            NONE,
-        ),
-        reg(
-            0x0400_0210,
-            "IE",
-            32,
-            move |e| (if arm7 { &e.int7_reg } else { &e.int9_reg }).irq_enable,
-            fields,
-        ),
-        reg(
-            0x0400_0214,
-            "IF",
-            32,
-            move |e| (if arm7 { &e.int7_reg } else { &e.int9_reg }).irq_flags,
-            fields,
-        ),
+        io(cpu, 0x0400_0208, "IME", 32, NONE),
+        io(cpu, 0x0400_0210, "IE", 32, fields),
+        io(cpu, 0x0400_0214, "IF", 32, fields),
     ]
 }
 
@@ -461,13 +399,6 @@ fn sample(mem: &[u8]) -> u32 {
         .fold(0u32, |acc, c| acc.rotate_left(5) ^ u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
 }
 
-fn fpga_accesses(e: &Emulator) -> u32 {
-    e.slot2
-        .device()
-        .and_then(|d| d.as_any().downcast_ref::<ds_fpga::FpgaSlot>())
-        .map_or(0, |f| f.accesses as u32)
-}
-
 /// Registers of every block, built once.
 pub struct Catalog {
     map: HashMap<&'static str, Vec<Reg>>,
@@ -475,226 +406,165 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new() -> Self {
-        let vramcnt = |bank: usize| {
+        use Cpu::{Arm7, Arm9};
+
+        let vramcnt = |bank: u32| {
             let name = format!("VRAMCNT_{}", (b'A' + bank as u8) as char);
-            let addr = 0x0400_0240 + bank as u32 + u32::from(bank >= 7);
-            reg(
-                addr,
-                name,
-                8,
-                move |e| {
-                    u32::from(match bank {
-                        0 => e.gpu.get_vramcnt_a(),
-                        1 => e.gpu.get_vramcnt_b(),
-                        2 => e.gpu.get_vramcnt_c(),
-                        3 => e.gpu.get_vramcnt_d(),
-                        4 => e.gpu.get_vramcnt_e(),
-                        5 => e.gpu.get_vramcnt_f(),
-                        6 => e.gpu.get_vramcnt_g(),
-                        7 => e.gpu.get_vramcnt_h(),
-                        _ => e.gpu.get_vramcnt_i(),
-                    })
-                },
-                VRAMCNT,
-            )
+            io(Arm9, 0x0400_0240 + bank + u32::from(bank >= 7), name, 8, VRAMCNT)
         };
         let lcd = || {
             vec![
-                reg(0x0400_0004, "DISPSTAT", 16, |e| u32::from(e.gpu.get_dispstat9()), DISPSTAT),
-                reg(0x0400_0006, "VCOUNT", 16, |e| u32::from(e.gpu.get_vcount()), NONE),
-                reg(0x0400_0304, "POWCNT1", 16, |e| u32::from(e.gpu.get_powcnt1()), POWCNT1),
+                io(Arm9, 0x0400_0004, "DISPSTAT", 16, DISPSTAT),
+                io(Arm9, 0x0400_0006, "VCOUNT", 16, NONE),
+                io(Arm9, 0x0400_0304, "POWCNT1", 16, POWCNT1),
             ]
         };
-        let spu_channels = (0..16).map(|ch| {
-            let addr = 0x0400_0400 + 16 * ch;
-            reg(addr, format!("SOUND{ch}CNT"), 32, move |e| e.spu.read32(addr), SOUNDXCNT)
-        });
+        let memory = |addr, read: fn(&Nds) -> &[u8]| {
+            reg(addr, "content sample", 32, move |nds| sample(read(nds)), NONE)
+        };
+        let extkeyin = || io(Arm7, 0x0400_0136, "EXTKEYIN (ARM7)", 16, EXTKEYIN);
+        let soundcnt = || io(Arm7, 0x0400_0500, "SOUNDCNT", 16, SOUNDCNT);
+        let powcnt2 = || io(Arm7, 0x0400_0304, "POWCNT2 (ARM7)", 16, POWCNT2);
 
-        let mut map: HashMap<&'static str, Vec<Reg>> = HashMap::new();
-        map.insert("arm9", cpu_regs(true));
-        map.insert("arm7", cpu_regs(false));
-        map.insert("irq9", irq(false));
-        map.insert("irq7", irq(true));
-        map.insert("dma9", dma(false));
-        map.insert("dma7", dma(true));
-        map.insert("timers9", timers(false));
-        map.insert("timers7", timers(true));
-        map.insert(
-            "ic9",
-            vec![
-                reg(0x0400_0204, "EXMEMCNT", 16, |e| u32::from(e.ex_mem_cnt), EXMEMCNT),
-                reg(0x0400_0300, "POSTFLG", 8, |e| u32::from(e.postflg9), NONE),
-            ],
-        );
-        map.insert("ic7", vec![reg(0x0400_0300, "POSTFLG", 8, |e| u32::from(e.postflg7), NONE)]);
-        map.insert(
-            "math",
-            vec![
-                reg(0x0400_0280, "DIVCNT", 16, |e| u32::from(e.divcnt), DIVCNT),
-                reg(0x0400_0290, "DIV_NUMER_L", 32, |e| e.div_numer as u32, NONE),
-                reg(0x0400_0294, "DIV_NUMER_H", 32, |e| (e.div_numer >> 32) as u32, NONE),
-                reg(0x0400_0298, "DIV_DENOM_L", 32, |e| e.div_denom as u32, NONE),
-                reg(0x0400_029C, "DIV_DENOM_H", 32, |e| (e.div_denom >> 32) as u32, NONE),
-                reg(0x0400_02A0, "DIV_RESULT_L", 32, |e| e.div_result as u32, NONE),
-                reg(0x0400_02A8, "DIVREM_RESULT_L", 32, |e| e.div_remresult as u32, NONE),
-                reg(0x0400_02B0, "SQRTCNT", 16, |e| u32::from(e.sqrtcnt), NONE),
-                reg(0x0400_02B4, "SQRT_RESULT", 32, |e| e.sqrt_result, NONE),
-                reg(0x0400_02B8, "SQRT_PARAM_L", 32, |e| e.sqrt_param as u32, NONE),
-            ],
-        );
-        map.insert(
-            "ipc",
-            vec![
-                reg(
-                    0x0400_0180,
-                    "IPCSYNC (ARM9)",
-                    16,
-                    |e| u32::from(e.ipc.read_sync(Side::Arm9)),
-                    IPCSYNC,
-                ),
-                reg(
-                    0x0400_0184,
-                    "IPCFIFOCNT (ARM9)",
-                    16,
-                    |e| u32::from(e.ipc.read_cnt(Side::Arm9)),
-                    IPCFIFOCNT,
-                ),
-                reg(
-                    0x0400_0180,
-                    "IPCSYNC (ARM7)",
-                    16,
-                    |e| u32::from(e.ipc.read_sync(Side::Arm7)),
-                    IPCSYNC,
-                ),
-                reg(
-                    0x0400_0184,
-                    "IPCFIFOCNT (ARM7)",
-                    16,
-                    |e| u32::from(e.ipc.read_cnt(Side::Arm7)),
-                    IPCFIFOCNT,
-                ),
-            ],
-        );
-        map.insert(
-            "main_ram",
-            vec![reg(0x0200_0000, "content sample", 32, |e| sample(&e.main_ram), NONE)],
-        );
-        map.insert(
-            "wram",
-            vec![
-                reg(0x0400_0247, "WRAMCNT", 8, |e| u32::from(e.wram_cnt), &[]),
-                reg(0x0300_0000, "content sample", 32, |e| sample(&e.shared_wram), NONE),
-            ],
-        );
-        map.insert(
-            "wram7",
-            vec![reg(0x0380_0000, "content sample", 32, |e| sample(&e.arm7_wram), NONE)],
+        let mut spu = vec![
+            soundcnt(),
+            io(Arm7, 0x0400_0504, "SOUNDBIAS", 16, NONE),
+            io(Arm7, 0x0400_0508, "SNDCAPCNT", 16, NONE),
+        ];
+        spu.extend(
+            (0..16)
+                .map(|ch| io(Arm7, 0x0400_0400 + 16 * ch, format!("SOUND{ch}CNT"), 32, SOUNDXCNT)),
         );
         let mut vram: Vec<Reg> = (0..9).map(vramcnt).collect();
-        vram.push(reg(
-            0x0400_0240,
-            "VRAMSTAT (ARM7)",
-            8,
-            |e| u32::from(e.gpu.get_vramstat()),
-            NONE,
-        ));
-        map.insert("vram", vram);
-        map.insert(
-            "slot1",
-            vec![
-                reg(0x0400_01A0, "AUXSPICNT", 16, |e| u32::from(e.cart.get_auxspicnt()), AUXSPICNT),
-                reg(0x0400_01A2, "AUXSPIDATA", 8, |e| u32::from(e.cart.read_auxspidata()), NONE),
-                reg(0x0400_01A4, "ROMCTRL", 32, |e| e.cart.get_romctrl(), ROMCTRL),
-            ],
-        );
-        map.insert(
-            "slot2",
-            vec![
-                reg(0x0400_0204, "EXMEMCNT", 16, |e| u32::from(e.ex_mem_cnt), EXMEMCNT),
-                reg(0, "FPGA accesses", 32, fpga_accesses, NONE),
-            ],
-        );
-        map.insert(
-            "keypad",
-            vec![
-                reg(0x0400_0130, "KEYINPUT", 16, |e| u32::from(e.key_input.get_value()), KEYINPUT),
-                reg(
-                    0x0400_0136,
-                    "EXTKEYIN (ARM7)",
-                    16,
-                    |e| u32::from(e.ext_key_in.get_value()),
-                    EXTKEYIN,
-                ),
-            ],
-        );
-        let mut spu = vec![
-            reg(0x0400_0500, "SOUNDCNT", 16, |e| e.spu.read32(0x0400_0500), SOUNDCNT),
-            reg(0x0400_0504, "SOUNDBIAS", 16, |e| e.spu.read32(0x0400_0504), NONE),
-            reg(0x0400_0508, "SNDCAPCNT", 16, |e| e.spu.read32(0x0400_0508), NONE),
-        ];
-        spu.extend(spu_channels);
-        map.insert("spu", spu);
-        map.insert(
-            "speaker",
-            vec![
-                reg(0x0400_0500, "SOUNDCNT", 16, |e| e.spu.read32(0x0400_0500), SOUNDCNT),
-                reg(
-                    0x0400_0304,
-                    "POWCNT2 (ARM7)",
-                    16,
-                    |e| u32::from(e.pow_cnt2.get_value()),
-                    POWCNT2,
-                ),
-            ],
-        );
-        map.insert(
-            "spi",
-            vec![
-                reg(0x0400_01C0, "SPICNT", 16, |e| u32::from(e.spi.get_spicnt()), SPICNT),
-                reg(0x0400_01C2, "SPIDATA", 8, |e| u32::from(e.spi.read_spidata()), NONE),
-            ],
-        );
-        map.insert(
-            "pmic",
-            vec![reg(0x0400_0304, "POWCNT2", 16, |e| u32::from(e.pow_cnt2.get_value()), POWCNT2)],
-        );
-        map.insert(
-            "tsc",
-            vec![reg(
-                0x0400_0136,
-                "EXTKEYIN",
-                16,
-                |e| u32::from(e.ext_key_in.get_value()),
-                EXTKEYIN,
-            )],
-        );
-        map.insert("rtc", vec![reg(0x0400_0138, "RTC", 16, |e| u32::from(e.rtc.read()), NONE)]);
-        map.insert("wifi", vec![reg(0, "W clock (us, low)", 32, |e| e.wifi.clock() as u32, NONE)]);
-        map.insert(
-            "ge3d",
-            vec![
-                reg(0x0400_0600, "GXSTAT", 32, |e| e.gpu.engine_3d.get_gxstat(), GXSTAT),
-                reg(0x0400_0604, "RAM_COUNT", 32, |e| e.gpu.engine_3d.read_reg(0x0400_0604), NONE),
-            ],
-        );
-        map.insert(
-            "re3d",
-            vec![reg(
-                0x0400_0060,
-                "DISP3DCNT",
-                16,
-                |e| u32::from(e.gpu.get_disp3dcnt()),
-                DISP3DCNT,
-            )],
-        );
-        map.insert("eng2d_a", engine_2d(false));
-        map.insert("eng2d_b", engine_2d(true));
-        map.insert("lcd_top", lcd());
-        map.insert("lcd_bottom", lcd());
+        vram.push(io(Arm7, 0x0400_0240, "VRAMSTAT (ARM7)", 8, NONE));
+        let fpga_accesses = Reg {
+            addr: 0,
+            name: "FPGA accesses".to_owned(),
+            bits: 32,
+            read: Box::new(|console| console.fpga().map_or(0, |fpga| fpga.accesses as u32)),
+            fields: NONE,
+        };
+
+        let map = HashMap::from([
+            ("arm9", cpu_regs(Arm9)),
+            ("arm7", cpu_regs(Arm7)),
+            ("irq9", irq(Arm9)),
+            ("irq7", irq(Arm7)),
+            ("dma9", dma(Arm9)),
+            ("dma7", dma(Arm7)),
+            ("timers9", timers(Arm9)),
+            ("timers7", timers(Arm7)),
+            (
+                "ic9",
+                vec![
+                    io(Arm9, 0x0400_0204, "EXMEMCNT", 16, EXMEMCNT),
+                    io(Arm9, 0x0400_0300, "POSTFLG", 8, NONE),
+                ],
+            ),
+            ("ic7", vec![io(Arm7, 0x0400_0300, "POSTFLG", 8, NONE)]),
+            (
+                "math",
+                vec![
+                    io(Arm9, 0x0400_0280, "DIVCNT", 16, DIVCNT),
+                    io(Arm9, 0x0400_0290, "DIV_NUMER_L", 32, NONE),
+                    io(Arm9, 0x0400_0294, "DIV_NUMER_H", 32, NONE),
+                    io(Arm9, 0x0400_0298, "DIV_DENOM_L", 32, NONE),
+                    io(Arm9, 0x0400_029C, "DIV_DENOM_H", 32, NONE),
+                    io(Arm9, 0x0400_02A0, "DIV_RESULT_L", 32, NONE),
+                    io(Arm9, 0x0400_02A8, "DIVREM_RESULT_L", 32, NONE),
+                    io(Arm9, 0x0400_02B0, "SQRTCNT", 16, NONE),
+                    io(Arm9, 0x0400_02B4, "SQRT_RESULT", 32, NONE),
+                    io(Arm9, 0x0400_02B8, "SQRT_PARAM_L", 32, NONE),
+                ],
+            ),
+            (
+                "ipc",
+                vec![
+                    io(Arm9, 0x0400_0180, "IPCSYNC (ARM9)", 16, IPCSYNC),
+                    io(Arm9, 0x0400_0184, "IPCFIFOCNT (ARM9)", 16, IPCFIFOCNT),
+                    io(Arm7, 0x0400_0180, "IPCSYNC (ARM7)", 16, IPCSYNC),
+                    io(Arm7, 0x0400_0184, "IPCFIFOCNT (ARM7)", 16, IPCFIFOCNT),
+                ],
+            ),
+            ("main_ram", vec![memory(0x0200_0000, |nds| nds.main_ram.bytes())]),
+            (
+                "wram",
+                vec![
+                    io(Arm9, 0x0400_0247, "WRAMCNT", 8, NONE),
+                    memory(0x0300_0000, |nds| nds.shared_wram.bytes()),
+                ],
+            ),
+            ("wram7", vec![memory(0x0380_0000, |nds| nds.arm7_wram.bytes())]),
+            ("vram", vram),
+            (
+                "slot1",
+                vec![
+                    io(Arm9, 0x0400_01A0, "AUXSPICNT", 16, AUXSPICNT),
+                    io(Arm9, 0x0400_01A2, "AUXSPIDATA", 8, NONE),
+                    io(Arm9, 0x0400_01A4, "ROMCTRL", 32, ROMCTRL),
+                ],
+            ),
+            ("slot2", vec![io(Arm9, 0x0400_0204, "EXMEMCNT", 16, EXMEMCNT), fpga_accesses]),
+            (
+                "keypad",
+                vec![
+                    reg(0x0400_0130, "KEYINPUT", 16, |nds| nds.key_input & 0x3FF, KEYINPUT),
+                    extkeyin(),
+                ],
+            ),
+            ("spu", spu),
+            ("speaker", vec![soundcnt(), powcnt2()]),
+            (
+                "spi",
+                vec![
+                    io(Arm7, 0x0400_01C0, "SPICNT", 16, SPICNT),
+                    io(Arm7, 0x0400_01C2, "SPIDATA", 8, NONE),
+                ],
+            ),
+            ("pmic", vec![powcnt2()]),
+            ("tsc", vec![extkeyin()]),
+            ("rtc", vec![io(Arm7, 0x0400_0138, "RTC", 16, NONE)]),
+            (
+                "wifi",
+                vec![reg(0, "W clock (us, low)", 32, |nds| nds.wifi.us_timestamp() as u32, NONE)],
+            ),
+            (
+                "ge3d",
+                vec![
+                    io(Arm9, 0x0400_0600, "GXSTAT", 32, GXSTAT),
+                    io(Arm9, 0x0400_0604, "RAM_COUNT", 32, NONE),
+                ],
+            ),
+            ("re3d", vec![io(Arm9, 0x0400_0060, "DISP3DCNT", 16, DISP3DCNT)]),
+            ("eng2d_a", engine_2d(0)),
+            ("eng2d_b", engine_2d(1)),
+            ("lcd_top", lcd()),
+            ("lcd_bottom", lcd()),
+        ]);
         Self { map }
     }
 
     pub fn registers(&self, block: &str) -> &[Reg] {
         self.map.get(block).map_or(&[], Vec::as_slice)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diagram::hw::BLOCKS;
+
+    /// Every register of every block can be read, and reading twice gives the
+    /// same: nothing in the catalogue consumes what it shows.
+    #[test]
+    fn every_register_reads_without_side_effects() {
+        let catalog = Catalog::new();
+        let mut console = Console::placeholder();
+        for block in BLOCKS {
+            for reg in catalog.registers(block.id) {
+                let first = (reg.read)(&mut console);
+                assert_eq!((reg.read)(&mut console), first, "{} {}", block.id, reg.name);
+            }
+        }
     }
 }

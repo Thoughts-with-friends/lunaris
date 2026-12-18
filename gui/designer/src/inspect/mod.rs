@@ -96,32 +96,31 @@ impl Inspector {
         match id {
             "speaker" | "spu" => {
                 let frames = emu.frames;
-                self.audio.show(ui, emu.nds.audio_tap(), emu.nds.emulator(), frames);
+                self.audio.show(ui, &mut emu.nds, frames);
             }
-            "vram" => self.vram.show(ui, &emu.nds),
-            "main_ram" => self.memory.show(ui, &emu.nds.emulator().main_ram, 0x0200_0000),
-            "wram" => self.memory.show(ui, &emu.nds.emulator().shared_wram, 0x0300_0000),
-            "wram7" => self.memory.show(ui, &emu.nds.emulator().arm7_wram, 0x0380_0000),
+            "vram" => self.vram.show(ui, emu.nds.core()),
+            "main_ram" => self.memory.show(ui, emu.nds.core().main_ram.bytes(), 0x0200_0000),
+            "wram" => self.memory.show(ui, emu.nds.core().shared_wram.bytes(), 0x0300_0000),
+            "wram7" => self.memory.show(ui, emu.nds.core().arm7_wram.bytes(), 0x0380_0000),
             "slot2" => self.fpga.show(ui, emu),
             "arm9" | "arm7" => cpu_view(ui, emu, id == "arm9"),
             _ => screen_view(ui, emu, id),
         }
     }
 
-    fn registers(&mut self, ui: &mut egui::Ui, id: &'static str, emu: &Emu, time: f64) {
+    fn registers(&mut self, ui: &mut egui::Ui, id: &'static str, emu: &mut Emu, time: f64) {
         let regs = self.catalog.registers(id);
         if regs.is_empty() {
             ui.weak("No CPU-visible registers.");
             return;
         }
-        let e = emu.nds.emulator();
         egui::Grid::new(("regs", id)).striped(true).num_columns(3).show(ui, |ui| {
             ui.strong("address");
             ui.strong("register");
             ui.strong("value");
             ui.end_row();
             for (i, reg) in regs.iter().enumerate() {
-                let value = (reg.read)(e);
+                let value = (reg.read)(&mut emu.nds);
                 let entry = self.history.entry((id, i)).or_insert((value, f64::NEG_INFINITY));
                 if entry.0 != value {
                     *entry = (value, time);
@@ -177,12 +176,11 @@ impl Inspector {
         });
     }
 
-    pub fn show_net(&mut self, ui: &mut egui::Ui, net: &NetDef, emu: &Emu, time: f64) {
+    pub fn show_net(&mut self, ui: &mut egui::Ui, net: &NetDef, emu: &mut Emu, time: f64) {
         ui.heading(net.name);
         ui.label(format!("{:?} net", net.kind));
         ui.monospace(format!("{}.{}  ->  {}.{}", net.from.0, net.from.1, net.to.0, net.to.1));
-        if let Some((raised, pending)) = crate::diagram::canvas::irq_state(emu.nds.emulator(), net)
-        {
+        if let Some((raised, pending)) = crate::diagram::canvas::irq_state(emu.nds.core(), net) {
             let (text, color) = match (raised, pending) {
                 (true, _) => ("asserted (IF & IE)", Color32::from_rgb(230, 60, 60)),
                 (false, true) => ("pending in IF, masked by IE", Color32::from_rgb(240, 170, 60)),
@@ -205,16 +203,16 @@ impl Inspector {
     }
 }
 
-fn cpu_view(ui: &mut egui::Ui, emu: &Emu, arm9: bool) {
-    let e = emu.nds.emulator();
-    let cpu = if arm9 { &e.arm9 } else { &e.arm7 };
-    let cpsr = cpu.cpsr.get();
+fn cpu_view(ui: &mut egui::Ui, emu: &mut Emu, arm9: bool) {
+    let nds = emu.nds.core();
+    let cpu = if arm9 { &nds.arm9.arm } else { &nds.arm7.arm };
+    let cpsr = cpu.cpsr;
     ui.label(
         RichText::new(format!(
             "mode {}  {}  {}{}",
             views::cpu_mode(cpsr),
             if cpsr & 0x20 != 0 { "Thumb" } else { "ARM" },
-            if cpu.halted { "HALTED  " } else { "" },
+            if cpu.halted != 0 { "HALTED  " } else { "" },
             if cpsr & 0x80 != 0 { "IRQ off" } else { "IRQ on" },
         ))
         .strong(),
@@ -234,16 +232,17 @@ fn cpu_view(ui: &mut egui::Ui, emu: &Emu, arm9: bool) {
                     15 => "PC ".to_owned(),
                     _ => format!("R{i:<2}"),
                 });
-                ui.monospace(format!("{:08X}", cpu.regs[i]));
+                ui.monospace(format!("{:08X}", cpu.r[i]));
             }
             ui.end_row();
         }
     });
 }
 
-fn screen_view(ui: &mut egui::Ui, emu: &Emu, id: &str) {
-    let e = emu.nds.emulator();
-    let a_on_top = e.gpu.get_powcnt1() & 0x8000 != 0;
+fn screen_view(ui: &mut egui::Ui, emu: &mut Emu, id: &str) {
+    let nds = emu.nds.core();
+    let (powcnt1, vcount) = (nds.power_control9, nds.gpu.vcount);
+    let a_on_top = powcnt1 & 0x8000 != 0;
     let (screen, note) = match id {
         "lcd_top" => (0, if a_on_top { "showing engine A" } else { "showing engine B" }),
         "eng2d_a" => (
@@ -259,5 +258,5 @@ fn screen_view(ui: &mut egui::Ui, emu: &Emu, id: &str) {
     ui.label(note);
     let width = ui.available_width().min(512.0);
     ui.add(egui::Image::new((emu.screens[screen].id(), egui::vec2(width, width * 0.75))));
-    ui.monospace(format!("VCOUNT {:3}   POWCNT1 {:04X}", e.gpu.get_vcount(), e.gpu.get_powcnt1()));
+    ui.monospace(format!("VCOUNT {vcount:3}   POWCNT1 {powcnt1:04X}"));
 }

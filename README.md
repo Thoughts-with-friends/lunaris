@@ -52,48 +52,89 @@
 
 A Nintendo DS emulator - Rust-based
 
-## Quick Start on Lunaris Backend
+The emulation core (`crates/core`) is a port of [melonDS](https://github.com/melonDS-emu/melonDS)
+to Rust, including the C libraries it uses. No C or C++ compiler is needed.
 
-You can run the Lunaris backend directly from the source code. This is useful for development and testing purposes.
-
-- Imgui
-
-```shell
-cargo run --release --features release --package lunaris
-```
-
-- Egui
+## Quick Start
 
 ```shell
-# MSVC target
-cargo run --release --features release --package lunaris-egui
+# The emulator (the dev profile is opt-level 3: full speed without LTO's build time)
+cargo run --package lunaris
 
-# GNU target
-cargo +stable-x86_64-pc-windows-gnu run --release
+# With melonDS's JIT recompiler (x86-64; switched on in Emulation > Settings > Emulation)
+cargo run --features jit --package lunaris
+
+# The block-design debugger (see gui/designer/README.md)
+cargo run --package designer
+
+# The emulator with its locales/ in a folder, as a package ships it (JIT, no console
+# window); --release adds LTO and drops the Visual C++ runtime dependency
+cargo install-bin ./lunaris
+cargo install-bin ./lunaris --release
 ```
 
-## MelonDS Backend
+## Crates
 
-You can also select the Egui wrapper from Melonds. While some features are not supported, about 70 % of the features are available.
-
-- Egui on MelonDS Backend
-
-```shell
-cargo run --release --features release --package melon_egui
+```text
+ gui/egui       lunaris.exe  ─┐
+ gui/designer   designer.exe ─┴─> gui/melon_core_api ──> crates/core ──> crates/{blip_buf, fatfs}
+   │                                                          ^
+   ├─> gui/{audio, rom_library}                               │
+   ├─> gui/{melon_lan, remote}   (egui: LAN, Remote Desktop)  │
+   └─> crates/fpga               (designer: Slot-2 boards) ───┘
 ```
 
-### Multiplay Support (MelonDS Backend only)
+### Multiplayer
 
-Multiplayer support is currently not available in the Lunaris backend. However, you can use the Melonds-Egui to achieve multiplayer functionality.
+#### Two consoles on this PC
 
-Host User:
-1. Run the melon_egui.exe.
-2. The host launches the ROM, then clicks System > Remote Desktop > Host Remote Desktop game.
+Launch the second console from **Multiplayer**, then use **File → Open ROM**
+in its own window to choose a different game. Both consoles stay on the same
+local wireless link. Each reads its own saves, states and cheats. A missing
+save starts a new game. Existing files, including copies made by previous
+versions, are left in place.
 
-Client User:
-1. Run the melon_egui.exe.
-2. Config -> WiFi Settings: Select the WiFi network you want to connect to (VPN is also supported).
-3. The client clicks System > Remote Desktop > Join Remote Desktop game to connect.
+**Settings → General** lets you edit both DS usernames and the LAN player name.
+Reset the corresponding console to apply a DS username. The second window
+follows the first window's language until you choose a different language in
+its **Interface** settings.
+
+#### Remote Desktop
+
+Use the same build on both PCs. Allow **TCP and UDP** on the configured Remote
+Desktop port between the two machines. TCP carries encrypted save data. The
+video, sound and controls still use UDP. Use a private network or VPN.
+
+1. On the host, open the ROM and select **Multiplayer → Remote Desktop → Host Remote Desktop game**.
+2. On the client, set the host address in **Settings → Network**, then select
+   **Multiplayer → Remote Desktop → Join Remote Desktop game**.
+3. Choose an existing remote save, a matching local game from Recent, a file,
+   or a new game. Trust the host only if you want it to receive saves on future
+   connections. The host runs the game and can read the save you send.
+4. Use **File → Import savefile** to restart the streamed console with a file
+   from the client. **Export savefile** writes a raw copy to the client.
+   Neither action changes the host's first console.
+5. To play a different game, select **File → Request a ROM change** on the client.
+   A prompt appears at the bottom of the host's first window. The host can
+   decline or open a local file picker. After selection, the client saves the
+   previous game and selects a save for the new ROM on the same connection.
+   The client cannot browse the host's files.
+
+### Remote saves
+
+The client stores `save.sav`, `metadata.json` and `backups/` under
+`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/`. Save changes
+are checked every two seconds and synced after two matching snapshots. Wait
+for the game to finish saving before disconnecting. A normal disconnect takes
+a final snapshot. **Settings → Network → Remote save data** controls syncing,
+backup retention (five by default), restore and trusted hosts.
+
+Automatic import requires a trusted host, a matching ROM and an intact,
+cleanly synced save. After an interruption, reconnect to the same host to
+check for a recovery copy in `instances/instance2/remote/sessions/`.
+Keep each PC's `instances/instance1/remote/identity.key` private and stable.
+Sharing this file also shares that PC's identity. Losing it can prevent
+recovery of an interrupted session. An exported save can be imported manually.
 
 <p align="center">
   <img src="./docs/img/multiplay.png" alt="Multiplay Settings" width="300"/>
@@ -123,16 +164,9 @@ Further details regarding the design of the NDS emulator are summarized in the f
 
 ## UI Images
 
-- Lunaris Backend
-
 <p align="center">
   <img src="./docs/img/ui_kh365.png" alt="Lunaris GUI" width="600"/>
   <img src="./docs/img/ui_sora.png" alt="Lunaris GUI" width="600"/>
-</p>
-
-- MelonDS Backend
-
-<p align="center">
   <!-- <img src="./docs/img/ui_pkhg1.png" alt="Lunaris GUI" width="600"/> -->
   <img src="./docs/img/ui_pkhg2.png" alt="Lunaris GUI" width="600"/>
 </p>
@@ -150,11 +184,7 @@ This project is a modified/extended version based on NDS-Emulator.
   - [dust](https://github.com/kelpsyberry/dust): A Nintendo DS emulator written in Rust
   - [CorgiDS](https://github.com/PSI-Rockin/CorgiDS): A dog-themed DS emulator
   - [desmume](https://github.com/TASEmulators/desmume): Nintendo DS emulator written in C and C++
-  - [melonDS](https://github.com/melonDS-emu/melonDS): DS emulator high performance, low memory usage
-
-- Tools
-  - [melonds-rs](https://github.com/tangobattle/melonds-rs): Wrapper for the melonDS library
-  - [melonds-rs (folk ver.)](https://github.com/Thoughts-with-friends/melonds-rs): Wrapper for the melonDS library
+  - [melonDS](https://github.com/melonDS-emu/melonDS): DS emulator high performance, low memory usage (the core here is a port of it)
 
 - Technical Information
   - [Nintendo DS Architecture](https://www.copetti.org/writings/consoles/nintendo-ds/): An overview of the NDS

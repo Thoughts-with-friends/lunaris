@@ -20,7 +20,7 @@ pub fn read(ui: &egui::Ui) -> Gesture {
     ui.input(|i| {
         let mut gesture = Gesture { pan: Vec2::ZERO, zoom: i.zoom_delta() };
         for event in &i.raw.events {
-            if let egui::Event::MouseWheel { unit, delta, modifiers } = event {
+            if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = event {
                 // Ctrl+wheel already arrives as `zoom_delta`.
                 if modifiers.ctrl || modifiers.command {
                     continue;

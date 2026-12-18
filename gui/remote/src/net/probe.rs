@@ -75,7 +75,7 @@ impl Prober {
         let shared = Arc::new(Shared::default());
         let thread_shared = Arc::clone(&shared);
         std::thread::Builder::new()
-            .name("melon_egui-remote-probe".to_owned())
+            .name("lunaris-remote-probe".to_owned())
             .spawn(move || run(&thread_shared))?;
         Ok(Self { shared })
     }

@@ -1,8 +1,7 @@
 //! The machine both consoles run on.
 //!
 //! It streams the second console out and takes the remote player's controls
-//! back. Everything else — saves, savestates, cheats, the instance directories
-//! — stays here, which is the point of the mode.
+//! back. The guest thread also services the encrypted save channel.
 
 use std::{
     io,
@@ -38,9 +37,8 @@ pub struct RemoteHost {
     video: Mutex<Video>,
     audio: Mutex<Downsampler>,
     tuning: Tuning,
-    /// The client's save / savestate requests (`None`: the TCP port could
-    /// not be bound; the stream works without them).
-    control: Option<ControlServer>,
+    control: ControlServer,
+    finishing: AtomicBool,
 }
 
 struct Video {
@@ -51,6 +49,19 @@ struct Video {
 }
 
 impl RemoteHost {
+    pub fn request_finish(&self) {
+        self.finishing.store(true, Ordering::Release);
+    }
+    pub fn finishing(&self) -> bool {
+        self.finishing.load(Ordering::Acquire)
+    }
+    pub fn control_connected(&self) -> bool {
+        self.control.connected()
+    }
+    pub fn control_ended(&self) -> bool {
+        self.control.ended()
+    }
+
     /// Bind `bind_addr` and wait for one client, until `cancel` is set.
     ///
     /// Blocks, so the caller runs it off the UI thread.
@@ -58,19 +69,23 @@ impl RemoteHost {
     /// # Errors
     /// If the port cannot be bound, the socket fails while waiting, or
     /// `cancel` is set.
-    pub fn accept(
+    pub fn accept(bind_addr: SocketAddr, tuning: Tuning, cancel: &AtomicBool) -> io::Result<Self> {
+        Self::accept_with_key(bind_addr, tuning, cancel, crate::control::new_key()?)
+    }
+
+    /// Accept a stream using a persistent identity for save transfers.
+    pub fn accept_with_key(
         bind_addr: SocketAddr,
         mut tuning: Tuning,
         cancel: &AtomicBool,
+        key: [u8; 32],
     ) -> io::Result<Self> {
         tuning.normalize();
         let socket = UdpSocket::bind(bind_addr)?;
         let control_addr = SocketAddr::new(bind_addr.ip(), socket.local_addr()?.port());
         let client = session::accept_hello(&socket, cancel)?;
+        let control = ControlServer::start_with_key(control_addr, client.ip(), key)?;
         let session = Session::start(socket, client, tuning)?;
-        let control = ControlServer::start(control_addr, client.ip())
-            .inspect_err(|e| log::warn!("Remote Desktop: no save requests ({e})"))
-            .ok();
         Ok(Self {
             session,
             video: Mutex::new(Video {
@@ -81,6 +96,7 @@ impl RemoteHost {
             audio: Mutex::new(Downsampler::new()),
             tuning,
             control,
+            finishing: AtomicBool::new(false),
         })
     }
 
@@ -176,7 +192,7 @@ impl RemoteHost {
     /// console's thread to carry out and answer.
     #[must_use]
     pub fn take_request(&self) -> Option<Pending> {
-        self.control.as_ref().and_then(ControlServer::take)
+        self.control.take()
     }
 
     /// The address this end is bound to.

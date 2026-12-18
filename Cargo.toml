@@ -1,19 +1,19 @@
 [workspace.package]
-version = "0.11.0" # NOTE: <- fixed ordering first(To release)
-authors = ["DiaSird"]
-categories = ["encoding"]
-description = "A modern Nintendo DS emulator written in Rust"
-edition = "2024"
-keywords = ["emulator", "rust"]
-license = "GPL-3.0"
-readme = "README.md"
-repository = "https://github.com/Thoughts-with-friends/lunaris" # NOTE: Without it, CLI & CI build will error.
-rust-version = "1.91"
+version      = "0.11.0" # NOTE: <- fixed ordering first(To release)
+authors      = ["DiaSird"]
+categories   = ["encoding"]
+description  = "A modern Nintendo DS emulator written in Rust"
+edition      = "2024"
+keywords     = ["emulator", "rust"]
+license      = "GPL-3.0"
+readme       = "README.md"
+repository   = "https://github.com/Thoughts-with-friends/lunaris" # NOTE: Without it, CLI & CI build will error.
+rust-version = "1.95"
 
 [workspace]
 default-members = ["gui/egui"]
 members = [
-  "core/*",
+  "crates/*",
   "gui/*",
   "xtask",
 ]
@@ -21,122 +21,179 @@ resolver = "3"
 
 [profile.release]
 debug = true
+lto   = "thin"
+
+# The emulator cannot keep real time without optimisation. "*" alone would not cover
+# the workspace's own crates, where nearly all the time goes.
+[profile.dev]
+opt-level = 3
 
 
+# Every version is here; the members only say `<name>.workspace = true`.
 [workspace.dependencies]
-serde = { version = "1.0.228", features = ["derive"] }
-log = "0.4.34"
-serde-big-array = "0.5.1"
+# ---- Front end: window, drawing, input, sound
+cpal = "0.18.2"
+eframe = { version = "0.38.1", default-features = false, features = [
+  "default_fonts",
+  "glow",
+  "wayland",
+  "x11",
+] }
+egui       = "0.38.1"
+egui_glow  = "0.38.1"
+gilrs      = "0.11.2"
+glow       = "0.17.0" # eframe's
+rusty_enet = "0.4.1"
+pollster   = "1.0.3"
+rfd        = "0.18.0"
+ringbuf    = "0.6.0"
 
-# Nintendo DS networking (melonDS LocalMP / LAN) over FFI, used by `ds_net`.
-# Its build compiles melonDS's C++ net layer (needs clang on Windows).
-melonds_net = { git = "https://github.com/Thoughts-with-friends/MelonDS-net", rev = "5e6b69d" }
+# ---- Pictures
+ico     = "0.6.0"
+image   = { version = "0.25.10", default-features = false, features = ["png"] }
+xbrz-rs = "0.1.0"
 
-# core crates (cogids-rs's DS core, split per hardware block)
-ds_bios = { path = "./core/bios" }
-ds_cartridge = { path = "./core/cartridge" }
-ds_cpu = { path = "./core/cpu" }
-ds_emu = { path = "./core/system" }
-ds_fpga = { path = "./core/fpga" }
-ds_gpu = { path = "./core/gpu" }
-ds_interrupt = { path = "./core/interrupt" }
-ds_mem_addr = { path = "./core/mem_addr" }
-ds_net = { path = "./core/net" }
-ds_peripherals = { path = "./core/peripherals" }
-ds_spu = { path = "./core/spu" }
+# ---- Data, errors, logs
+indexmap   = { version = "2.15.0", features = ["serde"] }
+log        = "0.4.35"
+serde      = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11"
+snow = { version = "0.10", default-features = false, features = ["std", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom"] }
+tempfile = "3.27"
+snafu      = "0.9.2"
 
-lunaris_gui_common = { path = "./gui/common" }
-lunaris_rom_library = { path = "./gui/rom_library" }
+# ---- Algorithms
+crc32fast   = "1.5.6"
+xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }
 
+# ---- JIT: x86-64 code generation and the memory it runs from
+iced-x86 = { version = "1.22.0", default-features = false, features = [
+  "block_encoder",
+  "code_asm",
+  "decoder",
+  "intel",
+  "std",
+] }
+region = "4.0.2"
+# fast memory: shared memory views, page protection and the fault handler
+libc = "0.2.191"
+windows-sys = { version = "0.101.0", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_OpenGL",
+  "Win32_Security",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_System_Kernel",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+] }
+
+# ---- Build time
+winresource = "0.1.34" # icon and version of the .exe
+
+# ---- Members: melonDS and its C dependencies, ported
+melon_blip_buf = { path = "crates/blip_buf" }
+melon_core     = { path = "crates/core" }
+melon_net      = { path = "crates/net" }
+melon_fatfs    = { path = "crates/fatfs" }
+
+# ---- Members: the rest
+ds_fpga             = { path = "crates/fpga" }
+lunaris_audio       = { path = "gui/audio" }
+lunaris_rom_library = { path = "gui/rom_library" }
+melon_core_api      = { path = "gui/melon_core_api" }
+melon_lan           = { path = "gui/melon_lan" }
+remote              = { path = "gui/remote" }
 
 [workspace.lints.clippy]
-all = { level = "warn", priority = -1 }
-cargo = { level = "warn", priority = -1 }
+all     = { level = "warn", priority = -1 }
+cargo   = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
 # allow list
-collapsible_if = "allow"
+collapsible_if               = "allow"
 derive_partial_eq_without_eq = "allow"
-future_not_send = "allow"
-multiple_crate_versions = "allow"
-option_if_let_else = "allow"
-pub_with_shorthand = "allow"
-redundant_pub_crate = "allow"
-result_large_err = "allow"
+future_not_send              = "allow"
+multiple_crate_versions      = "allow"
+option_if_let_else           = "allow"
+pub_with_shorthand           = "allow"
+redundant_pub_crate          = "allow"
+result_large_err             = "allow"
 
 # custom deny list
-char_lit_as_u8 = "deny"
-checked_conversions = "deny"
-clone_on_ref_ptr = "deny"
-cognitive_complexity = "deny"
-debug_assert_with_mut_call = "deny"
-disallowed_script_idents = "deny"
-doc_link_with_quotes = "deny"
-empty_enums = "deny"
-empty_line_after_outer_attr = "deny"
-empty_structs_with_brackets = "deny"
-expect_used = "deny"
-expl_impl_clone_on_copy = "deny"
-explicit_deref_methods = "deny"
-explicit_into_iter_loop = "deny"
-fallible_impl_from = "deny"
-filetype_is_file = "deny"
-filter_map_next = "deny"
-flat_map_option = "deny"
-float_cmp = "deny"
-float_cmp_const = "deny"
-float_equality_without_abs = "deny"
-fn_params_excessive_bools = "deny"
-fn_to_numeric_cast_any = "deny"
-if_let_mutex = "deny"
-implicit_clone = "deny"
-imprecise_flops = "deny"
-inefficient_to_string = "deny"
-invalid_upcast_comparisons = "deny"
-items_after_test_module = "deny"
-large_digit_groups = "deny"
-large_stack_arrays = "deny"
-large_types_passed_by_value = "deny"
-let_unit_value = "deny"
-linkedlist = "deny"
-lossy_float_literal = "deny"
-macro_use_imports = "deny"
-manual_ok_or = "deny"
-map_flatten = "deny"
-map_unwrap_or = "deny"
-match_same_arms = "deny"
-match_wild_err_arm = "deny"
+char_lit_as_u8                     = "deny"
+checked_conversions                = "deny"
+clone_on_ref_ptr                   = "deny"
+cognitive_complexity               = "deny"
+debug_assert_with_mut_call         = "deny"
+disallowed_script_idents           = "deny"
+doc_link_with_quotes               = "deny"
+empty_enums                        = "deny"
+empty_line_after_outer_attr        = "deny"
+empty_structs_with_brackets        = "deny"
+expect_used                        = "deny"
+expl_impl_clone_on_copy            = "deny"
+explicit_deref_methods             = "deny"
+explicit_into_iter_loop            = "deny"
+fallible_impl_from                 = "deny"
+filetype_is_file                   = "deny"
+filter_map_next                    = "deny"
+flat_map_option                    = "deny"
+float_cmp                          = "deny"
+float_cmp_const                    = "deny"
+float_equality_without_abs         = "deny"
+fn_params_excessive_bools          = "deny"
+fn_to_numeric_cast_any             = "deny"
+if_let_mutex                       = "deny"
+implicit_clone                     = "deny"
+imprecise_flops                    = "deny"
+inefficient_to_string              = "deny"
+invalid_upcast_comparisons         = "deny"
+items_after_test_module            = "deny"
+large_digit_groups                 = "deny"
+large_stack_arrays                 = "deny"
+large_types_passed_by_value        = "deny"
+let_unit_value                     = "deny"
+linkedlist                         = "deny"
+lossy_float_literal                = "deny"
+macro_use_imports                  = "deny"
+manual_ok_or                       = "deny"
+map_flatten                        = "deny"
+map_unwrap_or                      = "deny"
+match_same_arms                    = "deny"
+match_wild_err_arm                 = "deny"
 match_wildcard_for_single_variants = "deny"
-mem_forget = "deny"
-missing_const_for_fn = "deny"
-missing_enforced_import_renames = "deny"
-missing_errors_doc = "deny"
-missing_panics_doc = "deny"
-mut_mut = "deny"
-mutex_integer = "deny"
-needless_borrow = "deny"
-needless_continue = "deny"
-needless_for_each = "deny"
-option_option = "deny"
-path_buf_push_overwrite = "deny"
-ptr_as_ptr = "deny"
-rc_mutex = "deny"
-ref_option_ref = "deny"
-rest_pat_in_fully_bound_structs = "deny"
-same_functions_in_if_condition = "deny"
-semicolon_if_nothing_returned = "deny"
-single_match_else = "deny"
-string_add = "deny"
-string_add_assign = "deny"
-string_lit_as_bytes = "deny"
-suspicious_operation_groupings = "deny"
-trait_duplication_in_bounds = "deny"
-unnested_or_patterns = "deny"
-unseparated_literal_suffix = "deny"
-unused_self = "deny"
-unwrap_in_result = "deny"
-unwrap_used = "deny"
-useless_let_if_seq = "deny"
-useless_transmute = "deny"
-verbose_file_reads = "deny"
-wildcard_dependencies = "deny"
+mem_forget                         = "deny"
+missing_const_for_fn               = "deny"
+missing_enforced_import_renames    = "deny"
+missing_errors_doc                 = "deny"
+missing_panics_doc                 = "deny"
+mut_mut                            = "deny"
+mutex_integer                      = "deny"
+needless_borrow                    = "deny"
+needless_continue                  = "deny"
+needless_for_each                  = "deny"
+option_option                      = "deny"
+path_buf_push_overwrite            = "deny"
+ptr_as_ptr                         = "deny"
+rc_mutex                           = "deny"
+ref_option_ref                     = "deny"
+rest_pat_in_fully_bound_structs    = "deny"
+same_functions_in_if_condition     = "deny"
+semicolon_if_nothing_returned      = "deny"
+single_match_else                  = "deny"
+string_add                         = "deny"
+string_add_assign                  = "deny"
+string_lit_as_bytes                = "deny"
+suspicious_operation_groupings     = "deny"
+trait_duplication_in_bounds        = "deny"
+unnested_or_patterns               = "deny"
+unseparated_literal_suffix         = "deny"
+unused_self                        = "deny"
+unwrap_in_result                   = "deny"
+unwrap_used                        = "deny"
+useless_let_if_seq                 = "deny"
+useless_transmute                  = "deny"
+verbose_file_reads                 = "deny"
+wildcard_dependencies              = "deny"

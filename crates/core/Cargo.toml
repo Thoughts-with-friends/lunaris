@@ -1,0 +1,44 @@
+[package]
+name = "melon_core"
+description = "Port of the melonDS emulator core"
+license = "GPL-3.0-or-later"
+version.workspace = true
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+# Logging costs time in hot paths; without this, every log call compiles away.
+log = ["dep:log"]
+# The OpenGL renderer, drawing in a context of the front end's.
+opengl = ["dep:glow", "dep:xxhash-rust"]
+# The x86-64 JIT recompiler (ARMJIT); other targets keep the interpreter.
+jit = ["dep:iced-x86", "dep:libc", "dep:region", "dep:windows-sys", "dep:xxhash-rust"]
+
+[dependencies]
+crc32fast.workspace = true
+glow = { workspace = true, optional = true }
+iced-x86 = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+region = { workspace = true, optional = true }
+xxhash-rust = { workspace = true, optional = true }
+
+melon_blip_buf.workspace = true
+melon_fatfs.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, optional = true }
+
+# Every integer operation states what happens on overflow: `wrapping_*`,
+# `checked_*` or `saturating_*`.
+[lints.clippy]
+arithmetic_side_effects = "deny"
+integer_division_remainder_used = "deny"

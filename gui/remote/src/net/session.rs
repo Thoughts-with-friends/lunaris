@@ -86,8 +86,8 @@ impl Session {
         });
         session.counters.set(&session.counters.audio_rate, u64::from(tuning.audio_rate));
 
-        spawn("melon_egui-remote-rx", &session, Session::receive_loop)?;
-        spawn("melon_egui-remote-ping", &session, Session::probe_loop)?;
+        spawn("lunaris-remote-rx", &session, Session::receive_loop)?;
+        spawn("lunaris-remote-ping", &session, Session::probe_loop)?;
         Ok(session)
     }
 

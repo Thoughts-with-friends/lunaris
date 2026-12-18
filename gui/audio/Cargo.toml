@@ -1,0 +1,21 @@
+# Plays a console's sound on the default output device. See src/lib.rs.
+[package]
+name = "lunaris_audio"
+description = "Audio output of the front ends: resampling ring buffer in front of cpal"
+version.workspace = true
+authors.workspace = true
+categories.workspace = true
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+cpal.workspace = true
+log.workspace = true
+ringbuf.workspace = true
+
+[lints.clippy]
+all = "warn"

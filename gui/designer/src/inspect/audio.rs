@@ -2,7 +2,7 @@
 //! spectrogram, and the 16 SPU channels decoded from SOUNDxCNT.
 //!
 //! ```text
-//!  Console::audio_tap (interleaved L/R, ~32.7 kHz)
+//!  Console::audio_tap (interleaved L/R, 48 kHz)
 //!    -> waveform: last WAVE_FRAMES frames, L and R
 //!    -> FFT (Hann, FFT_LEN) of the newest mono frames -> dB per bin
 //!         -> spectrum line + one new spectrogram column per repaint
@@ -10,8 +10,10 @@
 
 use std::collections::VecDeque;
 
-use ds_emu::Emulator;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, pos2, vec2};
+use melon_core::nds::Nds;
+
+use crate::console::Console;
 
 const FFT_LEN: usize = 512;
 const BINS: usize = FFT_LEN / 2;
@@ -30,7 +32,8 @@ impl AudioView {
         Self { columns: VecDeque::new(), texture: None, last_tap_len: 0, last_frame: u64::MAX }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, tap: &VecDeque<i16>, emu: &Emulator, frame: u64) {
+    pub fn show(&mut self, ui: &mut egui::Ui, console: &mut Console, frame: u64) {
+        let tap = console.audio_tap();
         let frames = tap.len() / 2;
         let stereo =
             |i: usize| (f32::from(tap[2 * i]) / 32768.0, f32::from(tap[2 * i + 1]) / 32768.0);
@@ -80,7 +83,7 @@ impl AudioView {
             self.upload(ui.ctx());
         }
 
-        let nyquist = ds_spu::OUTPUT_RATE_HZ / 2.0;
+        let nyquist = f64::from(lunaris_audio::SPU_SAMPLE_RATE) / 2.0;
         ui.label(
             egui::RichText::new(format!("Spectrum (0 - {:.1} kHz)", nyquist / 1000.0)).strong(),
         );
@@ -122,7 +125,7 @@ impl AudioView {
         }
 
         ui.separator();
-        channels(ui, emu);
+        channels(ui, console.core());
     }
 
     fn upload(&mut self, ctx: &egui::Context) {
@@ -132,7 +135,7 @@ impl AudioView {
         for (x, col) in self.columns.iter().enumerate() {
             for (bin, db) in col.iter().enumerate() {
                 let y = BINS - 1 - bin;
-                image.pixels[y * HISTORY + x + offset] =
+                image.pixels_mut()[y * HISTORY + x + offset] =
                     heat(((db + 100.0) / 100.0).clamp(0.0, 1.0));
             }
         }
@@ -146,7 +149,7 @@ impl AudioView {
     }
 }
 
-fn channels(ui: &mut egui::Ui, emu: &Emulator) {
+fn channels(ui: &mut egui::Ui, nds: &mut Nds) {
     ui.label(egui::RichText::new("SPU channels").strong());
     egui::Grid::new("spu_channels").striped(true).num_columns(6).show(ui, |ui| {
         for h in ["ch", "busy", "format", "volume", "pan", "repeat"] {
@@ -154,7 +157,7 @@ fn channels(ui: &mut egui::Ui, emu: &Emulator) {
         }
         ui.end_row();
         for ch in 0..16u32 {
-            let cnt = emu.spu.read32(0x0400_0400 + 16 * ch);
+            let cnt = nds.arm7_read::<u32>(0x0400_0400 + 16 * ch);
             let busy = cnt >> 31 != 0;
             let format = match (cnt >> 29) & 3 {
                 0 => "PCM8",

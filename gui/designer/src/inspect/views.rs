@@ -1,9 +1,8 @@
 //! Block-specific views besides registers: VRAM bank map and contents,
 //! memory hex dumps, CPU state.
 
-use ds_emu::Emulator;
 use eframe::egui::{self, Color32, RichText};
-use lunaris_gui_common::{console::Console, framebuffer::abgr1555_to_rgba8};
+use melon_core::nds::Nds;
 
 /// Bank sizes in KiB, A..I (GBATEK "DS Memory Control - VRAM").
 const BANK_KIB: [u32; 9] = [128, 128, 128, 128, 64, 16, 16, 32, 16];
@@ -55,18 +54,22 @@ pub fn vram_mapping(bank: usize, cnt: u8) -> String {
     }
 }
 
-fn vramcnt(e: &Emulator, bank: usize) -> u8 {
-    match bank {
-        0 => e.gpu.get_vramcnt_a(),
-        1 => e.gpu.get_vramcnt_b(),
-        2 => e.gpu.get_vramcnt_c(),
-        3 => e.gpu.get_vramcnt_d(),
-        4 => e.gpu.get_vramcnt_e(),
-        5 => e.gpu.get_vramcnt_f(),
-        6 => e.gpu.get_vramcnt_g(),
-        7 => e.gpu.get_vramcnt_h(),
-        _ => e.gpu.get_vramcnt_i(),
-    }
+/// A bank's bytes as a 256 pixels wide picture of BGR555 colours.
+fn bank_image(bank: &[u8]) -> egui::ColorImage {
+    let expand = |c: u16| {
+        let c = (c & 0x1F) as u8;
+        (c << 3) | (c >> 2)
+    };
+    let pixels: Vec<Color32> = bank
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|px| {
+            let px = u16::from_le_bytes(*px);
+            Color32::from_rgb(expand(px), expand(px >> 5), expand(px >> 10))
+        })
+        .collect();
+    egui::ColorImage::new([256, pixels.len() / 256], pixels)
 }
 
 pub struct VramView {
@@ -79,15 +82,14 @@ impl VramView {
         Self { bank: 0, texture: None }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, nds: &Console) {
-        let e = nds.emulator();
+    pub fn show(&mut self, ui: &mut egui::Ui, nds: &Nds) {
         egui::Grid::new("vram_banks").striped(true).num_columns(4).show(ui, |ui| {
             for h in ["bank", "size", "VRAMCNT", "mapped to"] {
                 ui.strong(h);
             }
             ui.end_row();
             for (bank, kib) in BANK_KIB.iter().enumerate() {
-                let cnt = vramcnt(e, bank);
+                let cnt = nds.gpu.vram_cnt[bank];
                 let name = format!("{}", (b'A' + bank as u8) as char);
                 if ui.selectable_label(self.bank == bank, name).clicked() {
                     self.bank = bank;
@@ -111,11 +113,8 @@ impl VramView {
             ))
             .strong(),
         );
-        let (pixels, w, h) = nds.render_bank(self.bank, true);
-        if w == 0 || h == 0 {
-            return;
-        }
-        let image = egui::ColorImage::from_rgba_unmultiplied([w, h], &abgr1555_to_rgba8(&pixels));
+        let image = bank_image(nds.gpu.vram[self.bank].bytes());
+        let [w, h] = image.resolution();
         let tex = match &mut self.texture {
             Some(t) => {
                 t.set(image, egui::TextureOptions::NEAREST);
@@ -210,5 +209,14 @@ mod tests {
         assert_eq!(vram_mapping(2, 0x84), "2D B BG 06200000");
         assert_eq!(vram_mapping(3, 0x82), "ARM7 06000000");
         assert_eq!(vram_mapping(8, 0x82), "2D B OBJ 06600000");
+    }
+
+    #[test]
+    fn a_bank_is_shown_as_bgr555() {
+        let mut bank = vec![0; 16 * 1024];
+        bank[..4].copy_from_slice(&[0x1F, 0x00, 0x00, 0x7C]);
+        let image = bank_image(&bank);
+        assert_eq!(image.resolution(), [256, 32]);
+        assert_eq!(image.pixels()[..2], [Color32::RED, Color32::BLUE]);
     }
 }

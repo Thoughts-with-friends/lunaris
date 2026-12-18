@@ -17,7 +17,8 @@
 //! to a block of the block design.
 
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, Shape, Stroke, TextureId, pos2, vec2};
-use lunaris_gui_common::console::Key;
+
+use crate::console::Key;
 
 /// Width of the console in millimetres.
 pub const WIDTH_MM: f32 = 133.0;

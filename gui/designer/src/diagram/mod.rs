@@ -19,10 +19,9 @@ use std::{
     path::PathBuf,
 };
 
-use ds_emu::Emulator;
 use eframe::egui::{Pos2, Vec2, pos2, vec2};
 
-use crate::inspect::regs::Catalog;
+use crate::{console::Console, inspect::regs::Catalog};
 
 /// A block's ports, derived from the nets that name it.
 #[derive(Debug, Default, Clone)]
@@ -32,7 +31,7 @@ pub struct Ports {
 }
 
 fn layout_path() -> PathBuf {
-    lunaris_gui_common::config::Config::instance_dir(0).join("designer_layout.json")
+    crate::emu::instance_dir().join("designer_layout.json")
 }
 
 pub struct Diagram {
@@ -132,11 +131,11 @@ impl Diagram {
 
     /// Marks blocks whose registers changed since the last call and lets
     /// older activity fade.
-    pub fn update_activity(&mut self, emu: &Emulator, catalog: &Catalog, dt: f32) {
+    pub fn update_activity(&mut self, console: &mut Console, catalog: &Catalog, dt: f32) {
         for b in hw::BLOCKS {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
             for reg in catalog.registers(b.id) {
-                (reg.read)(emu).hash(&mut hasher);
+                (reg.read)(console).hash(&mut hasher);
             }
             let sig = hasher.finish();
             let level = self.activity.entry(b.id).or_insert(0.0);

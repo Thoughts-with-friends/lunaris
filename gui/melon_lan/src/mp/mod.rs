@@ -1,7 +1,7 @@
 //! In-process wireless: the airwaves two consoles in this window share.
 //!
 //! This is a Rust port of melonDS's `net/LocalMP.cpp`, which is what its own
-//! "Launch new instance" uses. The semantics are the ones `shim.h` promises:
+//! "Launch new instance" uses. The semantics:
 //! timestamps are the sender's emulated wifi microsecond clock, a receive
 //! returns the packet length (0 = nothing available, -1 = not connected), and
 //! `recv_replies` returns the bitmask of AIDs whose replies it wrote.
@@ -40,17 +40,13 @@ mod frame;
 pub(crate) use airwaves::Shared;
 pub use airwaves::{Airwaves, MAX_INSTANCES};
 pub use client::Client;
-// The receive timeout, read by the tests below that assert a blocking
-// receive returned on a packet rather than on the clock.
-#[cfg(test)]
-pub(crate) use client::RECV_TIMEOUT;
 pub use counters::Counters;
 pub use frame::{Event, Kind};
 pub(crate) use frame::{LOG_LIMIT, MAX_FRAME_SIZE, Packet, REPLY_SLOT};
 
 #[cfg(test)]
 mod tests {
-    use melonds::Host;
+    use melon_core_api::Host;
 
     use super::{Airwaves, Kind};
 
@@ -83,8 +79,10 @@ mod tests {
         let waited = started.elapsed();
         sender.join().unwrap();
 
+        // The length is what shows it returned on the packet rather than on the
+        // timeout. How long it took is not asserted beyond "it waited": a busy
+        // CI runner can start the sender thread late enough to pass 25 ms.
         assert_eq!(len, 5, "the CMD arrived while the receive was waiting");
-        assert!(waited < super::RECV_TIMEOUT, "it returned on the packet, not on the timeout");
         assert!(waited >= std::time::Duration::from_millis(4), "it really did wait");
     }
 

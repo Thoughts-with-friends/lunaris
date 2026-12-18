@@ -1,10 +1,4 @@
-# The Lunaris egui front end: gui/melon_egui's sources (same windows, menus,
-# panes and settings) built against `lunaris_melonds`, which puts this
-# repository's core behind the `melonds` API. Whatever the core lacks (the
-# OpenGL renderers) is reported as unavailable and disabled in the UI.
-#
-# The previous Lunaris-only front end is still in `src/` but not built
-# (`autobins = false`).
+# Lunaris: the egui front end of `melon_core`, melonDS ported to Rust.
 [package]
 name = "lunaris"
 version.workspace = true
@@ -17,49 +11,51 @@ license.workspace = true
 readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-autobins = false
 
 [[bin]]
 name = "lunaris"
-path = "../melon_egui/src/main.rs"
+path = "src/main.rs"
 
 [build-dependencies]
-winres = "0.1.12" # Meta information can be added to the exe.
+winresource.workspace = true
 
 [dependencies]
-lunaris_rom_library = { workspace = true, features = ["egui"] }
-eframe = { version = "0.33", default-features = false, features = [
-  "default_fonts",
-  "glow",
-  "x11",
-  "wayland",
-] }
-egui = "0.33"
-egui_glow = "0.33"
-ico = "0.5.0"
-rfd = "0.14"
-pollster = { version = "1.0.1" }
-cpal = "0.13.1"
-ringbuf = "0.2.2"
+eframe.workspace = true
+egui.workspace = true
+egui_glow.workspace = true
+gilrs.workspace = true
+ico.workspace = true
+image.workspace = true
+indexmap.workspace = true
+log.workspace = true
+pollster.workspace = true
+rfd.workspace = true
 serde.workspace = true
-serde_json = "1.0.149"
-image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+snafu.workspace = true
+xbrz-rs.workspace = true
 
-# The core behind the melonds API, and melon_lan built against it.
-melonds = { package = "lunaris_melonds", path = "../lunaris_melonds" }
-melon_lan = { package = "lunaris_melon_lan", path = "../lunaris_melon_lan" }
-remote = { path = "../remote" }
-gilrs = "0.11"
-xbrz-rs = "0.1.0"
-log = "0.4"
-indexmap = { version = "2.14.0", features = ["serde"] }
-snafu = { version = "0.9.2" }
+lunaris_audio.workspace = true
+lunaris_rom_library = { workspace = true, features = ["egui"] }
+melon_core_api.workspace = true
+melon_lan.workspace = true
+melon_net.workspace = true
+remote.workspace = true
 
-i18n_derive = { path = "../i18n_derive" }
+[target.'cfg(windows)'.dependencies]
+# A GL context for the first console's thread, sharing eframe's (gl_share.rs).
+windows-sys.workspace = true
+
+[lints.clippy]
+all = "warn"
 
 [features]
-default = ["lunaris"]
-# Windows only: hides the console window and is what a distributed build sets.
-release = []
-# Built on the Lunaris core (see melon_egui `backend.rs`).
-lunaris = []
+# The core's log lines; they cost time, so they are compiled in only on request.
+core_log = ["melon_core_api/core_log"]
+# melonDS's JIT recompiler (x86-64), offered in Emu settings when built in.
+jit = ["melon_core_api/jit"]
+# Windows only: no console window beside the app (the GUI subsystem). What a
+# distributed build sets; left off otherwise so `--selftest` and `--shot` can print.
+gui_subsystem = []

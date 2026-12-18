@@ -38,9 +38,8 @@ Emulation keeps running in both tabs.
 ## Properties panel
 
 Every block has a **Registers** tab: I/O address, name, value (changed values
-glow), and the GBATEK bit fields (click a register to expand). Values are read
-from core state directly, so inspecting never pops a FIFO or consumes a
-cartridge word.
+glow), and the GBATEK bit fields (click a register to expand). Reading
+them changes nothing: FIFO and cartridge data ports are not shown.
 
 | Block | Extra view |
 | --- | --- |
@@ -51,6 +50,12 @@ cartridge word.
 | LCDs, 2D engines, touch screen | the screen they drive (follows POWCNT1 bit 15) |
 | Slot-2 / FPGA | see below |
 
+## Files
+
+`instances/instance1/`, in the directory the program is started from, beside the
+emulator's own files: `designer.json` (last ROM), `designer_layout.json` and
+`saves/<rom>.sav`.
+
 ## FPGA on Slot-2
 
 The FPGA cartridge sits on the GBA slot bus (`0800_0000h..0A01_0000h`, owned
@@ -60,13 +65,13 @@ not inserted by default because games probe the GBA slot.
 Two ways to describe a block; both run inside the emulator:
 
 ```text
- core/fpga/hdl/<project>/             one folder per project
+ crates/fpga/hdl/<project>/             one folder per project
    <name>.json  BlockSpec (register map + behaviour)
       |-- SpecCore              reference model
       `-- codegen -> .v .sv .rs  generated, same pins and semantics
    <name>.v / .sv  hand-written RTL
       `-- built-in Verilog simulator (VerilogCore), no external tools
- pins: core/fpga/src/signals.rs   clock-edge semantics: core/fpga/src/core.rs
+ pins: crates/fpga/src/signals.rs   clock-edge semantics: crates/fpga/src/core.rs
 ```
 
 Bundled projects:
@@ -89,7 +94,7 @@ load and run RISC-V programs (Fibonacci and counter demos, or `.bin` / `.hex`),
 read the bus log, and view the RTL or the generated sources.
 
 The built-in simulator handles the synthesizable subset listed in
-`core/fpga/src/verilog/mod.rs` (one module, vectors up to 64 bits, memories,
+`crates/fpga/src/verilog/mod.rs` (one module, vectors up to 64 bits, memories,
 `always @(posedge clk)` / `@(*)`, `always_ff` / `always_comb`, if / case, all
 operators). A `// ds_fpga: size=0x4000 clock_div=1024` comment sets the window
 and clock; the register list comes from `localparam ADDR_<NAME>` constants.
@@ -99,7 +104,7 @@ that sample defaults to 33.5 MHz / 1024.
 Command line generation from a spec:
 
 ```sh
-cargo run -p ds_fpga --example fpga_gen -- my_block.json core/fpga/hdl/my_block/
+cargo run -p ds_fpga --example fpga_gen -- my_block.json crates/fpga/hdl/my_block/
 ```
 
 Tested: the generated Rust, and the generated Verilog and SystemVerilog run by

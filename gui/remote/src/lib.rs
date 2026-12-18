@@ -36,10 +36,8 @@
 //! player sees `round trip + a frame or two`. That is worse than sitting at the
 //! host machine and far better than 29.6 fps with two rounds in five failing.
 //!
-//! Because every console is on the host, **the host holds all of it**: saves,
-//! savestates, cheats, instance directories. A client owns nothing; it may
-//! ask the host to import or export the streamed console's save and to use
-//! its savestate slots ([`control`]).
+//! Cartridge saves travel over a separate encrypted TCP connection
+//! ([`control`]). Savestates and cheats remain on the host.
 //!
 //! # What is in here
 //!
@@ -129,10 +127,10 @@ pub const FRAME_PIXELS: usize = SCREEN_WIDTH * SCREEN_HEIGHT * 2;
 /// codec exists to avoid.
 pub const MAX_DATAGRAM: usize = 1200;
 
-/// The rate melonDS's SPU hands samples over at (melon_egui's
+/// The rate melonDS's SPU hands samples over at (lunaris's
 /// `audio::SPU_SAMPLE_RATE`); other cores pass theirs to
 /// [`RemoteHost::send_audio_at`].
 pub const CONSOLE_SAMPLE_RATE: u32 = 48_000;
 
-/// The DS's video frame rate (melon_egui's `emu::FRAME_RATE`).
+/// The DS's video frame rate (lunaris's `emu::FRAME_RATE`).
 pub const NATIVE_FPS: f64 = 33_513_982.0 / 560_190.0;

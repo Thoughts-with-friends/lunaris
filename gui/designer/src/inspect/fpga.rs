@@ -13,8 +13,11 @@
 //!  Bus log: R/W  address  width  value  register
 //! ```
 
-use ds_emu::slot2::{Slot2Device, Width};
-use ds_fpga::{BlockSpec, FpgaSlot, codegen::Language};
+use ds_fpga::{
+    BlockSpec, FpgaSlot,
+    bus::{Slot2Device, Width},
+    codegen::Language,
+};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::emu::Emu;
@@ -46,9 +49,9 @@ impl FpgaView {
         if ui.checkbox(&mut inserted, "FPGA cartridge inserted in Slot-2").changed() {
             emu.set_fpga_inserted(inserted);
         }
-        let owner = if emu.nds.emulator().ex_mem_cnt & 0x80 != 0 { "ARM7" } else { "ARM9" };
+        let owner = if emu.nds.core().ex_mem_cnt[0] & 0x80 != 0 { "ARM7" } else { "ARM9" };
         ui.weak(format!("Slot-2 bus owner (EXMEMCNT bit 7): {owner}. IRQ -> ARM9 IF bit 13."));
-        let Some(fpga) = emu.fpga() else {
+        let Some(mut fpga) = emu.fpga() else {
             ui.label("Insert the cartridge to place FPGA blocks on the 08000000h bus.");
             return;
         };
@@ -56,16 +59,16 @@ impl FpgaView {
         ui.horizontal_wrapped(|ui| {
             ui.label("Add:");
             if ui.button("Timer (JSON spec)").clicked() {
-                self.add(fpga, ds_fpga::example_timer());
+                self.add(&mut fpga, ds_fpga::example_timer());
             }
             if ui.button("Toggle switch (Verilog)").clicked() {
-                self.add(fpga, ds_fpga::samples::toggle_switch());
+                self.add(&mut fpga, ds_fpga::samples::toggle_switch());
             }
             if ui.button("RISC-V RV32I (Verilog)").clicked() {
-                self.add(fpga, ds_fpga::samples::riscv_rv32i());
+                self.add(&mut fpga, ds_fpga::samples::riscv_rv32i());
             }
             if ui.button("Load block (.json / .v / .sv)...").clicked() {
-                self.load_file(fpga);
+                self.load_file(&mut fpga);
             }
         });
         if !self.status.is_empty() {
@@ -85,18 +88,18 @@ impl FpgaView {
             }
         });
         ui.separator();
-        self.device_panel(ui, fpga);
-        self.block_view(ui, fpga);
+        self.device_panel(ui, &mut fpga);
+        self.block_view(ui, &mut fpga);
         ui.separator();
-        self.source_view(ui, fpga);
+        self.source_view(ui, &fpga);
         ui.separator();
-        bus_log(ui, fpga);
+        bus_log(ui, &fpga);
     }
 
     fn load_file(&mut self, fpga: &mut FpgaSlot) {
         let dialog = rfd::AsyncFileDialog::new()
             .add_filter("FPGA block", &["json", "v", "sv"])
-            .set_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/../../core/fpga/hdl"));
+            .set_directory(concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/fpga/hdl"));
         let Some(file) = pollster::block_on(dialog.pick_file()) else { return };
         let path = file.path();
         let loaded = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|text| {
@@ -252,7 +255,7 @@ impl FpgaView {
 
     fn add(&mut self, fpga: &mut FpgaSlot, mut spec: BlockSpec) {
         // Slide the block to the first free window instead of refusing it.
-        let window = ds_emu::slot2::SLOT2_END - ds_emu::slot2::SLOT2_START;
+        let window = ds_fpga::bus::SLOT2_END - ds_fpga::bus::SLOT2_START;
         while spec.base + spec.size <= window {
             let base = spec.base;
             let taken = fpga
@@ -367,7 +370,7 @@ impl FpgaView {
             }
             if ui.button("Export .v / .sv / .rs ...").clicked() {
                 if let Some(dir) = pollster::block_on(rfd::AsyncFileDialog::new().pick_folder()) {
-                    // One folder per project, as in core/fpga/hdl/<name>/.
+                    // One folder per project, as in crates/fpga/hdl/<name>/.
                     let dir = dir.path().join(&block.spec.name);
                     self.status = match ds_fpga::codegen::write_all(&block.spec, &dir) {
                         Ok(paths) => format!("wrote {} files to {}", paths.len(), dir.display()),

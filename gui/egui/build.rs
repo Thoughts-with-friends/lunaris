@@ -1,13 +1,15 @@
-// ref: https://github.com/mxre/winres/blob/master/example/build.rs
+//! Windows executable metadata (icon, version info).
+//!
+//! ref: https://github.com/BenjaminRi/winresource
 fn main() {
     // only run if target os is windows
     if std::env::var("CARGO_CFG_TARGET_OS").map_or(true, |var| var != "windows") {
         return;
     }
 
-    // only build the resource for release builds as calling rc.exe might be slow
-    if std::env::var("PROFILE").is_ok_and(|var| var.starts_with("release")) {
-        let mut res = winres::WindowsResource::new();
+    // Skip the cost of rc.exe unless the target uses optimization level 3 or higher.
+    if std::env::var("OPT_LEVEL").is_ok_and(|level| matches!(level.parse::<u32>(), Ok(3..))) {
+        let mut res = winresource::WindowsResource::new();
         if cfg!(unix) {
             res.set_toolkit_path("/usr/x86_64-w64-mingw32/bin"); // paths for X64 on Arch Linux
             res.set_ar_path("ar"); // ar tool for mingw in toolkit path

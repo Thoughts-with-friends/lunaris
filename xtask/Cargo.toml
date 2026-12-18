@@ -1,5 +1,5 @@
-# Build/run dispatcher for the two interchangeable GUI front ends
-# (`gui/egui`, `gui/imgui`). Invoked via the `cargo xtask` alias in
+# Build/run dispatcher for the two programs
+# (`gui/egui`, `gui/designer`). Invoked via the `cargo xtask` alias in
 # `.cargo/config.toml`. Not published, not part of `default-members`.
 [package]
 name = "xtask"
@@ -9,3 +9,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true # reads cargo's --message-format=json
+
+[lints.clippy]
+all = "warn"

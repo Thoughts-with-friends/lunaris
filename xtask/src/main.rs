@@ -2,28 +2,39 @@
 //!
 //! Cargo has no native syntax for a custom `--gui <name>` flag on `build`/
 //! `run`, so this crate provides it: `cargo xtask <build|run|check> [--gui
-//! egui|melon|designer] [cargo args...] [-- <args passed to the emulator>]`
+//! egui|designer] [cargo args...] [-- <args passed to the emulator>]`
 //! simply re-invokes `cargo <build|run|check> -p <package for that GUI> ...`.
 //!
-//! `--gui melon` additionally locates an LLVM toolchain for the melonDS C++
-//! build; see [`export_llvm_root`].
+//! A `--release` build is one meant to be handed to someone (the release
+//! profile's LTO is for tagged releases; everyday builds use the dev profile,
+//! which is opt-level 3). It gets the things that make it a single file they
+//! can double-click: no console window (the crates' `gui_subsystem` feature), on
+//! Windows no dependency on the MSVC runtime redistributable, and for the
+//! emulator melonDS's JIT (`jit`; it compiles to nothing off x86-64).
+//!
+//! `cargo install-bin <dir> [--gui ..] [--release] [cargo args...]` builds the
+//! same way (with the distributed features whatever the profile) and puts the
+//! program in `<dir>` with what it needs beside it: for the emulator, the
+//! `locales/` it reads its translations from. Without `--release` it is the
+//! dev profile, which is opt-level 3: full speed, minus LTO's build time. CI
+//! packs what this installs.
 //!
 //! `--gui` defaults to `egui`, matching the workspace's `default-members`
 //! (`gui/egui`) so that plain `cargo build`/`cargo run` also default to the
-//! egui front end. See `docs/design/egui-migration-design.md` §3.3.
+//! egui front end.
 //!
 //! Registered as the `cargo xtask` alias in `.cargo/config.toml`.
 
 use std::{
-    path::PathBuf,
-    process::{Command, ExitCode},
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, ExitCode, Stdio},
 };
 
 #[derive(Clone, Copy)]
 enum Gui {
+    /// The emulator, `gui/egui`.
     Egui,
-    /// The melonDS-core reference front end, `gui/melon_egui`.
-    Melon,
     /// The block-design debugger, `gui/designer`.
     Designer,
 }
@@ -33,19 +44,27 @@ impl Gui {
     /// `[workspace] members` (`gui/egui` = `lunaris`).
     const fn package(self) -> &'static str {
         match self {
-            Gui::Egui => "lunaris",
-            Gui::Melon => "melon_egui",
-            Gui::Designer => "designer",
+            Self::Egui => "lunaris",
+            Self::Designer => "designer",
+        }
+    }
+
+    /// The features a distributed build of this GUI is made with: a
+    /// `--release` build, and whatever `install-bin` installs.
+    const fn dist_features(self) -> &'static str {
+        match self {
+            Self::Egui => "gui_subsystem,jit",
+            Self::Designer => "gui_subsystem",
         }
     }
 }
 
 fn print_usage() {
     eprintln!(
-        "usage: cargo xtask <build|run> [--gui egui|melon|designer] [cargo args...] [-- <emulator args>]"
+        "usage: cargo xtask <build|run> [--gui egui|designer] [cargo args...] [-- <emulator args>]"
     );
+    eprintln!("       cargo install-bin <dir> [--gui egui|designer] [--release] [cargo args...]");
     eprintln!("       --gui defaults to `egui` when omitted");
-    eprintln!("       --gui melon builds gui/melon_egui (the melonDS-core reference front end)");
     eprintln!("       --gui designer builds gui/designer (block design + hardware debugger)");
 }
 
@@ -55,10 +74,20 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::FAILURE;
     };
-    if cargo_subcommand != "build" && cargo_subcommand != "run" && cargo_subcommand != "check" {
+    let install_dir = if cargo_subcommand == "install-bin" {
+        match args.next() {
+            Some(dir) if !dir.starts_with('-') => Some(PathBuf::from(dir)),
+            _ => {
+                print_usage();
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if matches!(cargo_subcommand.as_str(), "build" | "run" | "check") {
+        None
+    } else {
         print_usage();
         return ExitCode::FAILURE;
-    }
+    };
 
     let mut gui = Gui::Egui;
     let mut cargo_args: Vec<String> = Vec::new();
@@ -71,12 +100,9 @@ fn main() -> ExitCode {
             "--gui" => {
                 gui = match rest.get(i + 1).map(String::as_str) {
                     Some("egui") => Gui::Egui,
-                    Some("melon") => Gui::Melon,
                     Some("designer") => Gui::Designer,
                     other => {
-                        eprintln!(
-                            "invalid --gui value: {other:?} (expected `egui`, `melon` or `designer`)"
-                        );
+                        eprintln!("invalid --gui value: {other:?} (expected `egui` or `designer`)");
                         return ExitCode::FAILURE;
                     }
                 };
@@ -93,28 +119,13 @@ fn main() -> ExitCode {
         }
     }
 
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-    let mut cmd = Command::new(cargo);
-    cmd.arg(&cargo_subcommand).arg("-p").arg(gui.package()).args(&cargo_args);
-    let release = cargo_args.iter().any(|arg| arg == "--release" || arg == "-r");
-    match gui {
-        Gui::Egui => {}
-        Gui::Designer => {
-            if release {
-                cmd.arg("--features").arg("release");
-            }
-        }
-        Gui::Melon => {
-            export_llvm_root(&mut cmd);
-            // A release build of `melon_egui` is a build meant to be handed to
-            // someone, so it gets the two things that make it a single file they
-            // can double-click: no console window (the crate's `release` feature)
-            // and no dependency on the MSVC runtime redistributable.
-            if release {
-                cmd.arg("--features").arg("release");
-                append_rustflag(&mut cmd, "-C target-feature=+crt-static");
-            }
-        }
+    if let Some(dir) = install_dir {
+        return install_bin(gui, &dir, &cargo_args);
+    }
+
+    let mut cmd = cargo(&cargo_subcommand, gui, &cargo_args);
+    if is_release(&cargo_args) {
+        cmd.arg("--features").arg(gui.dist_features());
     }
     if !emulator_args.is_empty() {
         cmd.arg("--").args(&emulator_args);
@@ -130,70 +141,123 @@ fn main() -> ExitCode {
     }
 }
 
+/// `cargo <subcommand> -p <gui> <args>`, plus the static CRT for a release
+/// build.
+fn cargo(subcommand: &str, gui: Gui, args: &[String]) -> Command {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let mut cmd = Command::new(cargo);
+    cmd.arg(subcommand).arg("-p").arg(gui.package()).args(args);
+    // Static CRT only for MSVC: on Linux it would mean a static glibc, which
+    // cannot load the system's OpenGL driver.
+    if is_release(args) && cfg!(windows) {
+        append_rustflag(&mut cmd, "-C target-feature=+crt-static");
+    }
+    cmd
+}
+
+fn is_release(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--release" || arg == "-r")
+}
+
+/// Build `gui` with its distributed features and put it, and what it needs
+/// beside it, in `dir`.
+fn install_bin(gui: Gui, dir: &Path, args: &[String]) -> ExitCode {
+    let mut cmd = cargo("build", gui, args);
+    // Diagnostics still go to the terminal as usual; stdout carries the JSON
+    // that says where the executable landed (which `--target` and
+    // `CARGO_TARGET_DIR` would otherwise make a guess).
+    cmd.arg("--features")
+        .arg(gui.dist_features())
+        .arg("--message-format=json-render-diagnostics")
+        .stdout(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            eprintln!("failed to invoke cargo: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut exe = None;
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            exe = executable_in(&line, gui.package()).or(exe);
+        }
+    }
+    match child.wait() {
+        Ok(status) if status.success() => {}
+        Ok(_) => return ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("failed to wait for cargo: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let Some(exe) = exe else {
+        eprintln!("cargo built no `{}` executable", gui.package());
+        return ExitCode::FAILURE;
+    };
+
+    match install(gui, &exe, dir) {
+        Ok(()) => {
+            eprintln!("installed {} into {}", gui.package(), dir.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("failed to install into {}: {e}", dir.display());
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The executable of the binary `name`, if `line` (one of cargo's JSON
+/// messages) announces it.
+fn executable_in(line: &str, name: &str) -> Option<PathBuf> {
+    let message: serde_json::Value = serde_json::from_str(line).ok()?;
+    if message["reason"] != "compiler-artifact" || message["target"]["name"] != name {
+        return None;
+    }
+    message["executable"].as_str().map(PathBuf::from)
+}
+
+/// Copy `exe` into `dir`, and for the emulator the workspace's `locales/`.
+fn install(gui: Gui, exe: &Path, dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let file_name = exe.file_name().ok_or_else(|| std::io::Error::other("no file name"))?;
+    std::fs::copy(exe, dir.join(file_name))?;
+    if matches!(gui, Gui::Egui) {
+        // English is built in; every other language is a file read from
+        // `locales/` beside the executable.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or_else(|| std::io::Error::other("xtask has no workspace above it"))?;
+        copy_dir(&root.join("locales"), &dir.join("locales"))?;
+    }
+    Ok(())
+}
+
+/// Copy the directory `from` into `to`, recursively, overwriting files.
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
 /// Add `flag` to `RUSTFLAGS` for this invocation, keeping whatever the caller
 /// had set.
 ///
 /// Note that any change to `RUSTFLAGS` invalidates cached builds of the whole
 /// dependency tree, which is why this is only done for release builds rather
-/// than for every `--gui melon`.
+/// than for every one.
 fn append_rustflag(cmd: &mut Command, flag: &str) {
     let existing = std::env::var("RUSTFLAGS").unwrap_or_default();
     let combined =
         if existing.trim().is_empty() { flag.to_owned() } else { format!("{existing} {flag}") };
     cmd.env("RUSTFLAGS", combined);
-}
-
-/// Point `melonds-sys` at an LLVM install, unless the caller already has.
-///
-/// `melonds-sys` builds the melonDS C++ core with **clang** driving the MSVC
-/// ABI -- melonDS is GCC/Clang code that `cl.exe` cannot compile -- and its
-/// build script wants `LLVM_ROOT`, while `bindgen` separately wants
-/// `LIBCLANG_PATH`. Neither is set on a stock Windows box even when a suitable
-/// toolchain is installed, because Visual Studio's LLVM component is not on
-/// `PATH`. Locating it here is what makes `cargo xtask run --gui melon` work
-/// without a hand-written environment.
-///
-/// A no-op off Windows, where `melonds-sys` uses the platform compiler.
-fn export_llvm_root(cmd: &mut Command) {
-    if !cfg!(windows) || std::env::var_os("LLVM_ROOT").is_some() {
-        return;
-    }
-    let Some(root) = find_llvm() else {
-        eprintln!(
-            "xtask: no LLVM install found. Set LLVM_ROOT (and LIBCLANG_PATH to its `bin`), \
-             or install one: `winget install LLVM.LLVM`, or Visual Studio's \
-             \"C++ Clang tools for Windows\" component."
-        );
-        return;
-    };
-    eprintln!("xtask: LLVM_ROOT={}", root.display());
-    cmd.env("LLVM_ROOT", &root);
-    if std::env::var_os("LIBCLANG_PATH").is_none() {
-        cmd.env("LIBCLANG_PATH", root.join("bin"));
-    }
-}
-
-/// An LLVM install root -- a directory whose `bin` holds `clang.exe` -- from
-/// the standalone installer's location or from Visual Studio's bundled
-/// component, which `vswhere` can locate.
-fn find_llvm() -> Option<PathBuf> {
-    let standalone = PathBuf::from(r"C:\Program Files\LLVM");
-    if standalone.join("bin").join("clang.exe").exists() {
-        return Some(standalone);
-    }
-
-    // vswhere ships at a fixed path with any Visual Studio installer, which is
-    // the only reason a VS install can be found without already knowing where
-    // it is.
-    let vswhere =
-        PathBuf::from(r"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe");
-    let output = Command::new(vswhere)
-        .args(["-products", "*", "-property", "installationPath"])
-        .output()
-        .ok()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    stdout
-        .lines()
-        .map(|line| PathBuf::from(line.trim()).join(r"VC\Tools\Llvm\x64"))
-        .find(|root| root.join("bin").join("clang.exe").exists())
 }
