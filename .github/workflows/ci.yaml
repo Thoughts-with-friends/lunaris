@@ -58,7 +58,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       # `remote` is left out: its loopback tests can hang on a runner.
       - name: Test
-        run: cargo nextest run --workspace --all-features --exclude remote --locked --no-tests=warn
+        run: cargo nextest run --workspace --all-features --exclude remote --locked --no-tests=warn --no-fail-fast
       - name: Doc tests
         run: cargo test --workspace --all-features --exclude remote --doc --locked
 

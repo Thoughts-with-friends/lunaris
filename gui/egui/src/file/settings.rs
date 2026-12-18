@@ -381,16 +381,18 @@ mod tests {
     /// was started from", which is what has to stop being trusted.
     #[test]
     fn a_relative_save_directory_is_dropped_on_load() {
+        // Absolute on whatever runs the test: `D:/...` is relative off Windows.
+        let absolute = std::env::temp_dir().join("absolute").join("states");
         let mut settings = Settings {
             save_dir: Some(PathBuf::from("./instances/instance1/saves")),
-            state_dir: Some(PathBuf::from("D:/absolute/states")),
+            state_dir: Some(absolute.clone()),
             ..Settings::default()
         };
         settings.normalize();
         assert_eq!(settings.save_dir, None, "a relative directory falls back to the default");
         assert_eq!(
             settings.state_dir,
-            Some(PathBuf::from("D:/absolute/states")),
+            Some(absolute),
             "a directory the user chose is absolute and is kept",
         );
     }
