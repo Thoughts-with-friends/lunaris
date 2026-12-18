@@ -470,7 +470,7 @@ impl Nds {
                 gpu: Gpu::new(ptr),
                 spu: Spu::new(ptr, 48000.0),
                 mic: Mic::new(ptr),
-                spi: SpiHost::new(ptr, Firmware::new(console_type)),
+                spi: SpiHost::new(ptr, Firmware::new(console_type), console_type),
                 rtc: Rtc::new(ptr),
                 nds_cart_slot: NdsCartSlot::new(ptr, 0),
                 gba_cart_slot: GbaCartSlot::new(ptr),

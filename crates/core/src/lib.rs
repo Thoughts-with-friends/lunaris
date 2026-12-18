@@ -37,6 +37,7 @@ pub mod crc32;
 pub mod dma;
 mod dma_timings;
 pub mod dsi_ndma;
+pub mod dsi_spi_tsc;
 pub mod fat_storage;
 pub mod fifo;
 pub mod free_bios;
