@@ -21,6 +21,7 @@ use crate::{
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
+    dsi_camera::DsiCamModule,
     dsi_i2c::DsiI2cHost,
     dsi_i2s::DsiI2s,
     dsi_ndma::DsiNdma,
@@ -278,6 +279,8 @@ pub struct Nds {
     pub i2s: DsiI2s,
     /// DSi: `DSi::I2C`; idle on a DS.
     pub i2c: DsiI2cHost,
+    /// DSi: `DSi::CamModule`; idle on a DS.
+    pub cam_module: DsiCamModule,
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -437,6 +440,7 @@ impl Nds {
                 ndmas: std::array::from_fn(|i| DsiNdma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
                 i2s: DsiI2s::new(ptr),
                 i2c: DsiI2cHost::new(ptr),
+                cam_module: DsiCamModule::new(ptr),
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -503,6 +507,7 @@ impl Nds {
         SpiHost::register_events(&mut nds);
         NdsCartSlot::register_events(&mut nds);
         Wifi::register_events(&mut nds);
+        DsiCamModule::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds.set_arm9_bios(&free_bios::NTR_ARM9);
         nds.set_arm7_bios(&free_bios::NTR_ARM7);
@@ -686,7 +691,6 @@ impl Nds {
             ndma.reset();
         }
         self.i2s.reset();
-        self.i2c.reset();
         for dma in &mut self.dmas {
             dma.reset();
         }
@@ -711,6 +715,12 @@ impl Nds {
         self.spi.reset();
         self.rtc.reset();
         self.wifi.reset();
+
+        if self.console_type == 1 {
+            // DSi::Reset, after the scheduler is cleared
+            self.i2c.reset();
+            self.cam_module.reset();
+        }
     }
 
     pub fn start(&mut self) {
@@ -746,6 +756,10 @@ impl Nds {
         self.gpu.stop();
         self.spu.stop();
         self.mic.stop_all();
+        if self.console_type == 1 {
+            // DSi::Stop
+            self.cam_module.stop();
+        }
     }
 
     /// Saves or loads everything, returning whether that worked.

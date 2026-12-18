@@ -36,6 +36,7 @@ mod cp15;
 pub mod crc32;
 pub mod dma;
 mod dma_timings;
+pub mod dsi_camera;
 pub mod dsi_i2c;
 pub mod dsi_i2s;
 pub mod dsi_ndma;

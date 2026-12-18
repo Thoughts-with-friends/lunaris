@@ -4,6 +4,7 @@
 //! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
+    dsi_camera::DsiCamera,
     logging::{debug, warn},
     nds::{IRQ2_DSI_BPTWL, NdsPtr},
     platform::StopReason,
@@ -458,7 +459,8 @@ impl DsiBptwl {
 enum Device {
     None,
     Bptwl,
-    // TODO(port): DSi_Camera, devices 78 and 7A
+    /// 78 facing outside, 7A the selfie camera
+    Camera(usize),
 }
 
 pub struct DsiI2cHost {
@@ -467,17 +469,20 @@ pub struct DsiI2cHost {
 
     /// 4A / BPTWL IC
     pub bptwl: DsiBptwl,
+    /// 78 / facing outside, then 7A / selfie cam
+    pub cameras: [DsiCamera; 2],
 
     cur_device_id: u8,
     cur_device: Device,
 }
 
 impl DsiI2cHost {
-    pub(crate) const fn new(nds: NdsPtr) -> Self {
+    pub(crate) fn new(nds: NdsPtr) -> Self {
         Self {
             cnt: 0,
             data: 0,
             bptwl: DsiBptwl::new(nds),
+            cameras: [DsiCamera::new(nds, 0), DsiCamera::new(nds, 1)],
             cur_device_id: 0,
             cur_device: Device::None,
         }
@@ -491,6 +496,9 @@ impl DsiI2cHost {
         self.cur_device = Device::None;
 
         self.bptwl.reset();
+        for camera in &mut self.cameras {
+            camera.reset();
+        }
     }
 
     pub fn do_savestate(&mut self, file: &mut Savestate) {
@@ -505,13 +513,17 @@ impl DsiI2cHost {
         }
 
         self.bptwl.do_savestate(file);
+        for camera in &mut self.cameras {
+            camera.do_savestate(file);
+        }
     }
 
     fn get_cur_device(&mut self) {
         self.cur_device = match self.cur_device_id {
             0x4A => Device::Bptwl,
-            // TODO(port): 0x78 Camera0, 0x7A Camera1
-            0x78 | 0x7A | 0xA0 | 0xE0 => Device::None,
+            0x78 => Device::Camera(0),
+            0x7A => Device::Camera(1),
+            0xA0 | 0xE0 => Device::None,
             id => {
                 warn!("I2C: unknown device {id:02X}");
                 Device::None
@@ -539,6 +551,7 @@ impl DsiI2cHost {
 
                 self.data = match self.cur_device {
                     Device::Bptwl => self.bptwl.read(islast),
+                    Device::Camera(cam) => self.cameras[cam].read(islast),
                     Device::None => 0xFF,
                 };
             } else {
@@ -552,11 +565,13 @@ impl DsiI2cHost {
                     self.get_cur_device();
                     match self.cur_device {
                         Device::Bptwl => self.bptwl.acquire(),
+                        Device::Camera(cam) => self.cameras[cam].acquire(),
                         Device::None => ack = false,
                     }
                 } else {
                     match self.cur_device {
                         Device::Bptwl => self.bptwl.write(self.data, islast),
+                        Device::Camera(cam) => self.cameras[cam].write(self.data, islast),
                         Device::None => ack = false,
                     }
                 }
