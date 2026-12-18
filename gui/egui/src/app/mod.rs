@@ -426,9 +426,10 @@ pub struct MelonEgui {
     pub(crate) frames_run: u64,
     /// Which keys and which pad inputs each DS button answers to.
     pub bindings: crate::bindings::Bindings,
-    /// The user's named maps, shared by every instance (see
-    /// [`crate::bindings::Preset`]).
+    /// The named maps in the instance's `keybinding_presets` folder (see
+    /// [`crate::bindings::Preset`]), and which instance they were read for.
     pub binding_presets: Vec<crate::bindings::Preset>,
+    pub binding_presets_of: u32,
     /// The name typed for the next preset to be saved.
     pub preset_name: String,
     /// The chord being held while [`Self::listening`] waits.
@@ -440,7 +441,7 @@ pub struct MelonEgui {
     /// button press for the console, which is
     /// why it lives here rather than in the pane: [`Self::advance`] has to know
     /// not to hand that press to the cart.
-    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Slot)>,
+    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Target)>,
 
     /// The file dialog that is open, if any, and what it is asking about.
     ///

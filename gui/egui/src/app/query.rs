@@ -8,7 +8,7 @@ impl MelonEgui {
     /// a binding (Escape cancels). Runs before key sampling, so the press does
     /// not also reach the cart.
     pub(crate) fn poll_rebind(&mut self, ctx: &egui::Context) {
-        let Some((input, slot)) = self.listening else { return };
+        let Some((input, target)) = self.listening else { return };
 
         // Escape also cancels a controller binding — the only way out when the
         // pad is unplugged.
@@ -19,14 +19,12 @@ impl MelonEgui {
         }
 
         // Everything held from the first press until all of it is let go is
-        // one chord; see `crate::bindings`'s Slots and chords note.
-        let held = if slot.is_pad() {
-            self.pads.held_parts()
-        } else {
-            ctx.input(crate::bindings::held_keys)
-        };
+        // one chord, from the keyboard or from a pad, whichever came first;
+        // see `crate::bindings`'s Chords note.
+        let mut held = ctx.input(crate::bindings::held_keys);
+        held.extend(self.pads.held_parts());
         if let Some(chord) = self.capture.update(&held) {
-            self.bindings.bind(input, slot, &chord);
+            self.bindings.bind(input, target, &chord);
             self.listening = None;
             self.persist();
         }

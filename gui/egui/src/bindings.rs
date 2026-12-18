@@ -7,17 +7,19 @@
 //! a pad whose face buttons are labelled the other way round needs the two
 //! swapped — neither of which a fixed table can answer. So the whole map is
 //! saved with the rest of the instance's settings and edited in
-//! `Settings ▸ Controls`, laid out the way melonDS lays it out. Whole maps can
-//! also be kept as named [`Preset`]s and swapped in at once.
+//! `Settings ▸ Controls`. Whole maps can also be kept as named [`Preset`]s,
+//! one file each in the instance's `keybinding_presets` folder, and swapped in
+//! at once.
 //!
-//! # Slots and chords
+//! # Chords
 //!
-//! Each DS button has three [`Slot`]s: one for the keyboard and two for a
-//! controller. A slot holds a **chord**: one input, or several that have to be
-//! held together (`Shift + X`, `LeftTrigger2 + South`). A controller slot takes
-//! buttons and stick directions alike — a stick pushed one way is just another
-//! thing that can be held — so out of the box Up is `DPadUp` in the first
-//! controller slot and the left stick pushed up in the second.
+//! Each DS button has a list of **chords**, any of which presses it, as many
+//! as wanted — the way PPSSPP takes several inputs per button. A chord is one
+//! input, or several that have to be held together (`Shift + X`,
+//! `LeftTrigger2 + South`), all from the keyboard or all from a controller. A
+//! controller chord takes buttons and stick directions alike — a stick pushed
+//! one way is just another thing that can be held — so out of the box Up is
+//! the Up arrow, `DPadUp`, and the left stick pushed up.
 //!
 //! When one chord is held in full, the chords inside it do not also fire:
 //! holding `Shift + X` presses whatever `Shift + X` is bound to, not that and
@@ -34,9 +36,9 @@
 //! A chord with a name this version does not know is left inert rather than
 //! refused — a file from a newer version must not stop the emulator starting.
 //!
-//! A file from before chords, with one `key`, `button` and `axis` per DS
-//! button, reads as those in the keyboard, first and second controller slots;
-//! one from before sticks were bindable, with no `axis` at all, gets the
+//! Older files read into the list: the keyboard and two controller slots of
+//! the version before, and the single `key`, `button` and `axis` before that.
+//! One from before sticks were bindable, with no `axis` at all, gets the
 //! default stick directions rather than none, so nobody's stick stops working
 //! on upgrade.
 
@@ -176,24 +178,6 @@ impl DsInput {
     }
 }
 
-/// Which of a DS button's three chords is meant.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Slot {
-    Keyboard,
-    Pad,
-    Pad2,
-}
-
-impl Slot {
-    pub const ALL: [Self; 3] = [Self::Keyboard, Self::Pad, Self::Pad2];
-
-    /// Whether this slot takes controller inputs rather than keys.
-    #[must_use]
-    pub const fn is_pad(self) -> bool {
-        !matches!(self, Self::Keyboard)
-    }
-}
-
 /// A keyboard modifier, which egui reports apart from the keys.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Modifier {
@@ -252,6 +236,12 @@ impl Part {
         }
     }
 
+    /// Whether this is a controller's input rather than the keyboard's.
+    #[must_use]
+    pub const fn is_pad(self) -> bool {
+        matches!(self, Self::Button(_) | Self::Stick(_))
+    }
+
     /// What the Controls page shows for it.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -282,8 +272,7 @@ fn same_chord(a: &[String], b: &[String]) -> bool {
 }
 
 /// The key mask of the chords `held` says are held in full, leaving out any
-/// chord that a larger held chord contains (see the module's Slots and chords
-/// note).
+/// chord that a larger held chord contains (see the module's Chords note).
 fn mask_of(chords: &[(u32, Vec<Part>)], held: impl Fn(Part) -> bool) -> u32 {
     let full: Vec<&(u32, Vec<Part>)> =
         chords.iter().filter(|(_, parts)| parts.iter().all(|part| held(*part))).collect();
@@ -292,61 +281,64 @@ fn mask_of(chords: &[(u32, Vec<Part>)], held: impl Fn(Part) -> bool) -> u32 {
         .fold(0, |mask, (bit, _)| mask | bit)
 }
 
-/// What one DS button is bound to: a chord per [`Slot`], each possibly empty.
+/// What one DS button is bound to: any number of chords, each from the
+/// keyboard or from a controller, any of which presses it.
 #[derive(Clone, Default, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(transparent)]
 pub struct Binding {
-    /// The keyboard chord: `egui::Key` names, as `Key::name` spells them, and
-    /// `Shift`, `Ctrl` or `Alt`.
-    pub keys: Vec<String>,
-    /// The first controller chord: names from [`PAD_BUTTONS`] and
-    /// [`STICK_DIRECTIONS`].
-    pub pad: Vec<String>,
-    /// The second controller chord.
-    pub pad2: Vec<String>,
+    /// Each chord as the names of its parts: `egui::Key` names as `Key::name`
+    /// spells them, `Shift`, `Ctrl` or `Alt`, and the names in
+    /// [`PAD_BUTTONS`] and [`STICK_DIRECTIONS`].
+    pub chords: Vec<Vec<String>>,
 }
 
 impl Binding {
-    /// The chord in `slot`, as stored.
+    /// Chord `n` as the Controls page shows it.
     #[must_use]
-    pub fn slot(&self, slot: Slot) -> &[String] {
-        match slot {
-            Slot::Keyboard => &self.keys,
-            Slot::Pad => &self.pad,
-            Slot::Pad2 => &self.pad2,
-        }
-    }
-
-    fn slot_mut(&mut self, slot: Slot) -> &mut Vec<String> {
-        match slot {
-            Slot::Keyboard => &mut self.keys,
-            Slot::Pad => &mut self.pad,
-            Slot::Pad2 => &mut self.pad2,
-        }
-    }
-
-    /// The chord in `slot` as the Controls page shows it, or nothing.
-    #[must_use]
-    pub fn label(&self, slot: Slot) -> Option<String> {
-        let names = self.slot(slot);
-        if names.is_empty() {
-            return None;
-        }
+    pub fn label(&self, n: usize) -> String {
+        let Some(names) = self.chords.get(n) else { return "—".to_owned() };
         let labels: Vec<&str> = names
             .iter()
             .map(|name| Part::from_name(name).map_or(name.as_str(), |part| part.label()))
             .collect();
-        Some(labels.join(" + "))
+        labels.join(" + ")
+    }
+
+    /// Put `names` in place of the first chord on that side (keyboard or
+    /// controller), or after the others if there is none.
+    fn replace_first(&mut self, pad: bool, names: Vec<String>) {
+        let side = |chord: &Vec<String>| chord_is_pad(chord) == Some(pad);
+        match self.chords.iter_mut().find(|chord| side(chord)) {
+            Some(chord) => *chord = names,
+            None => self.chords.push(names),
+        }
     }
 }
 
-/// A [`Binding`] as a file may hold it: this version's chords, or the single
-/// `key`, `button` and `axis` of an older one.
+/// Whether a chord is a controller's (`Some(true)`), the keyboard's
+/// (`Some(false)`), or neither: empty, unknown or mixed.
+fn chord_is_pad(names: &[String]) -> Option<bool> {
+    let parts = chord(names)?;
+    let pad = parts.first()?.is_pad();
+    parts.iter().all(|part| part.is_pad() == pad).then_some(pad)
+}
+
+/// A [`Binding`] as a file may hold it: this version's list of chords, the
+/// three slots of the version before, or the single `key`, `button` and
+/// `axis` of an older one.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum StoredBinding {
+    Chords(Vec<Vec<String>>),
+    Fields(StoredFields),
+}
+
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
-struct StoredBinding {
-    keys: Option<Vec<String>>,
-    pad: Option<Vec<String>>,
-    pad2: Option<Vec<String>>,
+struct StoredFields {
+    keys: Vec<String>,
+    pad: Vec<String>,
+    pad2: Vec<String>,
     key: Option<String>,
     button: Option<String>,
     /// `None` when the file does not mention it, `Some(None)` when it says
@@ -362,22 +354,24 @@ fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<Strin
 
 impl StoredBinding {
     fn into_binding(self, input: DsInput) -> Binding {
-        if self.keys.is_some() || self.pad.is_some() || self.pad2.is_some() {
-            return Binding {
-                keys: self.keys.unwrap_or_default(),
-                pad: self.pad.unwrap_or_default(),
-                pad2: self.pad2.unwrap_or_default(),
-            };
-        }
-        let axis = match self.axis {
-            Some(axis) => axis,
-            None => input.default_axis().map(str::to_owned),
+        let fields = match self {
+            Self::Chords(chords) => return Binding { chords },
+            Self::Fields(fields) => fields,
         };
-        Binding {
-            keys: self.key.into_iter().collect(),
-            pad: self.button.into_iter().collect(),
-            pad2: axis.into_iter().collect(),
-        }
+        let axis = match fields.axis {
+            Some(axis) => axis,
+            // A file from before sticks were bindable.
+            None if fields.pad2.is_empty() => input.default_axis().map(str::to_owned),
+            None => None,
+        };
+        let singles =
+            [fields.key, fields.button, axis].into_iter().flatten().map(|name| vec![name]);
+        let chords = [fields.keys, fields.pad, fields.pad2]
+            .into_iter()
+            .chain(singles)
+            .filter(|chord| !chord.is_empty())
+            .collect();
+        Binding { chords }
     }
 }
 
@@ -390,7 +384,7 @@ impl StoredBinding {
 pub struct Bindings(Vec<(DsInput, Binding)>);
 
 impl<'de> serde::Deserialize<'de> for Bindings {
-    /// As written, with an older file's single inputs moved into their slots.
+    /// As written, with an older file's inputs moved into the list.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let entries = Vec::<(DsInput, StoredBinding)>::deserialize(deserializer)?;
         Ok(Self(entries.into_iter().map(|(input, b)| (input, b.into_binding(input))).collect()))
@@ -398,24 +392,30 @@ impl<'de> serde::Deserialize<'de> for Bindings {
 }
 
 impl Default for Bindings {
-    /// melonDS's defaults.
+    /// melonDS's defaults, and the left stick as the D-pad.
     fn default() -> Self {
         Self(
             DsInput::ALL
                 .into_iter()
                 .map(|input| {
-                    (
-                        input,
-                        Binding {
-                            keys: vec![input.default_key().name().to_owned()],
-                            pad: vec![button_name(input.default_button()).to_owned()],
-                            pad2: input.default_axis().map(str::to_owned).into_iter().collect(),
-                        },
-                    )
+                    let key = input.default_key().name().to_owned();
+                    let button = button_name(input.default_button()).to_owned();
+                    let axis = input.default_axis().map(str::to_owned);
+                    let chords = [Some(key), Some(button), axis].into_iter().flatten();
+                    (input, Binding { chords: chords.map(|name| vec![name]).collect() })
                 })
                 .collect(),
         )
     }
+}
+
+/// Which chord of a DS button the Controls page is recording.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Target {
+    /// Record over chord `n`.
+    Replace(usize),
+    /// Record a new chord after the others.
+    Add,
 }
 
 impl Bindings {
@@ -442,45 +442,58 @@ impl Bindings {
         }
     }
 
-    /// Put `parts` in `input`'s `slot`, taking the same chord off whatever
-    /// else had it.
+    /// Record `parts` as `input`'s chord at `target`, taking the same chord
+    /// off whatever else had it.
     ///
     /// Exclusive because two DS buttons on one chord is never what somebody
     /// meant: both fire at once, and the dialog would show a map that does not
     /// behave the way it reads.
-    pub fn bind(&mut self, input: DsInput, slot: Slot, parts: &[Part]) {
+    pub fn bind(&mut self, input: DsInput, target: Target, parts: &[Part]) {
         let names: Vec<String> = parts.iter().map(|part| part.name().to_owned()).collect();
-        for (other, binding) in &mut self.0 {
-            for other_slot in Slot::ALL {
-                let taken = (*other, other_slot) != (input, slot)
-                    && other_slot.is_pad() == slot.is_pad()
-                    && same_chord(binding.slot(other_slot), &names);
-                if taken {
-                    binding.slot_mut(other_slot).clear();
-                }
+        let mut binding = self.get(input);
+        let at = match target {
+            Target::Replace(n) if n < binding.chords.len() => n,
+            _ => {
+                binding.chords.push(Vec::new());
+                binding.chords.len().saturating_sub(1)
+            }
+        };
+        binding.chords[at].clone_from(&names);
+        // The same chord twice on this button is one chord.
+        let mut n = 0;
+        binding.chords.retain(|chord| {
+            let keep = n == at || !same_chord(chord, &names);
+            n = n.saturating_add(1);
+            keep
+        });
+        for (other, other_binding) in &mut self.0 {
+            if *other != input {
+                other_binding.chords.retain(|chord| !same_chord(chord, &names));
             }
         }
-        let mut binding = self.get(input);
-        *binding.slot_mut(slot) = names;
         self.set(input, binding);
     }
 
-    /// Leave `input`'s `slot` empty.
-    pub fn clear(&mut self, input: DsInput, slot: Slot) {
+    /// Take chord `n` off `input`.
+    pub fn remove(&mut self, input: DsInput, n: usize) {
         let mut binding = self.get(input);
-        binding.slot_mut(slot).clear();
+        if n < binding.chords.len() {
+            binding.chords.remove(n);
+        }
         self.set(input, binding);
     }
 
-    /// Every chord in the slots `pad` picks out, with the bit it presses.
+    /// Every chord on one side (controller or keyboard), with the bit it
+    /// presses.
     fn chords(&self, pad: bool) -> Vec<(u32, Vec<Part>)> {
         self.entries()
             .flat_map(|(input, binding)| {
-                Slot::ALL
-                    .into_iter()
-                    .filter(|slot| slot.is_pad() == pad)
-                    .filter_map(|slot| chord(binding.slot(slot)))
-                    .map(move |parts| (input.bit(), parts))
+                binding
+                    .chords
+                    .iter()
+                    .filter(|names| chord_is_pad(names) == Some(pad))
+                    .filter_map(|names| chord(names))
+                    .map(|parts| (input.bit(), parts))
                     .collect::<Vec<_>>()
             })
             .collect()
@@ -524,7 +537,8 @@ impl Bindings {
 }
 
 /// Collects a chord for the Controls page: everything held from the first
-/// press until all of it is let go.
+/// press until all of it is let go, from whichever side (keyboard or
+/// controller) was pressed first.
 #[derive(Clone, Default, Debug)]
 pub struct Capture {
     parts: Vec<Part>,
@@ -537,12 +551,20 @@ impl Capture {
     /// Note what is held now. Returns the chord once something was held and
     /// nothing is any more.
     pub fn update(&mut self, held: &[Part]) -> Option<Vec<Part>> {
+        let side = self.parts.first().map(|first| first.is_pad());
+        let held: Vec<Part> = held
+            .iter()
+            .copied()
+            .filter(|part| side.is_none_or(|pad| part.is_pad() == pad))
+            .collect();
         if held.is_empty() {
             return (!self.parts.is_empty()).then(|| std::mem::take(&mut self.parts));
         }
+        let side = held[0].is_pad();
         for part in held {
-            if !self.parts.contains(part) && self.parts.len() < MAX_CHORD {
-                self.parts.push(*part);
+            if part.is_pad() == side && !self.parts.contains(&part) && self.parts.len() < MAX_CHORD
+            {
+                self.parts.push(part);
             }
         }
         None
@@ -592,6 +614,16 @@ pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
     use crate::i18n::I18nKey as K;
     use egui::Key;
 
+    let replace = |bindings: &mut Bindings, input: DsInput, part: Part| {
+        let names = vec![part.name().to_owned()];
+        for (_, binding) in &mut bindings.0 {
+            binding.chords.retain(|chord| !same_chord(chord, &names));
+        }
+        let mut binding = bindings.get(input);
+        binding.replace_first(part.is_pad(), names);
+        bindings.set(input, binding);
+    };
+
     let mut wasd = Bindings::default();
     for (input, key) in [
         (DsInput::Up, Key::W),
@@ -607,7 +639,7 @@ pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
         (DsInput::Start, Key::Enter),
         (DsInput::Select, Key::Backspace),
     ] {
-        wasd.bind(input, Slot::Keyboard, &[Part::Key(key)]);
+        replace(&mut wasd, input, Part::Key(key));
     }
 
     // The letters printed on an Xbox-style pad: A at the bottom, B on the right.
@@ -618,7 +650,7 @@ pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
         (DsInput::X, gilrs::Button::West),
         (DsInput::Y, gilrs::Button::North),
     ] {
-        by_label.bind(input, Slot::Pad, &[Part::Button(button)]);
+        replace(&mut by_label, input, Part::Button(button));
     }
 
     vec![
@@ -628,29 +660,65 @@ pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
     ]
 }
 
-/// Where the user's presets are kept: one file for every instance, so a map
-/// saved in one window can be picked in another.
-fn presets_path() -> PathBuf {
-    crate::file::settings::instances_dir().join("binding_presets.json")
+/// Where `instance`'s presets are kept: one `<name>.json` each.
+fn presets_dir(instance: u32) -> PathBuf {
+    crate::file::settings::instance_data_dir(instance, "keybinding_presets")
 }
 
-/// The user's presets, or none if the file is missing or unreadable.
+/// The file a preset called `name` goes in: the name, with what a file name
+/// cannot hold replaced.
+fn preset_file(instance: u32, name: &str) -> PathBuf {
+    let stem: String = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect();
+    presets_dir(instance).join(format!("{}.json", stem.trim_end_matches('.')))
+}
+
+/// `instance`'s presets, sorted by name. A file that does not read is
+/// skipped; one without a `name` is called after its file.
 #[must_use]
-pub fn load_presets() -> Vec<Preset> {
-    std::fs::read_to_string(presets_path())
-        .ok()
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default()
+pub fn load_presets(instance: u32) -> Vec<Preset> {
+    #[derive(serde::Deserialize)]
+    struct File {
+        #[serde(default)]
+        name: String,
+        bindings: Bindings,
+    }
+    let Ok(dir) = std::fs::read_dir(presets_dir(instance)) else { return Vec::new() };
+    let mut presets: Vec<Preset> = dir
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|path| {
+            let file: File = serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()?;
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            let name = if file.name.is_empty() { stem? } else { file.name };
+            Some(Preset { name, bindings: file.bindings })
+        })
+        .collect();
+    presets.sort_by_key(|preset| preset.name.to_lowercase());
+    presets
 }
 
-/// Write the user's presets, logging rather than failing.
-pub fn save_presets(presets: &[Preset]) {
-    let path = presets_path();
-    let written = serde_json::to_string_pretty(presets)
-        .map_err(std::io::Error::other)
+/// Write one of `instance`'s presets, replacing any of the same name; logs
+/// rather than fails.
+pub fn save_preset(instance: u32, preset: &Preset) {
+    let path = preset_file(instance, &preset.name);
+    let written = std::fs::create_dir_all(presets_dir(instance))
+        .and_then(|()| serde_json::to_string_pretty(preset).map_err(std::io::Error::other))
         .and_then(|json| std::fs::write(&path, json));
     if let Err(e) = written {
         log::warn!("could not write {}: {e}", path.display());
+    }
+}
+
+/// Delete one of `instance`'s presets; logs rather than fails.
+pub fn delete_preset(instance: u32, name: &str) {
+    let path = preset_file(instance, name);
+    if let Err(e) = std::fs::remove_file(&path) {
+        log::warn!("could not delete {}: {e}", path.display());
     }
 }
 
@@ -763,6 +831,10 @@ mod tests {
         parts.iter().map(|it| (*it).to_owned()).collect()
     }
 
+    fn chords(list: &[&[&str]]) -> Vec<Vec<String>> {
+        list.iter().map(|chord| names(chord)).collect()
+    }
+
     /// A chord's mask with `held` held, through the same filter the real
     /// inputs go through.
     fn mask(bindings: &Bindings, pad: bool, held: &[Part]) -> u32 {
@@ -775,7 +847,7 @@ mod tests {
     fn the_speed_button_is_free_until_it_is_bound() {
         let mut bindings = Bindings::default();
         assert!(!bindings.is_bound(crate::pad::SPEED_BUTTON));
-        bindings.bind(DsInput::Select, Slot::Pad2, &[Part::Button(crate::pad::SPEED_BUTTON)]);
+        bindings.bind(DsInput::Select, Target::Add, &[Part::Button(crate::pad::SPEED_BUTTON)]);
         assert!(bindings.is_bound(crate::pad::SPEED_BUTTON));
     }
 
@@ -785,8 +857,7 @@ mod tests {
     fn the_defaults_round_trip_through_their_names() {
         let bindings = Bindings::default();
         for (input, binding) in bindings.entries() {
-            assert!(chord(&binding.keys).is_some(), "{input:?} lost its key");
-            assert!(chord(&binding.pad).is_some(), "{input:?} lost its pad button");
+            assert!(binding.chords.iter().all(|chord| chord_is_pad(chord).is_some()), "{input:?}");
         }
         let json = serde_json::to_string(&bindings).expect("serialisable");
         let back: Bindings = serde_json::from_str(&json).expect("readable");
@@ -805,45 +876,48 @@ mod tests {
             (DsInput::Y, "A", "West"),
             (DsInput::Start, "Enter", "Start"),
             (DsInput::Select, "Backspace", "Select"),
-            // egui spells the arrow keys without the prefix its variants carry;
-            // this is the name that goes in the file, so it is the one checked.
-            (DsInput::Up, "Up", "DPadUp"),
         ] {
-            let binding = bindings.get(input);
-            assert_eq!(binding.keys, names(&[key]), "{input:?}");
-            assert_eq!(binding.pad, names(&[button]), "{input:?}");
+            assert_eq!(bindings.get(input).chords, chords(&[&[key], &[button]]), "{input:?}");
         }
-        assert_eq!(bindings.get(DsInput::Up).pad2, names(&["LeftStickY+"]));
-        assert!(bindings.get(DsInput::A).pad2.is_empty(), "A has no default stick");
+        // egui spells the arrow keys without the prefix its variants carry;
+        // this is the name that goes in the file, so it is the one checked.
+        assert_eq!(
+            bindings.get(DsInput::Up).chords,
+            chords(&[&["Up"], &["DPadUp"], &["LeftStickY+"]])
+        );
     }
 
     /// Two DS buttons on one chord is never intended: both would fire.
     #[test]
     fn binding_a_chord_takes_it_off_whatever_had_it() {
         let mut bindings = Bindings::default();
-        // `Z` is B by default; give it to A instead.
-        bindings.bind(DsInput::A, Slot::Keyboard, &[Part::Key(egui::Key::Z)]);
-        assert_eq!(bindings.get(DsInput::A).keys, names(&["Z"]));
-        assert!(bindings.get(DsInput::B).keys.is_empty(), "B kept a key that moved to A");
-        // The pad half is untouched by a keyboard rebind.
-        assert_eq!(bindings.get(DsInput::B).pad, names(&["South"]));
+        // `Z` is B by default; record it over A's key.
+        bindings.bind(DsInput::A, Target::Replace(0), &[Part::Key(egui::Key::Z)]);
+        assert_eq!(bindings.get(DsInput::A).chords, chords(&[&["Z"], &["East"]]));
+        assert_eq!(bindings.get(DsInput::B).chords, chords(&[&["South"]]), "B lost only Z");
 
-        // A stick direction moves between controller slots the same way.
+        // A stick direction moves the same way, and Add appends.
         let up = Part::Stick(axis_from_name("LeftStickY+").expect("offered"));
-        bindings.bind(DsInput::X, Slot::Pad, &[up]);
-        assert_eq!(bindings.get(DsInput::X).pad, names(&["LeftStickY+"]));
-        assert!(bindings.get(DsInput::Up).pad2.is_empty());
+        bindings.bind(DsInput::X, Target::Add, &[up]);
+        assert_eq!(
+            bindings.get(DsInput::X).chords,
+            chords(&[&["S"], &["North"], &["LeftStickY+"]])
+        );
+        assert_eq!(bindings.get(DsInput::Up).chords, chords(&[&["Up"], &["DPadUp"]]));
+
+        // Recording a chord the button already has elsewhere keeps one copy.
+        bindings.bind(DsInput::X, Target::Replace(0), &[Part::Button(gilrs::Button::North)]);
+        assert_eq!(bindings.get(DsInput::X).chords, chords(&[&["North"], &["LeftStickY+"]]));
     }
 
-    /// A chord is a different chord from each of its parts: binding
-    /// `LeftTrigger2 + South` leaves plain `South` where it was.
+    /// A chord is a different chord from each of its parts.
     #[test]
     fn a_chord_does_not_take_its_parts() {
         let mut bindings = Bindings::default();
         let chord = [Part::Button(gilrs::Button::LeftTrigger2), Part::Button(gilrs::Button::South)];
-        bindings.bind(DsInput::Select, Slot::Pad2, &chord);
-        assert_eq!(bindings.get(DsInput::B).pad, names(&["South"]));
-        assert_eq!(bindings.get(DsInput::Select).pad2, names(&["LeftTrigger2", "South"]));
+        bindings.bind(DsInput::Select, Target::Add, &chord);
+        assert_eq!(bindings.get(DsInput::B).chords, chords(&[&["Z"], &["South"]]));
+        assert_eq!(bindings.get(DsInput::Select).chords[2], names(&["LeftTrigger2", "South"]));
     }
 
     /// Holding a chord presses its button and not those of the chords inside
@@ -853,7 +927,7 @@ mod tests {
         let mut bindings = Bindings::default();
         let (lt2, south) =
             (Part::Button(gilrs::Button::LeftTrigger2), Part::Button(gilrs::Button::South));
-        bindings.bind(DsInput::Select, Slot::Pad2, &[lt2, south]);
+        bindings.bind(DsInput::Select, Target::Add, &[lt2, south]);
 
         assert_eq!(mask(&bindings, true, &[south]), DsInput::B.bit());
         assert_eq!(mask(&bindings, true, &[lt2]), 0, "nothing is bound to LT2 alone");
@@ -867,24 +941,25 @@ mod tests {
 
         // And on the keyboard, with a modifier.
         let shift = Part::Modifier(Modifier::Shift);
-        bindings.bind(DsInput::Start, Slot::Keyboard, &[shift, Part::Key(egui::Key::X)]);
+        bindings.bind(DsInput::Start, Target::Add, &[shift, Part::Key(egui::Key::X)]);
         assert_eq!(mask(&bindings, false, &[Part::Key(egui::Key::X)]), DsInput::A.bit());
         assert_eq!(mask(&bindings, false, &[shift, Part::Key(egui::Key::X)]), DsInput::Start.bit());
     }
 
     #[test]
-    fn clearing_leaves_the_other_slots_alone() {
+    fn removing_takes_only_that_chord() {
         let mut bindings = Bindings::default();
-        bindings.clear(DsInput::A, Slot::Keyboard);
-        assert!(bindings.get(DsInput::A).keys.is_empty());
-        assert_eq!(bindings.get(DsInput::A).pad, names(&["East"]));
+        bindings.remove(DsInput::A, 0);
+        assert_eq!(bindings.get(DsInput::A).chords, chords(&[&["East"]]));
+        bindings.remove(DsInput::A, 5);
+        assert_eq!(bindings.get(DsInput::A).chords, chords(&[&["East"]]), "out of range: nothing");
     }
 
     /// A file from another version must leave the emulator startable, with the
     /// chords it does not understand inert.
     #[test]
     fn an_unknown_name_leaves_the_chord_inert() {
-        let json = r#"[["a", {"keys": ["X", "NoSuchKey"], "pad": ["East"]}]]"#;
+        let json = r#"[["a", [["X", "NoSuchKey"], ["East"]]]]"#;
         let bindings: Bindings = serde_json::from_str(json).expect("readable");
         assert_eq!(mask(&bindings, false, &[Part::Key(egui::Key::X)]), 0);
         assert_eq!(mask(&bindings, true, &[Part::Button(gilrs::Button::East)]), DsInput::A.bit());
@@ -892,22 +967,27 @@ mod tests {
         assert_eq!(bindings.get(DsInput::Start), Binding::default());
     }
 
-    /// A file from before chords moves its key, button and stick into the
-    /// keyboard and two controller slots; one from before sticks were bindable
-    /// gets the default sticks rather than none.
+    /// Both older layouts read into the list: the three slots of the version
+    /// before, and the single key, button and stick before that -- with the
+    /// default sticks for a file from before sticks were bindable.
     #[test]
-    fn an_older_file_reads_into_the_slots() {
-        let json = r#"[["up", {"key": "W", "button": "DPadUp", "axis": "RightStickY+"}],
+    fn older_files_read_into_the_list() {
+        let json = r#"[["a", {"keys": ["Shift", "X"], "pad": ["East"], "pad2": []}],
+                       ["up", {"key": "W", "button": "DPadUp", "axis": "RightStickY+"}],
                        ["down", {"key": "S", "button": "DPadDown"}],
                        ["left", {"key": "A", "axis": null}]]"#;
         let bindings: Bindings = serde_json::from_str(json).expect("readable");
-        let up = bindings.get(DsInput::Up);
+        assert_eq!(bindings.get(DsInput::A).chords, chords(&[&["Shift", "X"], &["East"]]));
         assert_eq!(
-            (up.keys, up.pad, up.pad2),
-            (names(&["W"]), names(&["DPadUp"]), names(&["RightStickY+"]))
+            bindings.get(DsInput::Up).chords,
+            chords(&[&["W"], &["DPadUp"], &["RightStickY+"]])
         );
-        assert_eq!(bindings.get(DsInput::Down).pad2, names(&["LeftStickY-"]), "the default stick");
-        assert!(bindings.get(DsInput::Left).pad2.is_empty(), "deliberately unbound stays so");
+        assert_eq!(
+            bindings.get(DsInput::Down).chords,
+            chords(&[&["S"], &["DPadDown"], &["LeftStickY-"]]),
+            "the default stick"
+        );
+        assert_eq!(bindings.get(DsInput::Left).chords, chords(&[&["A"]]), "unbound stays so");
     }
 
     #[test]
@@ -928,14 +1008,14 @@ mod tests {
     }
 
     #[test]
-    fn a_capture_is_everything_held_until_all_is_let_go() {
+    fn a_capture_is_one_side_held_until_all_is_let_go() {
         let (a, b) = (Part::Key(egui::Key::A), Part::Key(egui::Key::B));
+        let south = Part::Button(gilrs::Button::South);
         let mut capture = Capture::default();
         assert_eq!(capture.update(&[]), None, "nothing yet");
         assert_eq!(capture.update(&[a]), None);
-        assert_eq!(capture.update(&[a, b]), None);
-        assert_eq!(capture.update(&[b]), None, "still holding B");
-        assert_eq!(capture.update(&[]), Some(vec![a, b]));
+        assert_eq!(capture.update(&[a, b, south]), None, "the pad is the other side");
+        assert_eq!(capture.update(&[south]), Some(vec![a, b]), "the keys were let go");
         assert!(capture.parts().is_empty());
     }
 
@@ -943,18 +1023,20 @@ mod tests {
     #[test]
     fn no_preset_binds_one_chord_twice() {
         for (name, bindings) in builtin_presets() {
-            let mut seen: Vec<(bool, Vec<String>)> = Vec::new();
+            let mut seen: Vec<Vec<String>> = Vec::new();
             for (_, binding) in bindings.entries() {
-                for slot in Slot::ALL {
-                    let names = binding.slot(slot).to_vec();
-                    if names.is_empty() {
-                        continue;
-                    }
-                    let key = (slot.is_pad(), names);
-                    assert!(!seen.contains(&key), "{name:?} binds {key:?} twice");
-                    seen.push(key);
+                for chord in binding.chords {
+                    assert!(!seen.iter().any(|it| same_chord(it, &chord)), "{name:?}: {chord:?}");
+                    seen.push(chord);
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_preset_file_is_named_after_the_preset() {
+        let path = preset_file(2, "My: pad/keys");
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some("My_ pad_keys.json"));
+        assert!(path.parent().is_some_and(|dir| dir.ends_with("instance2/keybinding_presets")));
     }
 }
