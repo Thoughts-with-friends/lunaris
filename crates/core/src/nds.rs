@@ -21,6 +21,7 @@ use crate::{
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
+    dsi_ndma::DsiNdma,
     fifo::Fifo,
     free_bios,
     gba_cart::{GbaCart, GbaCartSlot},
@@ -101,6 +102,56 @@ pub const IRQ_GXFIFO: u32 = 21;
 pub const IRQ_LID_OPEN: u32 = 22;
 pub const IRQ_SPI: u32 = 23;
 pub const IRQ_WIFI: u32 = 24;
+// DSi, sharing the numbers the DS leaves unused
+pub const IRQ_DSI_DSP: u32 = 24;
+pub const IRQ_DSI_CAMERA: u32 = 25;
+pub const IRQ_DSI_CART2_XFER_DONE: u32 = 26;
+pub const IRQ_DSI_CART2_IREQMC: u32 = 27;
+pub const IRQ_DSI_NDMA0: u32 = 28;
+pub const IRQ_DSI_NDMA1: u32 = 29;
+pub const IRQ_DSI_NDMA2: u32 = 30;
+pub const IRQ_DSI_NDMA3: u32 = 31;
+
+// DSi, the ARM7's second IRQ register (IE2/IF2)
+pub const IRQ2_DSI_GPIO18_0: u32 = 0;
+pub const IRQ2_DSI_GPIO18_1: u32 = 1;
+pub const IRQ2_DSI_GPIO18_2: u32 = 2;
+pub const IRQ2_DSI_UNUSED3: u32 = 3;
+pub const IRQ2_DSI_GPIO33_0: u32 = 4;
+pub const IRQ2_DSI_HEADPHONE: u32 = 5;
+pub const IRQ2_DSI_BPTWL: u32 = 6;
+/// "sound enable input"
+pub const IRQ2_DSI_GPIO33_3: u32 = 7;
+pub const IRQ2_DSI_SDMMC: u32 = 8;
+pub const IRQ2_DSI_SD_DATA1: u32 = 9;
+pub const IRQ2_DSI_SDIO: u32 = 10;
+pub const IRQ2_DSI_SDIO_DATA1: u32 = 11;
+pub const IRQ2_DSI_AES: u32 = 12;
+pub const IRQ2_DSI_I2C: u32 = 13;
+pub const IRQ2_DSI_MIC_EXT: u32 = 14;
+
+/// `NDMAModes` (DSi.cpp): the NDMA start mode matching each DMA start mode,
+/// the ARM7's from 0x10; 0xFF where there is none.
+const NDMA_MODES: [u32; 0x14] = [
+    // ARM9
+    0x10, // immediate
+    0x06, // VBlank
+    0x07, // HBlank
+    0x08, // scanline start
+    0x09, // mainmem FIFO
+    0x04, // DS cart slot
+    0xFF, // GBA cart slot
+    0x0A, // GX FIFO
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // ARM7
+    0x30, // immediate
+    0x26, // VBlank
+    0x24, // DS cart slot
+    0xFF, // wifi / GBA cart slot (TODO)
+];
+
+fn ndma_mode(mode: u32) -> u32 {
+    NDMA_MODES.get(mode as usize).copied().unwrap_or(0xFF)
+}
 
 /// One bit per channel: 0-3 DMA, 4-7 NDMA.
 pub const CPU_STOP_DMA9: u32 = 0xFFF;
@@ -219,6 +270,8 @@ pub struct Nds {
 
     /// 0-3: ARM9, 4-7: ARM7
     pub dmas: [Dma; 8],
+    /// DSi: the new DMA, `DSi::NDMAs`; idle on a DS.
+    pub ndmas: [DsiNdma; 8],
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -375,6 +428,7 @@ impl Nds {
                 timer_check_mask: [0; 2],
                 timer_timestamp: [0; 2],
                 dmas: std::array::from_fn(|i| Dma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
+                ndmas: std::array::from_fn(|i| DsiNdma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -619,6 +673,10 @@ impl Nds {
         self.timer_check_mask = [0; 2];
         self.timer_timestamp = [0; 2];
 
+        for ndma in &mut self.ndmas {
+            // DSi::Reset; a DS never starts one
+            ndma.reset();
+        }
         for dma in &mut self.dmas {
             dma.reset();
         }
@@ -1215,7 +1273,9 @@ impl Nds {
                     self.dmas[i].run();
                 }
             }
-            // TODO(port): DSi RunNDMAs(0)
+            if self.console_type == 1 {
+                self.run_ndmas(0);
+            }
         } else {
             self.arm9_execute();
         }
@@ -1233,7 +1293,9 @@ impl Nds {
                 for dma in &mut self.dmas[4..] {
                     dma.run();
                 }
-                // TODO(port): DSi RunNDMAs(1)
+                if self.console_type == 1 {
+                    self.run_ndmas(1);
+                }
             } else {
                 self.arm7_execute();
             }
@@ -1483,7 +1545,9 @@ impl Nds {
             for dma in &mut self.dmas[..4] {
                 dma.stall_if_running();
             }
-            // TODO(port): DSi StallNDMAs
+            if self.console_type == 1 {
+                self.stall_ndmas();
+            }
         }
     }
 
@@ -1693,28 +1757,92 @@ impl Nds {
 
     #[must_use]
     pub fn dmas_in_mode(&self, cpu: u32, mode: u32) -> bool {
-        // TODO(port): DSi NDMAs
-        self.dmas[Self::dmas_of(cpu)].iter().any(|dma| dma.is_in_mode(mode))
+        if self.dmas[Self::dmas_of(cpu)].iter().any(|dma| dma.is_in_mode(mode)) {
+            return true;
+        }
+        // DSi::DMAsInMode
+        self.console_type == 1 && self.ndmas_in_mode(cpu, ndma_mode(mode))
     }
 
     #[must_use]
     pub fn dmas_running(&self, cpu: u32) -> bool {
-        // TODO(port): DSi NDMAs
-        self.dmas[Self::dmas_of(cpu)].iter().any(Dma::is_running)
+        if self.dmas[Self::dmas_of(cpu)].iter().any(Dma::is_running) {
+            return true;
+        }
+        // DSi::DMAsRunning
+        self.console_type == 1 && self.ndmas_running(cpu)
     }
 
     pub fn check_dmas(&mut self, cpu: u32, mode: u32) {
         for dma in &mut self.dmas[Self::dmas_of(cpu)] {
             dma.start_if_needed(mode);
         }
-        // TODO(port): DSi NDMAs
+        // DSi::CheckDMAs
+        if self.console_type == 1 {
+            self.check_ndmas(cpu, ndma_mode(mode));
+        }
     }
 
     pub fn stop_dmas(&mut self, cpu: u32, mode: u32) {
         for dma in &mut self.dmas[Self::dmas_of(cpu)] {
             dma.stop_if_needed(mode);
         }
-        // TODO(port): DSi NDMAs
+        // DSi::StopDMAs
+        if self.console_type == 1 {
+            self.stop_ndmas(cpu, ndma_mode(mode));
+        }
+    }
+
+    // ---- DSi NDMA (DSi.cpp) ------------------
+
+    /// `DSi::RunNDMAs`.
+    pub fn run_ndmas(&mut self, cpu: u32) {
+        // TODO: round-robin mode (requires DMA channels to have a subblock delay set)
+
+        if cpu == 0 {
+            if self.arm9_timestamp >= self.arm9_target {
+                return;
+            }
+            for i in 0..4 {
+                if self.cpu_stop & CPU_STOP_GXSTALL == 0 {
+                    self.ndmas[i].run();
+                }
+            }
+        } else {
+            if self.arm7_timestamp >= self.arm7_target {
+                return;
+            }
+            for ndma in &mut self.ndmas[4..] {
+                ndma.run();
+            }
+        }
+    }
+
+    /// `DSi::StallNDMAs`.
+    pub const fn stall_ndmas(&mut self) {
+        // TODO
+    }
+
+    #[must_use]
+    pub fn ndmas_in_mode(&self, cpu: u32, mode: u32) -> bool {
+        self.ndmas[Self::dmas_of(cpu)].iter().any(|ndma| ndma.is_in_mode(mode))
+    }
+
+    #[must_use]
+    pub fn ndmas_running(&self, cpu: u32) -> bool {
+        self.ndmas[Self::dmas_of(cpu)].iter().any(DsiNdma::is_running)
+    }
+
+    pub fn check_ndmas(&mut self, cpu: u32, mode: u32) {
+        for ndma in &mut self.ndmas[Self::dmas_of(cpu)] {
+            ndma.start_if_needed(mode);
+        }
+    }
+
+    pub fn stop_ndmas(&mut self, cpu: u32, mode: u32) {
+        for ndma in &mut self.ndmas[Self::dmas_of(cpu)] {
+            ndma.stop_if_needed(mode);
+        }
     }
 
     // ---- Maths hardware ----------------------
