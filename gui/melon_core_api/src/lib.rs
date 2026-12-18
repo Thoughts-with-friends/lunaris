@@ -229,6 +229,10 @@ const fn instance_mac(mut mac: [u8; 6], instance_id: u32) -> [u8; 6] {
     mac
 }
 
+/// Whether this build has melonDS's JIT recompiler: the `jit` feature, on
+/// x86-64.
+pub const JIT_AVAILABLE: bool = cfg!(all(feature = "jit", target_arch = "x86_64"));
+
 /// One emulated DS (melonds `Nds`) on the ported core.
 pub struct Nds {
     core: Box<Core>,
@@ -528,6 +532,24 @@ impl Nds {
             code: cheat.code.clone(),
         };
         self.core.ar_engine.cheats = cheats.iter().map(code).collect();
+    }
+
+    /// melonDS's "Enable JIT", with its default block size and optimisations.
+    /// Returns whether the JIT is on, which it never is without
+    /// [`JIT_AVAILABLE`].
+    // const only in a build without the JIT
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn set_jit(&mut self, on: bool) -> bool {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        {
+            self.core.set_jit_args(on.then(melon_core::armjit::JitArgs::default));
+            self.core.is_jit_enabled()
+        }
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+        {
+            let _ = on;
+            false
+        }
     }
 
     /// Installs the renderer asked for and returns the one installed: software

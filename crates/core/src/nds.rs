@@ -152,6 +152,13 @@ pub struct Timer {
 #[derive(Clone, Copy)]
 pub struct NdsPtr(*mut Nds);
 
+/// `ARMJIT_Memory::memregion_*`, for the writes that check for code.
+const JIT_MAIN_RAM: u32 = 4;
+const JIT_SHARED_WRAM: u32 = 5;
+const JIT_VRAM: u32 = 7;
+const JIT_WRAM7: u32 = 9;
+const JIT_VWRAM: u32 = 12;
+
 impl Deref for NdsPtr {
     type Target = Nds;
     #[inline(always)]
@@ -268,6 +275,9 @@ pub struct Nds {
     pub gba_cart_slot: GbaCartSlot,
     pub wifi: Wifi,
     pub ar_engine: ArEngine,
+    /// `JIT`, while it is enabled (`EnableJIT`).
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub jit: Option<Box<crate::armjit::ArmJit>>,
 
     _pin: PhantomPinned,
 }
@@ -381,6 +391,8 @@ impl Nds {
                 gba_cart_slot: GbaCartSlot::new(ptr),
                 wifi: Wifi::new(ptr),
                 ar_engine: ArEngine::new(ptr),
+                #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+                jit: None,
                 _pin: PhantomPinned,
             },
         );
@@ -496,6 +508,13 @@ impl Nds {
     pub fn reset(&mut self) {
         self.running_game = false;
         self.last_sys_clock_cycles = 0;
+
+        // BIOS files are now loaded by the frontend
+
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if let Some(jit) = self.jit.as_mut() {
+            jit.reset();
+        }
 
         if self.console_type == 1 {
             self.arm9_clock_shift = 2;
@@ -733,6 +752,11 @@ impl Nds {
             self.gpu.set_power_cnt(self.power_control9);
             self.spu.set_power_cnt(self.power_control7 & 0x0001 != 0);
             self.wifi.set_power_cnt(self.power_control7 & 0x0002 != 0);
+
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            if let Some(jit) = self.jit.as_mut() {
+                jit.reset();
+            }
         }
 
         !file.error
@@ -1155,7 +1179,7 @@ impl Nds {
             }
             // TODO(port): DSi RunNDMAs(0)
         } else {
-            self.arm9.execute();
+            self.arm9_execute();
         }
 
         self.run_timers(0);
@@ -1173,7 +1197,7 @@ impl Nds {
                 }
                 // TODO(port): DSi RunNDMAs(1)
             } else {
-                self.arm7.execute();
+                self.arm7_execute();
             }
 
             self.run_timers(1);
@@ -1837,11 +1861,14 @@ impl Nds {
     pub fn arm9_write<T: BusWord>(&mut self, addr: u32, val: T) {
         let addr = T::align(addr);
 
-        // TODO(port): JIT.CheckAndInvalidate
         match addr & 0xFF00_0000 {
-            0x0200_0000 => unsafe { self.main_ram_region().write(addr, val) },
+            0x0200_0000 => {
+                self.jit_check_and_invalidate(0, JIT_MAIN_RAM, addr);
+                unsafe { self.main_ram_region().write(addr, val) };
+            }
             0x0300_0000 => {
                 if !self.swram_arm9.mem.is_null() {
+                    self.jit_check_and_invalidate(0, JIT_SHARED_WRAM, addr);
                     unsafe { self.swram_arm9.write(addr, val) };
                 }
             }
@@ -1853,7 +1880,10 @@ impl Nds {
                     self.gpu.write_palette(addr, val);
                 }
             }
-            0x0600_0000 => self.gpu.arm9_write_vram(addr, val),
+            0x0600_0000 => {
+                self.jit_check_and_invalidate(0, JIT_VRAM, addr);
+                self.gpu.arm9_write_vram(addr, val);
+            }
             0x0700_0000 => {
                 if self.gpu2d_powered(addr) {
                     self.gpu.write_oam(addr, val);
@@ -1930,14 +1960,29 @@ impl Nds {
     pub fn arm7_write<T: BusWord>(&mut self, addr: u32, val: T) {
         let addr = T::align(addr);
 
-        // TODO(port): JIT.CheckAndInvalidate
         match addr & 0xFF80_0000 {
-            0x0200_0000 | 0x0280_0000 => unsafe { self.main_ram_region().write(addr, val) },
-            0x0300_0000 => unsafe { self.arm7_lower_wram().write(addr, val) },
-            0x0380_0000 => unsafe { self.arm7_wram.region().write(addr, val) },
+            0x0200_0000 | 0x0280_0000 => {
+                self.jit_check_and_invalidate(1, JIT_MAIN_RAM, addr);
+                unsafe { self.main_ram_region().write(addr, val) };
+            }
+            0x0300_0000 => {
+                if self.swram_arm7.mem.is_null() {
+                    self.jit_check_and_invalidate(1, JIT_WRAM7, addr);
+                } else {
+                    self.jit_check_and_invalidate(1, JIT_SHARED_WRAM, addr);
+                }
+                unsafe { self.arm7_lower_wram().write(addr, val) };
+            }
+            0x0380_0000 => {
+                self.jit_check_and_invalidate(1, JIT_WRAM7, addr);
+                unsafe { self.arm7_wram.region().write(addr, val) };
+            }
             0x0400_0000 => self.arm7_io_write(addr, val),
             0x0480_0000 if addr < 0x0481_0000 => self.wifi_write(addr, val),
-            0x0600_0000 | 0x0680_0000 => self.gpu.write_vram_arm7(addr, val),
+            0x0600_0000 | 0x0680_0000 => {
+                self.jit_check_and_invalidate(1, JIT_VWRAM, addr);
+                self.gpu.write_vram_arm7(addr, val);
+            }
             0x0800_0000..=0x0A80_0000 => self.gba_slot_write(1, addr, val),
             // The ARM7 BIOS itself writes there.
             0x0000_0000 | 0x0080_0000 => {}
@@ -1948,6 +1993,72 @@ impl Nds {
                 self.arm7.r[15]
             ),
         }
+    }
+
+    /// `JIT.CheckAndInvalidate<num, region>`, when the JIT is on.
+    #[inline(always)]
+    #[allow(clippy::unused_self)]
+    fn jit_check_and_invalidate(&mut self, num: u32, region: u32, addr: u32) {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if let Some(jit) = self.jit.as_mut() {
+            jit.check_and_invalidate(num, region, addr);
+        }
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+        let _ = (num, region, addr);
+    }
+
+    /// `ARM9.Execute<mode>()`, with the JIT when it is on.
+    fn arm9_execute(&mut self) {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if self.jit.is_some() {
+            self.arm9.execute_jit();
+            return;
+        }
+        self.arm9.execute();
+    }
+
+    /// `ARM7.Execute<mode>()`, with the JIT when it is on.
+    fn arm7_execute(&mut self) {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if self.jit.is_some() {
+            self.arm7.execute_jit();
+            return;
+        }
+        self.arm7.execute();
+    }
+
+    /// `NDS::SetJITArgs`: `None` turns the JIT off.
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub fn set_jit_args(&mut self, args: Option<crate::armjit::JitArgs>) {
+        match (args, self.jit.as_mut()) {
+            // If we want to turn the JIT on...
+            (Some(args), Some(jit)) => jit.set_jit_args(args),
+            (Some(args), None) => {
+                let nds = NdsPtr(self);
+                self.jit = Some(crate::armjit::ArmJit::new(nds, args));
+            }
+            // Else if we want to turn the JIT off, and it wasn't already off...
+            (None, Some(_)) => {
+                self.jit = None;
+                // the JIT doesn't really pipeline; the interpreter picks up
+                // from a filled pipeline, as with a JIT savestate
+                self.arm9.fill_pipeline();
+                self.arm7.fill_pipeline();
+            }
+            (None, None) => {}
+        }
+        // The interpreter's pipeline and the JIT's lookup are each other's
+        // stale state.
+        self.arm9.fast_block_lookup_start = 0;
+        self.arm9.fast_block_lookup_size = 0;
+        self.arm7.fast_block_lookup_start = 0;
+        self.arm7.fast_block_lookup_size = 0;
+    }
+
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    #[must_use]
+    pub const fn is_jit_enabled(&self) -> bool {
+        self.jit.is_some()
     }
 
     #[must_use]

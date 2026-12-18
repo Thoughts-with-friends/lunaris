@@ -61,6 +61,9 @@ to Rust, including the C libraries it uses. No C or C++ compiler is needed.
 # The emulator
 cargo run --release --features release --package lunaris
 
+# With melonDS's JIT recompiler (x86-64; switched on in Config > Emu settings)
+cargo run --release --features release,jit --package lunaris
+
 # The block-design debugger (see gui/designer/README.md)
 cargo run --release --features release --package designer
 

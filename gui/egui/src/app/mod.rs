@@ -252,6 +252,10 @@ pub struct MelonEgui {
     /// What was last handed to the core, so the list is only pushed on a
     /// change: it is copied into the console each time.
     pub(crate) applied_cheats: Option<(bool, Vec<Cheat>)>,
+    /// melonDS's "Enable JIT", as the Emu settings pane holds it.
+    pub jit: bool,
+    /// What the core was last told, so it is only told on a change.
+    pub(crate) applied_jit: Option<bool>,
     /// The Cheat codes dialog's right-hand editor, kept here so the pane itself
     /// stays a function of the app rather than owning state of its own.
     pub cheat_editor: CheatEditor,

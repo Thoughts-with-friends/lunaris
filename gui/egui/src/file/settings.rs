@@ -39,6 +39,8 @@ pub struct Settings {
     /// melonDS's "Enable cheats", which is a preference rather than a per-cart
     /// thing: the codes themselves live in the cart's `.mch`.
     pub cheats_enabled: bool,
+    /// melonDS's "Enable JIT"; only acted on in a build with the JIT.
+    pub jit: bool,
     /// Output volume, 0.0 to 1.0.
     pub volume: f32,
     /// Where savestates go. Empty means "beside the ROM", melonDS's default.
@@ -92,6 +94,7 @@ impl Default for Settings {
             audio_sync: false,
             speed: crate::speed::DEFAULT,
             cheats_enabled: false,
+            jit: false,
             volume: 0.2,
             state_dir: None,
             save_dir: None,

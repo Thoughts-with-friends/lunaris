@@ -287,6 +287,8 @@
   "no_other_boot_mode": "ほかの起動方法はまだ無いため、選べるものはこれだけです。",
   "mic_white_noise": "マイク: ホワイトノイズ",
   "mic_white_noise_hint": "このビルドにあるマイク入力はこれだけです。息を吹きかける操作には雑音が届きます。",
+  "enable_jit": "JIT リコンパイラ",
+  "enable_jit_hint": "melonDS のリコンパイラ。インタプリタよりずっと速く、melonDS 本家と同じくわずかに正確さが劣ります。",
   "emulation_speed": "エミュレーション速度",
   "speed": "速度",
   "speed_held": "1.00x に固定中: 2 台目か LAN 接続が動いていて、2 台の時間を揃える必要があります。",

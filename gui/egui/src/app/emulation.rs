@@ -129,6 +129,18 @@ impl MelonEgui {
         self.apply_render_settings();
         self.apply_renderer();
         self.apply_cheats();
+        self.apply_jit();
+    }
+
+    /// Turn the JIT on or off as the Emu settings pane says, on a change only:
+    /// turning it on starts an empty block cache.
+    fn apply_jit(&mut self) {
+        if self.applied_jit == Some(self.jit) {
+            return;
+        }
+        let Some(emu) = &mut self.emu else { return };
+        emu.nds.set_jit(self.jit);
+        self.applied_jit = Some(self.jit);
     }
 
     /// Run `due` frames on the first console with this input.

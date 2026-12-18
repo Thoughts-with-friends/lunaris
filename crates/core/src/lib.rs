@@ -18,7 +18,17 @@ pub mod ar_code;
 pub mod ar_database;
 pub mod ar_engine;
 pub mod arm;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+pub mod arm_instr_info;
 pub mod arm_interpreter;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+pub mod armjit;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+mod armjit_memory;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+mod armjit_register_cache;
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+mod armjit_x64;
 pub mod bitfield;
 #[cfg(test)]
 mod bus_script;

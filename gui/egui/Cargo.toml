@@ -48,5 +48,7 @@ all = "warn"
 [features]
 # The core's log lines; they cost time, so they are compiled in only on request.
 core_log = ["melon_core_api/core_log"]
+# melonDS's JIT recompiler (x86-64), offered in Emu settings when built in.
+jit = ["melon_core_api/jit"]
 # Windows only: hides the console window and is what a distributed build sets.
 release = []

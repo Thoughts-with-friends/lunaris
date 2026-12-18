@@ -17,6 +17,9 @@ rust-version.workspace = true
 default = []
 # The core's own log lines. Off, they are not even compiled in.
 core_log = ["melon_core/log"]
+# melonDS's JIT recompiler; it compiles to x86-64 only, and elsewhere the
+# feature changes nothing.
+jit = ["melon_core/jit"]
 
 [dependencies]
 glow.workspace = true

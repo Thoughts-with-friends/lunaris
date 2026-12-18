@@ -428,7 +428,6 @@ impl Armv5 {
     #[inline(always)]
     fn tcm(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
         if addr < self.itcm_size {
-            // TODO(port): JIT.CheckAndInvalidate on writes
             return Some((self.itcm.as_mut_slice(), addr as usize & ITCM_MASK));
         }
         if addr & self.dtcm_mask == self.dtcm_base {
@@ -488,10 +487,26 @@ impl Armv5 {
         if let Some((tcm, offset)) = self.tcm(addr) {
             val.write(tcm, offset);
             self.data_cycles = 1;
+            self.jit_check_itcm(addr);
             return;
         }
         self.nds.arm9_write(addr, val);
         self.data_cycles = self.bus_data_cycles::<T>(addr);
+    }
+
+    /// `JIT.CheckAndInvalidate<0, memregion_ITCM>`, after a TCM write that
+    /// was to the ITCM.
+    #[inline(always)]
+    fn jit_check_itcm(&mut self, addr: u32) {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if addr < self.itcm_size {
+            let mut nds = self.nds;
+            if let Some(jit) = nds.jit.as_mut() {
+                jit.check_and_invalidate(0, crate::armjit_memory::MEMREGION_ITCM, addr);
+            }
+        }
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+        let _ = addr;
     }
 
     #[inline]
@@ -500,6 +515,7 @@ impl Armv5 {
         if let Some((tcm, offset)) = self.tcm(addr) {
             val.write(tcm, offset);
             self.data_cycles = self.data_cycles.wrapping_add(1);
+            self.jit_check_itcm(addr);
             return;
         }
         self.nds.arm9_write(addr, val);

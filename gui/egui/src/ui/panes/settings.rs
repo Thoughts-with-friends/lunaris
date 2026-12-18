@@ -21,6 +21,10 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.separator();
     ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
         .on_hover_text(tr.t(K::MicWhiteNoiseHint));
+    if melon_core_api::JIT_AVAILABLE {
+        ui.separator();
+        ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
+    }
 }
 
 /// The Emu settings pane's speed control.

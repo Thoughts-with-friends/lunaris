@@ -167,3 +167,77 @@ fn the_microphone_hears_noise_on_request() {
     nds.core().platform.mic_read_input(&mut heard);
     assert!(heard.iter().any(|&s| s > 0x2000) && heard.iter().any(|&s| s < -0x2000));
 }
+
+/// The ROMs `test_roms.json` names (see `test_roms.example.json`), by key.
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+fn test_roms() -> Vec<(String, std::path::PathBuf)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_roms.json");
+    let Ok(text) = std::fs::read_to_string(&root) else {
+        panic!("no {}; copy test_roms.example.json", root.display());
+    };
+    // a flat object of strings: "key": "value", JSON-escaped
+    let mut strings = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => s.extend(chars.next()),
+                c => s.push(c),
+            }
+        }
+        strings.push(s);
+    }
+    strings.as_chunks::<2>().0.iter().map(|[key, path]| (key.clone(), path.into())).collect()
+}
+
+/// Every ROM in `test_roms.json` runs under the JIT as under the interpreter:
+/// it keeps running and draws. The frames themselves may differ, the JIT's
+/// timing being melonDS's JIT timing; how many do is reported, with the
+/// speed.
+#[cfg(all(feature = "jit", target_arch = "x86_64"))]
+#[test]
+#[ignore = "needs the ROMs in test_roms.json"]
+fn real_roms_run_under_the_jit() {
+    const FRAMES: u32 = 900;
+    for (key, path) in test_roms() {
+        let rom = std::fs::read(&path).unwrap_or_else(|e| panic!("{key}: {e}"));
+        if Nds::new(&rom, None, 0, Box::new(Log::default())).is_err() {
+            println!("{key}: skipped, the core refuses it as melonDS does");
+            continue;
+        }
+        let mut frames = Vec::new();
+        for jit in [false, true] {
+            let log = Log::default();
+            let Ok(mut nds) = Nds::new(&rom, None, 0, Box::new(log)) else {
+                panic!("{key}: not a ROM");
+            };
+            nds.boot();
+            assert_eq!(nds.set_jit(jit), jit);
+            let start = std::time::Instant::now();
+            let mut last = Vec::new();
+            for _ in 0..FRAMES {
+                assert!(nds.run_frame() > 0, "{key}: stopped (jit {jit})");
+                if let Some((top, bottom)) = nds.framebuffers() {
+                    last = top.iter().chain(bottom).copied().collect();
+                }
+            }
+            let elapsed = start.elapsed();
+            println!(
+                "{key}: jit {jit}: {:.2} ms/frame",
+                elapsed.as_secs_f64() * 1000.0 / f64::from(FRAMES)
+            );
+            assert!(
+                last.iter().any(|&px| px & 0xFF_FFFF != last[0] & 0xFF_FFFF),
+                "{key}: a blank screen (jit {jit})"
+            );
+            frames.push(last);
+        }
+        let differing = frames[0].iter().zip(&frames[1]).filter(|(a, b)| a != b).count();
+        println!("{key}: last frame: {differing} pixels differ");
+    }
+}

@@ -388,6 +388,8 @@ i18n_keys! {
     NoOtherBootMode => "There is no other boot mode yet, so there is nothing else to pick.",
     MicWhiteNoise => "Microphone: white noise",
     MicWhiteNoiseHint => "The only mic input this build has; carts wanting a breath hear static.",
+    EnableJit => "JIT recompiler",
+    EnableJitHint => "melonDS's recompiler: much faster than the interpreter, and as melonDS's own, not quite as exact.",
     EmulationSpeed => "Emulation speed",
     Speed => "Speed",
     SpeedHeld =>

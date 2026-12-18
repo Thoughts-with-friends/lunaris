@@ -873,7 +873,10 @@ impl Gpu {
                 if mapped {
                     self.vram_dirty[bank].data = [u64::MAX; 4];
                     self.vram_stat |= (bank as u8 & 1).wrapping_add(1);
-                    // TODO(port): JIT.CheckAndInvalidateWVRAM(ofs)
+                    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+                    if let Some(jit) = self.nds.jit.as_mut() {
+                        jit.check_and_invalidate_wvram(ofs as u32);
+                    }
                 }
             }
             (0..=3, 3) => set_mask(&mut self.vram_map_texture[ofs], mask, mapped),

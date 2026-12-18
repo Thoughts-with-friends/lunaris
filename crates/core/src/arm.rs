@@ -45,7 +45,7 @@ pub const CPSR_THUMB: u32 = 1 << 5;
 // MUL/MLA seems to take 1I on ARM9
 
 /// Bit `cpsr >> 28` of the entry says whether the condition holds.
-static CONDITION_TABLE: [u32; 16] = [
+pub(crate) static CONDITION_TABLE: [u32; 16] = [
     0xF0F0, // EQ
     0x0F0F, // NE
     0xCCCC, // CS
@@ -74,6 +74,9 @@ pub struct Arm {
     pub halted: u8,
     /// An interrupt is waiting.
     pub irq: bool,
+    /// The JIT found the block to be an idle loop; with `halted` and `irq`,
+    /// melonDS's `StopExecution`.
+    pub idle_loop: u8,
 
     pub code_region: u32,
     pub code_cycles: i32,
@@ -95,6 +98,15 @@ pub struct Arm {
     pub exception_base: u32,
     pub code_mem: MemRegion,
 
+    /// The JIT's block table for the memory the code runs from, and the
+    /// address range it covers.
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub fast_block_lookup: *mut u64,
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub fast_block_lookup_start: u32,
+    #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+    pub fast_block_lookup_size: u32,
+
     _pin: PhantomPinned,
 }
 
@@ -105,6 +117,7 @@ impl Arm {
             cycles: 0,
             halted: 0,
             irq: false,
+            idle_loop: 0,
             code_region: 0,
             code_cycles: 0,
             data_region: 0,
@@ -120,6 +133,12 @@ impl Arm {
             next_instr: [0; 2],
             exception_base: 0,
             code_mem: MemRegion::NONE,
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            fast_block_lookup: std::ptr::null_mut(),
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            fast_block_lookup_start: 0,
+            #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+            fast_block_lookup_size: 0,
             _pin: PhantomPinned,
         }
     }
@@ -290,6 +309,13 @@ pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
         self.exception_base = if Self::NUM == 0 { 0xFFFF_0000 } else { 0 };
         self.code_mem.mem = std::ptr::null_mut();
 
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        {
+            self.fast_block_lookup = std::ptr::null_mut();
+            self.fast_block_lookup_start = 0;
+            self.fast_block_lookup_size = 0;
+        }
+
         // zorp
         let base = self.exception_base;
         self.jump_to(base, false);
@@ -313,6 +339,13 @@ pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
         file.var(&mut self.r_irq);
         file.var(&mut self.r_und);
         file.var(&mut self.cur_instr);
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if file.saving() && self.nds.jit.is_some() {
+            // hack, the JIT doesn't really pipeline
+            // but we still want JIT save states to be
+            // loaded while running the interpreter
+            self.fill_pipeline();
+        }
         file.var(&mut self.next_instr);
         file.var(&mut self.exception_base);
 
@@ -389,6 +422,10 @@ pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
 
 /// ARM946E-S, the ARM9. Its TCM, protection unit and data accesses are in
 /// `cp15.rs`.
+///
+/// `repr(C)` with `arm` first, as for [`Armv4`]: the JIT's generated code
+/// reaches the registers of either CPU at the same offsets.
+#[repr(C)]
 pub struct Armv5 {
     pub arm: Arm,
 
@@ -749,6 +786,7 @@ impl ArmCpu for Armv5 {
 }
 
 /// ARM7TDMI, the ARM7.
+#[repr(C)]
 pub struct Armv4 {
     pub arm: Arm,
 }

@@ -17,6 +17,7 @@ impl MelonEgui {
         self.frames_run = 0;
         self.applied_render = None;
         self.applied_renderer = None;
+        self.applied_jit = None;
         // The seat is taken now, at boot: a console's `Host` is fixed when the
         // core is built, so one booted without a seat could never join a link
         // later (this is what local play failing used to look like).
