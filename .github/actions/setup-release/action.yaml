@@ -29,3 +29,11 @@ runs:
       shell: bash
       run: |
         mv ./target/${{ inputs.build_profile }}/${{ inputs.app_name }} ./build/${{ inputs.app_name }}
+
+    # The emulator's translations are read from `locales/` beside the
+    # executable; English is built in, every other language is a file there.
+    - name: Copy locales
+      if: inputs.app_name == 'lunaris'
+      shell: bash
+      run: |
+        cp -r ./locales ./build/locales

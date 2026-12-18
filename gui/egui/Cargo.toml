@@ -35,7 +35,6 @@ serde_json.workspace = true
 snafu.workspace = true
 xbrz-rs.workspace = true
 
-i18n_derive.workspace = true
 lunaris_audio.workspace = true
 lunaris_rom_library = { workspace = true, features = ["egui"] }
 melon_core_api.workspace = true

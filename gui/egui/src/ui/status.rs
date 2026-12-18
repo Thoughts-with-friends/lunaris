@@ -86,7 +86,7 @@ impl MelonEgui {
     /// The state, a Remote Desktop session, and the game.
     fn status_left(&self, ui: &mut Ui) -> Option<Action> {
         let mut action = None;
-        let tr = self.translations.get(self.language);
+        let tr = self.translations.get(&self.language);
         let loaded = self.is_loaded();
         let (state, color) = match (loaded, self.paused) {
             (true, true) => (tr.t(K::StatusPaused), WARNING),
@@ -200,7 +200,7 @@ impl MelonEgui {
 
         // View > Show FPS; a click toggles the framerate limiter.
         if self.is_loaded() && self.view.show_fps {
-            let tr = self.translations.get(self.language);
+            let tr = self.translations.get(&self.language);
             let mut text = format!("{:.1} fps", self.fps);
             if !self.limit_framerate {
                 text = format!("{text} · {}", tr.t(K::StatusUnlimited));

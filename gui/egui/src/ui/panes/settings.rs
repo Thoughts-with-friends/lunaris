@@ -7,7 +7,7 @@
 use super::*;
 
 pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.checkbox(&mut app.limit_framerate, tr.t(K::LimitFramerate))
         .on_hover_text(tr.t(K::LimitFramerateHint));
     ui.checkbox(&mut app.audio_sync, tr.t(K::AudioSync)).on_hover_text(tr.t(K::AudioSyncSpeedHint));
@@ -15,7 +15,7 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     emulation_speed(app, ui);
     ui.separator();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.label(tr.t(K::ConsoleKind));
     ui.label(tr.t(K::NoOtherBootMode));
     ui.separator();
@@ -29,7 +29,7 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// moves when the pad is clicked and vice versa -- there is one value, and both
 /// are views of it. See [`crate::speed`].
 fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::EmulationSpeed));
 
     let mut speed = app.speed;
@@ -52,7 +52,7 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
         }
     });
 
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     if app.speed_locked() {
         ui.colored_label(Severity::Warn.color(ui.visuals().dark_mode), tr.t(K::SpeedHeld));
     }
@@ -60,7 +60,7 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
 }
 
 pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
     ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
     ui.separator();
@@ -90,7 +90,7 @@ pub(super) fn video_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// The 3D renderer, and the software one's threading.
 fn renderer_choice(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let gl_ok = app.gl_available();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::Renderer3d));
     let compute_ok = gl_ok && melon_core_api::gl_supports_compute();
     for renderer in Renderer::ALL {
@@ -123,7 +123,7 @@ fn renderer_choice(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// The OpenGL renderers' own options (internal resolution etc.).
 fn opengl_options(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let gl_ok = app.gl_available();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::OpenGlOptions));
     let on_gl = app.video.renderer.is_gl() && gl_ok;
     ui.add_enabled_ui(on_gl, |ui| {
@@ -163,7 +163,7 @@ fn opengl_options(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// xBRZ for the 2D layers, and which route applies it.
 fn upscaling_2d(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::Upscaling2d));
     // The one setting here that can improve a 2D layer: those come from tiles
     // at 256x192 whatever the renderer does, so the internal resolution above
@@ -198,7 +198,7 @@ fn upscaling_2d(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// Draw at a fixed magnification instead of fitting the window.
 fn display_scale(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::DisplayScale));
     // `None` means "fit the window", which is the default and what the Screen
     // size menu entries assume.
@@ -228,7 +228,7 @@ fn display_scale(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// VSync and screen filtering.
 fn display(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::Display));
     ui.checkbox(&mut app.video.vsync, "VSync").on_hover_text(tr.t(K::VsyncHint));
     ui.checkbox(&mut app.view.filtering, tr.t(K::ScreenFiltering))
@@ -237,7 +237,7 @@ fn display(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// "Render frames" and skipping hidden screens.
 fn compositing(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::Compositing));
     ui.checkbox(&mut app.video.render, tr.t(K::RenderFrames))
         .on_hover_text(tr.t(K::RenderFramesHint));
@@ -247,7 +247,7 @@ fn compositing(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// Per-screen aspect ratio.
 fn aspect_ratio(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::AspectRatio));
     egui::Grid::new("video-aspect").show(ui, |ui| {
         // The id is the fixed English name, not the label: a language switch
@@ -271,7 +271,7 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     app.audio_status().show(ui);
     ui.separator();
 
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     let mut volume = app.volume();
     // Past 100% is a boost rather than a normalisation: the DS's own mix sits
     // some way below full scale, so unity is quieter than most other things on
@@ -282,7 +282,7 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     if ui.add_enabled(app.has_audio(), slider).changed() {
         app.set_volume(volume);
     }
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     if volume > 1.0 {
         ui.label(tr.t(K::VolumeBoost));
     }
@@ -313,7 +313,7 @@ pub(super) fn input(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let mut arm: Option<(DsInput, Device)> = None;
     let mut clear: Option<(DsInput, Device)> = None;
     let listening = app.listening;
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
 
     egui::Grid::new("bindings").striped(true).num_columns(3).show(ui, |ui| {
         ui.label("");
@@ -364,7 +364,7 @@ pub(super) fn input(app: &mut MelonEgui, ui: &mut egui::Ui) {
         app.save_settings();
     }
 
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     if app.listening.is_some() {
         ui.label(tr.t(K::WaitingForPress));
     }
@@ -375,7 +375,7 @@ pub(super) fn input(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
     ui.separator();
 
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::Controllers));
     match app.connected_pads() {
         [] => {

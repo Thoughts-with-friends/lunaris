@@ -67,6 +67,14 @@ runs:
           "target/${{ inputs.target }}/${{ inputs.profile }}/${{ inputs.app_name }}.exe" `
           "build/${{ inputs.app_name }}.exe"
 
+    # The emulator's translations are read from `locales/` beside the
+    # executable; English is built in, every other language is a file there.
+    - name: Copy locales
+      if: inputs.app_name == 'lunaris'
+      shell: bash
+      run: |
+        cp -r locales build/locales
+
     - name: Compress Unix
       if: runner.os != 'Windows'
       shell: bash
@@ -74,7 +82,7 @@ runs:
         tar \
           -C build \
           -czf "${{ inputs.asset_name }}.tar.gz" \
-          "${{ inputs.app_name }}"
+          .
 
     - name: Compress Windows
       if: runner.os == 'Windows'
@@ -87,5 +95,5 @@ runs:
         }
 
         Compress-Archive `
-          -Path "build/${{ inputs.app_name }}.exe" `
+          -Path "build/*" `
           -DestinationPath $assetName

@@ -1081,14 +1081,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
-name = "i18n_derive"
-version = "0.11.0"
-dependencies = [
- "quote",
- "syn 3.0.10",
-]
-
-[[package]]
 name = "ico"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1346,7 +1338,6 @@ dependencies = [
  "egui",
  "egui_glow",
  "gilrs",
- "i18n_derive",
  "ico",
  "image",
  "indexmap",

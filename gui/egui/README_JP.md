@@ -92,7 +92,7 @@ main()                                                    src/main.rs
    osd.rs       画面上のメッセージ                 src/gl_screen/ OpenGL 描画結果の表示
                                                   gui/audio     音声出力（別クレート）
  その他: bindings.rs（キー割当） pad.rs（ゲームパッド） upscale.rs（xBRZ） video.rs（映像設定）
-        speed.rs（速度倍率） i18n/（英語・日本語） logger.rs（ログ） fonts.rs（CJK フォント）
+        speed.rs（速度倍率） i18n/（英語組み込み + locales/*.json） logger.rs（ログ） fonts.rs（CJK フォント）
 ```
 
 **大原則**: UI のコードは「何がクリックされたか」を返すだけで、実際の処理は
@@ -430,9 +430,9 @@ OS のファイルダイアログは呼ぶと終わるまで戻らない（=そ�
  │   └ last-stop.txt         コンソールが止まったときのレポート
  └ instance2/                2 台目（同じ構成, セーブは 1 台目からコピーして開始）
 
-./instances/translation.<eng|jpn>.json   UI 文言の上書き用（起動時に雛形を書き出す）
-   ※ これだけは「起動したときのカレントディレクトリ」基準です（他は exe の位置基準）。
-     cargo run とダブルクリック起動で場所が変わる点に注意（i18n/map.rs の i18n_path）。
+<ワークスペース直下 or exe の隣>/locales/<id>.json   英語以外の UI 文言（ja-JP.json を同梱）
+   ※ 英語だけが組み込み。ファイルが無い・壊れている場合は通知して英語で表示します。
+     設定 > インターフェースの「custom.json を書き出す」で英語入りの雛形 custom.json を作れます。
 ```
 
 - 場所の決め方: [instances_dir](src/file/settings.rs#L247)
@@ -466,7 +466,7 @@ lunaris --shot 900 out.png <rom> [--mp] [--renderer opengl@2]
 | メニュー項目を追加 | [`Action`](src/ui/menu/mod.rs#L57) に追加 → 該当メニューで `m.item(...)` → `apply` / `apply_to_guest` / `apply_as_client` の 3 か所で処理（コンパイラが教えてくれる） |
 | 設定窓を追加 | [`Pane`](src/ui/panes/mod.rs#L53) に追加 → `title` と `body` に 1 行ずつ → 描画関数を作る |
 | 保存する設定を追加 | [`Settings`](src/file/settings.rs#L26) にフィールド（`#[serde(default)]` なので古いファイルも読める）→ `settings()` と `apply_runtime_settings` に 1 行ずつ |
-| 翻訳を追加 | [`I18nKey`](src/i18n/keys.rs#L13) にバリアント（doc コメントが英語, `#[i18n(ja = "...")]` が日本語） |
+| 翻訳を追加 | [`i18n_keys!`](src/i18n/keys.rs#L41) に `Key => "English"` を追加し, 日本語は [locales/ja-JP.json](../../locales/ja-JP.json) に書く |
 | コアの機能を呼ぶ | `emu.nds.<メソッド>()` を直接呼ぶ。複数箇所で同じ手順になるなら [Emu](src/emu/console.rs#L34) にまとめる |
 | 2 台目にも同じ操作をさせる | [Command](src/guest/command.rs#L10) を追加 → [perform_commands](src/guest/orders.rs#L14) で処理（コアは必ずそのスレッドで触る） |
 | 映像設定を追加 | [`VideoOptions`](src/video.rs#L65) → 設定窓 [video_settings](src/ui/panes/settings.rs#L74) |

@@ -16,7 +16,7 @@ use super::*;
 
 /// Draw the whole dialog.
 pub(super) fn wireless(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.heading(tr.t(K::LanRoom));
     ui.monospace(&app.lan_room);
     app.lan_status.show(ui);
@@ -135,7 +135,7 @@ fn per_console(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 /// The rolling log of every frame sent, newest last.
 fn traffic(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.horizontal(|ui| {
         ui.heading(tr.t(K::Traffic));
         if ui.button(tr.t(K::Clear)).clicked() {
@@ -200,7 +200,7 @@ pub(super) fn lan_players(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// Who this player is, and the games hosts announce on the LAN.
 pub(super) fn lan_setup(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.separator();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.label(tr.t(K::LanMelonCompatible));
     ui.horizontal(|ui| {
         ui.label(tr.t(K::LanPlayerName));
@@ -220,7 +220,7 @@ pub(super) fn lan_setup(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     let games = app.lan_games();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     if games.is_empty() {
         ui.label(tr.t(K::LanNoGames));
     }

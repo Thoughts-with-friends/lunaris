@@ -14,7 +14,7 @@ pub(super) fn ram_search(app: &mut MelonEgui, ui: &mut egui::Ui) {
         return;
     }
 
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.horizontal(|ui| {
         ui.label(tr.t(K::SearchValue));
         ui.text_edit_singleline(&mut app.ram_search.needle);
@@ -42,7 +42,7 @@ pub(super) fn ram_search(app: &mut MelonEgui, ui: &mut egui::Ui) {
             app.ram_search.hits.clear();
         }
     });
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     if parsed.is_none() && !app.ram_search.needle.is_empty() {
         ui.colored_label(egui::Color32::from_rgb(0xE0, 0x80, 0x60), tr.t(K::NotANumber));
     }

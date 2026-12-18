@@ -112,7 +112,7 @@ fn session_stats(app: &MelonEgui, ui: &mut egui::Ui, stats: &::remote::RemoteSta
 /// The knobs for the *next* session.
 fn session_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     // The one field, so `app.remote_tuning` can be borrowed mutably beside it.
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     egui::CollapsingHeader::new(tr.t(K::RemoteDesktopSettings))
         .id_salt("remote-desktop-settings")
         .default_open(false)

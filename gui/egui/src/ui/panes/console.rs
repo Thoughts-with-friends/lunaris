@@ -64,7 +64,7 @@ pub(super) fn crash(app: &mut MelonEgui, ui: &mut egui::Ui) {
 }
 
 pub(super) fn date_time(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.label(tr.t(K::ClockExplained));
     ui.separator();
     let clock = &mut app.clock;

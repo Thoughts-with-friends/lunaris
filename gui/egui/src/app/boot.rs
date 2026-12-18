@@ -30,9 +30,9 @@ impl MelonEgui {
         let now = Instant::now();
         let mut app = Self {
             emu: None,
-            // Every language, once. A translation file that is present but
-            // broken must not stop the emulator starting: the built-in text
-            // stands in and the reason is said out loud.
+            // Every locale file, once. One that is broken or missing must not
+            // stop the emulator starting: the English stands in, and
+            // `report_translation_problems` says why.
             translations: crate::i18n::Translations::load(),
             language: settings.language,
             textures: None,
@@ -147,6 +147,7 @@ impl MelonEgui {
 
         app.lan_status = Notice::quiet(Severity::Info, app.i18n().s(K::LanStatusOffline));
         app.lan_room = app.i18n().s(K::LanNoRoom);
+        app.report_translation_problems();
         // Logged at startup because a missing sound card is otherwise only
         // visible if the user opens Config > Audio settings.
         log::info!("{}", app.audio_status().text);
@@ -227,7 +228,7 @@ impl MelonEgui {
             ui_scale: self.ui_scale,
             dark_theme: self.dark_theme,
             window_opacity: self.window_opacity,
-            language: self.language,
+            language: self.language.clone(),
             // Remembered so a VPN address, which nobody has memorised, is typed
             // once rather than once per session.
             lan_host_address: self.lan_guest_address.clone(),
@@ -267,7 +268,7 @@ impl MelonEgui {
         self.lan_max_players = settings.lan_max_players;
         self.remote_tuning = settings.remote;
         self.bindings = settings.bindings.clone();
-        self.set_language(settings.language);
+        self.set_language(&settings.language);
         if let Ok(audio) = &mut self.audio {
             audio.volume = settings.volume;
         }
@@ -283,8 +284,10 @@ impl MelonEgui {
     /// each console's settings once per repaint — a load here would be two file
     /// reads and two map rebuilds per frame for as long as the second window is
     /// open.
-    pub fn set_language(&mut self, language: crate::i18n::Language) {
-        self.language = language;
+    pub fn set_language(&mut self, language: &crate::i18n::Language) {
+        if self.language != *language {
+            self.language.clone_from(language);
+        }
     }
 
     /// Re-say the status lines that were stored as text, after the user picked
@@ -313,10 +316,30 @@ impl MelonEgui {
         }
     }
 
+    /// Read `locales/` again, and say what could not be read.
+    pub fn reload_translations(&mut self) {
+        self.translations = crate::i18n::Translations::load();
+        self.report_translation_problems();
+    }
+
+    /// Say which locale files could not be read, and whether the language the
+    /// settings name is missing, in which case the UI is in English.
+    pub(crate) fn report_translation_problems(&mut self) {
+        for problem in self.translations.take_problems() {
+            let said = self.i18n().f(K::LocaleUnreadable, &[&problem]);
+            self.post_message(Severity::Warn, said);
+        }
+        if self.translations.locale(&self.language).is_none() {
+            let dir = crate::i18n::Translations::dir();
+            let said = self.i18n().f(K::LocaleMissing, &[&self.language, &dir.display()]);
+            self.post_message(Severity::Warn, said);
+        }
+    }
+
     /// The strings for the language currently in force.
     #[must_use]
     pub fn i18n(&self) -> &crate::i18n::I18nMap {
-        self.translations.get(self.language)
+        self.translations.get(&self.language)
     }
 
     /// Write the settings out, for a pane that changed one.

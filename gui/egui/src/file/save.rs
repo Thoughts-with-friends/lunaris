@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn a_mismatched_size_is_described_rather_than_hidden() {
-        let tr = crate::i18n::I18nMap::built_in(crate::i18n::Language::English);
+        let tr = crate::i18n::I18nMap::english();
         assert_eq!(describe_fit(&tr, 524_288, 524_288), "512 KiB");
         assert!(describe_fit(&tr, 65_536, 524_288).contains("padded"));
         assert!(describe_fit(&tr, 1_048_576, 524_288).contains("truncated"));

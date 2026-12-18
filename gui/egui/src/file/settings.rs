@@ -271,6 +271,16 @@ fn resolve_instances_dir() -> PathBuf {
     }
 }
 
+/// The directory the application's own files sit in: beside the executable,
+/// or the workspace root for a build inside `target/` (see [`instances_dir`]).
+/// `.` if the executable's path cannot be read.
+pub fn app_root() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| app_root_for(&exe))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 /// Where the tree belongs for an executable at `exe`: the workspace root when
 /// it is a `target/<profile>/` build, and the executable's own directory
 /// otherwise.
@@ -319,25 +329,6 @@ pub fn ensure_instance_layout() {
             && let Err(error) = std::fs::write(&settings, json)
         {
             log::error!("cannot write {}: {error}", settings.display());
-        }
-    }
-    ensure_translation_templates();
-}
-
-/// Write a full translation file for each language, once.
-///
-/// At startup rather than on exit, because a front end that is closed by the
-/// task manager — or that crashes — never reaches `on_exit`, and a user looking
-/// for something to edit would find nothing. Existing files are left alone:
-/// they are the user's, not ours.
-fn ensure_translation_templates() {
-    for language in crate::i18n::Language::ALL {
-        let path = crate::i18n::I18nMap::i18n_path(*language);
-        if path.exists() {
-            continue;
-        }
-        if let Err(error) = crate::i18n::I18nMap::built_in(*language).save_template() {
-            log::error!("{error}");
         }
     }
 }

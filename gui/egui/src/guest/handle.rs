@@ -193,7 +193,7 @@ impl Note {
     /// The note in English, for the log and the stop report.
     #[must_use]
     pub fn english(&self) -> String {
-        self.render(&crate::i18n::I18nMap::built_in(crate::i18n::Language::English))
+        self.render(&crate::i18n::I18nMap::english())
     }
 }
 

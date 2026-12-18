@@ -162,7 +162,7 @@ impl MelonEgui {
         }
         // Saved on the attempt, so a retry does not mean typing it again.
         self.persist();
-        let tr = self.translations.get(self.language);
+        let tr = self.translations.get(&self.language);
         self.lan_room = tr.s(if host { K::LanRoomHosting } else { K::LanRoomJoining });
         let message = if host {
             tr.f(K::LanWaitingGuest, &[&melon_net::lan::LAN_PORT])

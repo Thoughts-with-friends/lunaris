@@ -163,7 +163,7 @@ fn buttons(app: &mut MelonEgui, ui: &mut egui::Ui) {
 /// drag and a drag cannot toggle one.
 fn list(app: &mut MelonEgui, ui: &mut egui::Ui) {
     // The one field: the rows below borrow `app.cheats` mutably beside it.
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.label(tr.t(K::AvailableCheats));
 
     // Applied after the loop: both `select_cheat` and `move_cheat` take `app`,
@@ -314,7 +314,7 @@ fn insertion_marker(ui: &egui::Ui, row: egui::Rect, from: usize, to: usize) {
 /// The right half: the selected code's name, notes and words.
 fn editor(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let enabled = app.cheat_selected.is_some();
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.add_enabled_ui(enabled, |ui| {
         ui.horizontal(|ui| {
             ui.label(tr.t(K::CheatNameLabel));

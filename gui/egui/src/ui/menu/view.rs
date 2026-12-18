@@ -13,7 +13,7 @@ pub(super) fn view_menu(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
     let mut m = Picked::default();
     // Borrowed as the one field rather than through `app.i18n()`, so the radio
     // buttons below can hold `&mut app.view` beside it.
-    let tr = app.translations.get(app.language);
+    let tr = app.translations.get(&app.language);
     ui.menu_button(tr.t(K::ViewLabel), |ui| {
         ui.menu_button(tr.t(K::ScreenSize), |ui| {
             for scale in 1..=4 {

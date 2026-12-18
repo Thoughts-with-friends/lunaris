@@ -186,7 +186,7 @@ impl MelonEgui {
     /// Push the dialog's clock into the console.
     pub fn apply_clock(&mut self) {
         let clock = self.clock;
-        let tr = self.translations.get(self.language);
+        let tr = self.translations.get(&self.language);
         match &mut self.emu {
             Some(emu) => {
                 emu.set_clock(clock);

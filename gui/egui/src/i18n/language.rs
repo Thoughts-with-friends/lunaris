@@ -1,49 +1,56 @@
 //! Which translation the UI is drawn in.
 
-use super::*;
-
-/// Which translation the UI is drawn in.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// Which translation the UI is drawn in: a locale's id, which is the stem of
+/// its file in `locales/` (`ja-JP` for `locales/ja-JP.json`), or
+/// [`Language::ENGLISH`] for the built-in text.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[derive(serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Language {
-    /// The language the strings are written in, and the fallback for every key
-    /// no other language has translated.
-    #[default]
-    English,
-    Japanese,
-}
+#[serde(from = "String", into = "String")]
+pub struct Language(String);
 
 impl Language {
-    /// Every language, for a settings dropdown.
-    pub const ALL: &'static [Self] = &[Self::English, Self::Japanese];
+    /// The id of the built-in English, which no file is needed for.
+    pub const ENGLISH: &'static str = "en-US";
 
-    /// The name of the language **in that language**, which is how a language
-    /// picker has to be labelled: someone looking for Japanese is looking for
-    /// 日本語, not for the word "Japanese" they may not read.
+    /// The id, as the settings file and the locale's file name spell it.
     #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::English => "English",
-            Self::Japanese => "日本語",
-        }
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 
-    /// The suffix of this language's override file, `translation.<code>.json`.
+    /// Whether this is the built-in English.
     #[must_use]
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::English => "eng",
-            Self::Japanese => "jpn",
+    pub fn is_english(&self) -> bool {
+        self.0 == Self::ENGLISH
+    }
+}
+
+impl Default for Language {
+    fn default() -> Self {
+        Self(Self::ENGLISH.to_owned())
+    }
+}
+
+impl From<String> for Language {
+    /// Settings written before locales were files name the language in words;
+    /// those two words still mean what they meant.
+    fn from(id: String) -> Self {
+        match id.as_str() {
+            "english" | "" => Self::default(),
+            "japanese" => Self("ja-JP".to_owned()),
+            _ => Self(id),
         }
     }
+}
 
-    /// The built-in text for `key` in this language.
-    #[must_use]
-    pub const fn text(self, key: I18nKey) -> &'static str {
-        match self {
-            Self::English => key.default_eng(),
-            Self::Japanese => key.default_jpn(),
-        }
+impl From<Language> for String {
+    fn from(language: Language) -> Self {
+        language.0
+    }
+}
+
+impl std::fmt::Display for Language {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
