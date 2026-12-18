@@ -1315,6 +1315,13 @@ macro_rules! execute_jit {
         if $cpu.halted == 2 {
             $cpu.halted = 0;
         }
+
+        // ARMv4 only: the DSi's soft reset
+        if $num == 1 && $cpu.halted == 4 {
+            debug_assert_eq!(nds.console_type, 1);
+            nds.soft_reset();
+            $cpu.halted = 2;
+        }
     }};
 }
 

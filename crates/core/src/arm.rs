@@ -908,7 +908,12 @@ impl Armv4 {
         if self.halted == 2 {
             self.halted = 0;
         }
-        // TODO(port): halted == 4, DSi soft reset
+
+        if self.halted == 4 {
+            debug_assert_eq!(nds.console_type, 1);
+            nds.soft_reset();
+            self.halted = 2;
+        }
     }
 }
 

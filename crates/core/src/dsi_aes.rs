@@ -1,7 +1,5 @@
 //! `DSi_AES.cpp`: the DSi's AES engine (0x04004400), CCM and CTR over FIFOs
 //! the NDMAs feed and drain, and the key slots with their key scrambler.
-//!
-//! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
     dsi_nand::NandImage,
@@ -146,7 +144,7 @@ impl DsiAes {
         write_u32(&mut self.key_x[1], 12, lo);
 
         // slot 2: For 'Tad'
-        // TODO(port): std::memcpy(KeyX[2], &DSi.ARM9iBIOS[0x8B8C], 0x10), the DSi BIOS
+        self.key_x[2].copy_from_slice(&self.nds.arm9i_bios()[0x8B8C..][..0x10]);
 
         // slot 3: console-unique eMMC crypto
         write_u32(&mut self.key_x[3], 0, lo);

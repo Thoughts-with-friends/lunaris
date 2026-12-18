@@ -1,7 +1,5 @@
 //! `DSi_NDMA.cpp`: the DSi's new DMA, four channels per CPU beside the
 //! DS's own.
-//!
-//! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
     logging::warn,
@@ -190,9 +188,9 @@ impl DsiNdma {
         if self.start_mode & 0x1F == 0x10 {
             self.start();
         } else if self.start_mode == 0x04 || self.start_mode == 0x24 {
-            nds.nds_cart_slot.check_dma(self.cpu as usize);
+            nds.cart_slot(0).check_dma(self.cpu as usize);
         } else if self.start_mode == 0x05 || self.start_mode == 0x25 {
-            // TODO(port): DSi.NDSCartSlots[1]->CheckDMA(CPU), the second slot
+            nds.cart_slot(1).check_dma(self.cpu as usize);
         } else if self.start_mode == 0x0A {
             nds.gpu.gpu3d.check_fifo_dma();
         }
@@ -340,9 +338,9 @@ impl DsiNdma {
         nds.resume_cpu(0, stop_mask);
 
         if self.start_mode == 0x04 {
-            nds.nds_cart_slot.check_dma(0);
+            nds.cart_slot(0).check_dma(0);
         } else if self.start_mode == 0x05 {
-            // TODO(port): DSi.NDSCartSlots[1]->CheckDMA(0), the second slot
+            nds.cart_slot(1).check_dma(0);
         }
     }
 
@@ -417,9 +415,9 @@ impl DsiNdma {
         nds.aes.check_output_dma();
 
         if self.start_mode == 0x24 {
-            nds.nds_cart_slot.check_dma(1);
+            nds.cart_slot(0).check_dma(1);
         } else if self.start_mode == 0x25 {
-            // TODO(port): DSi.NDSCartSlots[1]->CheckDMA(1), the second slot
+            nds.cart_slot(1).check_dma(1);
         }
     }
 

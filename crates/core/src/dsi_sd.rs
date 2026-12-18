@@ -1352,8 +1352,10 @@ mod tests {
     fn nand_with(data: &[u8]) -> NandImage {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("lunaris-dsi-sd-{}-{n}.bin", std::process::id()));
-        let mut file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        let path =
+            std::env::temp_dir().join(format!("lunaris-dsi-sd-{}-{n}.bin", std::process::id()));
+        let mut file =
+            File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         file.set_len(0x10_0000).unwrap();
         file.write_all(data).unwrap();

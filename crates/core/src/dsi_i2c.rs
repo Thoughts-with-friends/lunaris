@@ -1,7 +1,5 @@
 //! `DSi_I2C.cpp`: the DSi's I2C bus, with the BPTWL power/button
 //! microcontroller (device 4A) and the two cameras (78 and 7A).
-//!
-//! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
     dsi_camera::DsiCamera,
@@ -218,7 +216,7 @@ impl DsiBptwl {
 
         if direct {
             // TODO: This doesn't seem to stop the SPU
-            // TODO(port): DSi.SoftReset()
+            self.nds.soft_reset();
             return;
         }
 

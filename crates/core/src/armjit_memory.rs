@@ -326,6 +326,17 @@ impl ArmJitMemory {
         self.memory_base.wrapping_add(MEM_BLOCK_ARM7_WRAM_OFFSET as usize)
     }
 
+    /// `GetNWRAM_A`, `_B` or `_C`.
+    #[must_use]
+    pub const fn nwram(&self, bank: usize) -> *mut u8 {
+        let offset = match bank {
+            0 => MEM_BLOCK_NWRAM_A_OFFSET,
+            1 => MEM_BLOCK_NWRAM_B_OFFSET,
+            _ => MEM_BLOCK_NWRAM_C_OFFSET,
+        };
+        self.memory_base.wrapping_add(offset as usize)
+    }
+
     #[must_use]
     pub const fn arm9_dtcm(&self) -> *mut u8 {
         self.memory_base.wrapping_add(MEM_BLOCK_DTCM_OFFSET as usize)
