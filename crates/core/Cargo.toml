@@ -15,10 +15,14 @@ rust-version.workspace = true
 default = []
 # Logging costs time in hot paths; without this, every log call compiles away.
 log = ["dep:log"]
+# The OpenGL renderer, drawing in a context of the front end's.
+opengl = ["dep:glow", "dep:xxhash-rust"]
 
 [dependencies]
 crc32fast.workspace = true
+glow = { workspace = true, optional = true }
 log = { workspace = true, optional = true }
+xxhash-rust = { workspace = true, optional = true }
 
 melon_blip_buf.workspace = true
 melon_fatfs.workspace = true

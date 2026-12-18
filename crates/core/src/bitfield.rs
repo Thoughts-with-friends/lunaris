@@ -35,7 +35,7 @@ impl<const WORDS: usize> BitField<WORDS> {
     }
 
     /// The words `start..start + count` touches, with the bits it covers.
-    fn range_masks(start: u32, count: u32) -> impl Iterator<Item = (usize, u64)> {
+    pub(crate) fn range_masks(start: u32, count: u32) -> impl Iterator<Item = (usize, u64)> {
         let end = start.wrapping_add(count);
         (start >> 6..end.wrapping_add(0x3F) >> 6).map(move |word| {
             let base = word << 6;

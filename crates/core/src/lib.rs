@@ -32,10 +32,18 @@ pub mod free_bios;
 pub mod gba_cart;
 pub mod gpu;
 pub mod gpu2d;
+#[cfg(feature = "opengl")]
+mod gpu2d_opengl;
 pub mod gpu2d_soft;
 pub mod gpu3d;
+#[cfg(feature = "opengl")]
+mod gpu3d_opengl;
 pub mod gpu3d_soft;
+#[cfg(feature = "opengl")]
+pub mod gpu3d_texcache;
 mod gpu_color_op;
+#[cfg(feature = "opengl")]
+pub mod gpu_opengl;
 #[cfg(test)]
 mod gpu_reference_tests;
 pub mod gpu_soft;
@@ -48,6 +56,8 @@ pub mod nds_cart;
 mod nds_cart_reference_tests;
 pub mod nds_header;
 mod nds_io;
+#[cfg(feature = "opengl")]
+mod opengl_support;
 pub mod platform;
 pub mod rom_list;
 pub mod rtc;

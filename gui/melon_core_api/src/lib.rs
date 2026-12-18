@@ -9,18 +9,26 @@
 //!                  └──> Host, the front end's callbacks
 //! ```
 //!
-//! What the core does not have yet answers the way melonDS answers a missing
-//! capability: no OpenGL ([`gl_load`] is `false`, every renderer request stays
-//! [`Renderer::Software`]), so the front end greys those out.
+//! OpenGL draws in the front end's context: [`gl_load`] hands it over on the
+//! thread it is current on, and the console has to run there while it uses
+//! that renderer. What the core does not have yet answers the way melonDS
+//! answers a missing capability: no compute renderer
+//! ([`gl_supports_compute`] is `false`), so the front end greys it out.
 
-use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    cell::RefCell,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+use glow::HasContext;
 
 use melon_core::{
     ar_code::ArCode,
     gpu::RendererSettings,
+    gpu_opengl::GlRenderer,
     nds::Nds as Core,
     nds_cart::{NdsCartArgs, parse_rom},
     platform::DateTime,
@@ -96,7 +104,7 @@ pub struct Cheat {
     pub enabled: bool,
 }
 
-/// Rasteriser choice. The core has only its software renderer.
+/// Rasteriser choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Renderer {
     #[default]
@@ -111,8 +119,9 @@ impl Renderer {
     }
 }
 
-/// Video settings (melonds `RenderSettings`). Only `threaded` has an
-/// effect here: it moves the 3D rasteriser to a thread of its own.
+/// Video settings (melonds `RenderSettings`). `threaded` moves the software
+/// 3D rasteriser to a thread of its own; `scale` and `better_polygons` are for
+/// OpenGL.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct RenderSettings {
     pub renderer: Renderer,
@@ -134,7 +143,8 @@ impl Default for RenderSettings {
     }
 }
 
-/// Where an OpenGL renderer left its picture (never, here).
+/// Where the OpenGL renderer left its picture: an array texture with the top
+/// screen as layer 0, the bottom as layer 1.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GlOutput {
     pub texture: u32,
@@ -142,19 +152,42 @@ pub struct GlOutput {
     pub height: u32,
 }
 
-/// The core has no OpenGL renderer: binding never succeeds.
-pub fn gl_load(
-    _loader: Option<unsafe extern "C" fn(*const std::ffi::c_char) -> *mut std::ffi::c_void>,
-) -> bool {
-    false
+/// OpenGL 3.2 for `glFramebufferTexture`; the shaders are GLSL 1.40.
+const GL_VERSION: (u32, u32) = (3, 2);
+
+thread_local! {
+    /// The context consoles on this thread draw in with OpenGL.
+    static GL: RefCell<Option<Arc<glow::Context>>> = const { RefCell::new(None) };
 }
 
+fn gl() -> Option<Arc<glow::Context>> {
+    GL.with_borrow(Clone::clone)
+}
+
+/// Makes the OpenGL renderer draw in `gl`, which has to be current on this
+/// thread from now on whenever a console with that renderer runs. Returns
+/// whether the context is new enough.
+pub fn gl_load(gl: Arc<glow::Context>) -> bool {
+    let version = gl.version();
+    let ok = (version.major, version.minor) >= GL_VERSION && !version.is_embedded;
+    GL.set(ok.then_some(gl));
+    ok
+}
+
+/// The compute renderer is not ported yet.
 pub const fn gl_supports_compute() -> bool {
     false
 }
 
-pub const fn gl_info() -> Option<String> {
-    None
+/// What the context of [`gl_load`] is.
+pub fn gl_info() -> Option<String> {
+    let gl = gl()?;
+    let info = unsafe {
+        let renderer = gl.get_parameter_string(glow::RENDERER);
+        let version = gl.get_parameter_string(glow::VERSION);
+        format!("{renderer}, {version}")
+    };
+    Some(info)
 }
 
 #[derive(Debug)]
@@ -203,6 +236,7 @@ pub struct Nds {
     render: bool,
     /// `set_displayed_screens`: bit 0 top, bit 1 bottom.
     screens: u8,
+    renderer: Renderer,
 }
 
 // SAFETY: the pointers in the core only lead back into its own box, which moves
@@ -253,6 +287,7 @@ impl Nds {
             have_frame: false,
             render: true,
             screens: 3,
+            renderer: Renderer::Software,
         }
     }
 
@@ -278,6 +313,11 @@ impl Nds {
         lock(&self.host).mp_clock(self.core.wifi.us_timestamp());
 
         let lines = self.core.run_frame();
+        if self.renderer.is_gl()
+            && let Some(gl) = gl()
+        {
+            GlRenderer::unbind(&gl);
+        }
 
         // The core always renders (display capture depends on it); what is
         // not wanted is just not copied out.
@@ -485,31 +525,71 @@ impl Nds {
         self.core.ar_engine.cheats = cheats.iter().map(code).collect();
     }
 
-    /// Only the software renderer exists.
+    /// Installs the renderer asked for and returns the one installed: software
+    /// when OpenGL cannot start, OpenGL for compute.
     pub fn set_render_settings(&mut self, settings: RenderSettings) -> Renderer {
+        let wanted = match settings.renderer {
+            Renderer::Software => Renderer::Software,
+            Renderer::OpenGl | Renderer::Compute => match gl() {
+                Some(_) if self.renderer.is_gl() => Renderer::OpenGl,
+                Some(gl) => match GlRenderer::new(&mut self.core, &gl) {
+                    Ok(renderer) => {
+                        self.core.gpu.set_renderer(Box::new(renderer));
+                        GlRenderer::unbind(&gl);
+                        Renderer::OpenGl
+                    }
+                    Err(_) => Renderer::Software,
+                },
+                None => Renderer::Software,
+            },
+        };
+        if wanted == Renderer::Software && self.renderer.is_gl() {
+            self.core.gpu.set_software_renderer();
+        }
+        self.renderer = wanted;
+        self.have_frame = false;
+
         self.core.gpu.renderer().set_render_settings(&RendererSettings {
             scale_factor: settings.scale.cast_signed(),
             threaded: settings.threaded,
             hires_coordinates: settings.hires_coordinates,
             better_polygons: settings.better_polygons,
         });
-        Renderer::Software
+        if let (true, Some(gl)) = (wanted.is_gl(), gl()) {
+            GlRenderer::unbind(&gl);
+        }
+        wanted
     }
 
     pub const fn renderer(&mut self) -> Renderer {
-        Renderer::Software
+        self.renderer
     }
 
-    pub const fn gl_output(&mut self) -> Option<GlOutput> {
-        None
+    pub fn gl_output(&mut self) -> Option<GlOutput> {
+        let (texture, scale) = self.core.gpu.gl_framebuffer()?;
+        let scale = scale.cast_unsigned();
+        Some(GlOutput {
+            texture: texture.get(),
+            width: 256_u32.wrapping_mul(scale),
+            height: 192_u32.wrapping_mul(scale),
+        })
     }
 
+    /// Only the compute renderer compiles its shaders in steps.
     pub const fn gl_shader_compile_step(&mut self) -> Option<(u32, u32)> {
         None
     }
 
-    pub const fn gl_read_output(&mut self, _screen: u8, _out: &mut [u32]) -> usize {
-        0
+    /// Reads a screen of the OpenGL renderer at its size into `out` as BGRA;
+    /// returns the pixels read.
+    pub fn gl_read_output(&mut self, screen: u8, out: &mut [u32]) -> usize {
+        if !self.renderer.is_gl() {
+            return 0;
+        }
+        let pixels = self.core.gpu.read_gl_framebuffer(screen.into());
+        let len = pixels.len().min(out.len());
+        out[..len].copy_from_slice(&pixels[..len]);
+        len
     }
 }
 

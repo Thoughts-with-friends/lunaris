@@ -20,7 +20,7 @@
 //!   it was changed. This can be archived by checking `vram_dirty`.
 //!   `vram_dirty` need to be reset for the respective VRAM bank.
 
-use std::{marker::PhantomPinned, ops::BitOrAssign, ptr};
+use std::{marker::PhantomPinned, num::NonZeroU32, ops::BitOrAssign, ptr};
 
 use crate::{
     bitfield::BitField,
@@ -292,6 +292,15 @@ pub trait Renderer {
     /// The finished top and bottom screens, 256x192 32-bit BGRA, if this
     /// renderer keeps them in RAM.
     fn framebuffers(&self) -> Option<[&[u32]; 2]>;
+    /// The same for a renderer that draws with OpenGL: an array texture with top
+    /// and bottom as layers, and its scale.
+    fn gl_framebuffer(&self) -> Option<(NonZeroU32, i32)> {
+        None
+    }
+    /// Reads one of those layers at that scale, 32-bit BGRA.
+    fn read_gl_framebuffer(&self, _screen: u32) -> Vec<u32> {
+        Vec::new()
+    }
     fn swap_buffers(&mut self);
 
     fn needs_shader_compile(&self) -> bool {
@@ -457,6 +466,12 @@ impl Gpu {
             vram_capture_block_flags: [0; 16],
             _pin: PhantomPinned,
         }
+    }
+
+    /// For a renderer made from outside.
+    #[cfg(feature = "opengl")]
+    pub(crate) const fn nds(&self) -> NdsPtr {
+        self.nds
     }
 
     pub(crate) fn register_events(nds: &mut Nds) {
@@ -649,6 +664,23 @@ impl Gpu {
         self.rend.reset();
 
         self.reset_vram_cache();
+    }
+
+    pub fn set_software_renderer(&mut self) {
+        let renderer = Box::new(SoftRenderer::new(self.nds));
+        self.set_renderer(renderer);
+    }
+
+    /// See [`Renderer::gl_framebuffer`].
+    #[must_use]
+    pub fn gl_framebuffer(&self) -> Option<(NonZeroU32, i32)> {
+        self.rend.gl_framebuffer()
+    }
+
+    /// See [`Renderer::read_gl_framebuffer`].
+    #[must_use]
+    pub fn read_gl_framebuffer(&self, screen: u32) -> Vec<u32> {
+        self.rend.read_gl_framebuffer(screen)
     }
 
     pub fn renderer(&mut self) -> &mut dyn Renderer {
@@ -1280,6 +1312,8 @@ impl Gpu {
             // VBlank end
             self.disp_stat[0] &= !(1 << 0);
             self.disp_stat[1] &= !(1 << 0);
+
+            // melonDS never calls `vblank_end`
         }
 
         // if VCount was written to during the previous scanline, apply the new value

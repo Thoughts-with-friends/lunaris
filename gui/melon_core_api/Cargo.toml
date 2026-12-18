@@ -19,7 +19,8 @@ default = []
 core_log = ["melon_core/log"]
 
 [dependencies]
-melon_core.workspace = true
+glow.workspace = true
+melon_core = { workspace = true, features = ["opengl"] }
 
 [lints]
 workspace = true

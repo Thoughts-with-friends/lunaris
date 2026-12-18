@@ -174,7 +174,7 @@ impl MelonEgui {
     /// context (current on this thread now; the shader must live in the
     /// context that draws it). Either failing leaves the software renderer.
     fn init_gl(&mut self, gl: &std::sync::Arc<eframe::glow::Context>) {
-        self.gl_loaded = melon_core_api::gl_load(None);
+        self.gl_loaded = melon_core_api::gl_load(std::sync::Arc::clone(gl));
         match melon_core_api::gl_info() {
             // A driver can bind and still be too old for melonDS's shaders.
             Some(info) => log::info!("OpenGL bound: {info}"),

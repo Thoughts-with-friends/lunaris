@@ -36,6 +36,7 @@ eframe = { version = "0.38.1", default-features = false, features = [
 egui = "0.38.1"
 egui_glow = "0.38.1"
 gilrs = "0.11.2"
+glow = "0.17.0" # eframe's
 pollster = "1.0.3"
 rfd = "0.18.0"
 ringbuf = "0.6.0"
@@ -54,6 +55,7 @@ snafu = "0.9.2"
 
 # ---- Algorithms
 crc32fast = "1.5.6"
+xxhash-rust = { version = "0.8.21", features = ["xxh64"] }
 
 # ---- Build time
 quote = "1.0.47"

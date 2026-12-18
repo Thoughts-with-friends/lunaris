@@ -214,6 +214,14 @@ fn check_two_instances(rom: &Path) -> bool {
         }
     };
 
+    // Both must produce their own picture: a shared-state bug between
+    // instances would most likely show up as one of them going dark. Any frame
+    // counts, since a cart's intro can be black at whichever frame is last.
+    let lit = |emu: &mut Emu| {
+        emu.nds.framebuffers().is_some_and(|(top, bottom)| has_picture(top) || has_picture(bottom))
+    };
+    let (mut host_lit, mut guest_lit) = (false, false);
+
     // Interleaved, as the front end runs them, so their wifi clocks stay level.
     for _ in 0..240 {
         host.nds.run_frame();
@@ -222,14 +230,9 @@ fn check_two_instances(rom: &Path) -> bool {
             log::error!("selftest: a console stopped while paired");
             return false;
         }
+        host_lit |= lit(&mut host);
+        guest_lit |= lit(&mut guest);
     }
-
-    // Both must have produced their own picture: a shared-state bug between
-    // instances would most likely show up as one of them going dark.
-    let lit = |emu: &mut Emu| {
-        emu.nds.framebuffers().is_some_and(|(top, bottom)| has_picture(top) || has_picture(bottom))
-    };
-    let (host_lit, guest_lit) = (lit(&mut host), lit(&mut guest));
 
     let counters = air.counters();
     let sent: u64 = counters.iter().map(|c| c.sent_generic + c.sent_cmd).sum();
