@@ -11,13 +11,22 @@
 //! # Who runs the frames
 //!
 //! ```text
-//!  Control::threaded   frames run on               why
+//!  Control::threaded   frames run on               when
 //!  ─────────────────   ─────────────────────────   ──────────────────────────────
-//!  true                this thread (run_loop)      software renderer
-//!  false               the UI thread (advance)     OpenGL (the GL context is the
-//!                                                  UI's), and `--shot`, which
-//!                                                  must stop on an exact frame
+//!  true                this thread (run_loop)      the software renderer, and the
+//!                                                  OpenGL ones once this thread
+//!                                                  has a context sharing eframe's
+//!                                                  (`gl_share.rs`, Windows)
+//!  false               the UI thread (advance)     OpenGL without such a context,
+//!                                                  and `--shot`, which must stop
+//!                                                  on an exact frame
 //! ```
+//!
+//! With its own OpenGL context, every core call runs on this thread
+//! ([`Console::call`]): the renderer's framebuffers and vertex arrays exist in
+//! this context only. Each OpenGL frame is finished before its texture is
+//! published, as melonDS's EmuThread fences it, and the UI thread samples that
+//! texture from eframe's context.
 //!
 //! # Sharing the console
 //!
@@ -29,18 +38,24 @@
 
 use std::{
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
+use eframe::glow::{self, HasContext as _};
+use melon_core_api::GlOutput;
+
 use super::{
     FRAME_RATE, UNLIMITED_BURST,
     emulation::{catch_up_limit, earn_frames},
 };
-use crate::{emu::Emu, guest::CartStatus};
+use crate::{emu::Emu, gl_share::ThreadContext, guest::CartStatus};
+
+/// Work handed to the console's thread by [`Console::call`].
+type Job = Box<dyn FnOnce(&mut Emu) + Send>;
 
 /// What the UI thread decides each repaint and the console's thread follows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -111,6 +126,15 @@ struct Link {
     /// How many UI-thread callers are waiting for the console.
     ui_waiting: AtomicU32,
     quit: AtomicBool,
+    /// Whether the thread has an OpenGL context of its own (`gl_share.rs`),
+    /// in which case every core call goes through [`Console::call`].
+    gl: AtomicBool,
+    /// Work from the UI thread, run between frames; [`Self::wake`] says some
+    /// arrived.
+    jobs: Mutex<Vec<Job>>,
+    wake: Condvar,
+    /// The OpenGL renderer's finished picture, after the last frame.
+    gl_output: Mutex<Option<GlOutput>>,
 }
 
 /// The first console and the thread that runs it.
@@ -127,19 +151,83 @@ pub(crate) struct Console {
 impl Console {
     /// Start the thread for a booted console. It runs nothing until
     /// [`Self::set_control`] says so.
-    pub(crate) fn spawn(mut emu: Emu) -> Self {
+    ///
+    /// With `gl`, a context sharing eframe's, the OpenGL renderers run on the
+    /// thread too (see `gl_share.rs`); without, only the software renderer
+    /// does, and OpenGL frames stay on the UI thread.
+    pub(crate) fn spawn(mut emu: Emu, gl: Option<ThreadContext>) -> Self {
         let cart = CartStatus::of(&emu);
         let link = Arc::new(Link::default());
         link.clock.store(emu.nds.frame_count(), Ordering::Release);
         let emu = Arc::new(Mutex::new(emu));
+        let (ready, started) = std::sync::mpsc::channel();
         let thread = {
             let (emu, link) = (Arc::clone(&emu), Arc::clone(&link));
             std::thread::Builder::new()
                 .name("lunaris-instance1".to_owned())
-                .spawn(move || run_loop(&emu, &link))
+                .spawn(move || {
+                    let mut context = gl;
+                    let gl = context.as_mut().and_then(ThreadContext::make_current);
+                    let gl = gl.filter(|gl| melon_core_api::gl_load(Arc::clone(gl)));
+                    if gl.is_none() {
+                        drop(context.take());
+                    }
+                    if gl.is_some() {
+                        log::info!("OpenGL renderers run on the console's own thread");
+                    }
+                    link.gl.store(gl.is_some(), Ordering::Release);
+                    let _ = ready.send(());
+                    run_loop(&emu, &link, gl.as_deref());
+                    if gl.is_some() {
+                        // Its framebuffers and vertex arrays live in this
+                        // context, which goes with the thread.
+                        let mut emu = emu.lock().unwrap_or_else(PoisonError::into_inner);
+                        emu.nds.set_render_settings(melon_core_api::RenderSettings::default());
+                    }
+                    drop(context);
+                })
                 .ok()
         };
+        if thread.is_some() {
+            let _ = started.recv();
+        }
         Self { cart, emu, link, seen: 0, thread }
+    }
+
+    /// Whether core calls go to the thread rather than being made here: once
+    /// it has an OpenGL context, the renderer's objects are only valid there.
+    pub(crate) fn on_thread(&self) -> bool {
+        self.thread.is_some() && self.link.gl.load(Ordering::Acquire)
+    }
+
+    /// Run `f` on the console, on whichever thread may make core calls (see
+    /// [`Self::on_thread`]), waiting for it.
+    pub(crate) fn run<R: Send>(&self, f: impl FnOnce(&mut Emu) -> R + Send) -> R {
+        if self.on_thread() { self.call(f) } else { f(&mut self.lock()) }
+    }
+
+    /// Run `f` on the console's thread, between frames, and wait for it.
+    fn call<R: Send>(&self, f: impl FnOnce(&mut Emu) -> R + Send) -> R {
+        let (answer, result) = std::sync::mpsc::sync_channel(1);
+        let job: Box<dyn FnOnce(&mut Emu) + Send + '_> = Box::new(move |emu: &mut Emu| {
+            let _ = answer.send(f(emu));
+        });
+        // SAFETY: this waits below until the job has run or been dropped, so
+        // nothing it borrows is gone before it is.
+        let job: Job = unsafe { std::mem::transmute(job) };
+        self.link.jobs.lock().unwrap_or_else(PoisonError::into_inner).push(job);
+        self.link.wake.notify_all();
+        result.recv().expect("the console's thread ran the job")
+    }
+
+    /// The OpenGL renderer's picture as of the last frame, without waiting for
+    /// the next.
+    pub(crate) fn gl_output(&self) -> Option<GlOutput> {
+        if self.on_thread() {
+            *self.link.gl_output.lock().unwrap_or_else(PoisonError::into_inner)
+        } else {
+            self.lock().nds.gl_output()
+        }
     }
 
     /// The console, for the UI thread. Waits at most one frame.
@@ -218,6 +306,7 @@ impl Drop for Console {
     /// flushes its save) happens with nobody running it.
     fn drop(&mut self) {
         self.link.quit.store(true, Ordering::Release);
+        self.link.wake.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -233,36 +322,65 @@ const IDLE_NAP: Duration = Duration::from_millis(2);
 /// The longest the thread steps aside for a waiting UI thread after a frame.
 const YIELD_LIMIT: Duration = Duration::from_millis(4);
 
-/// The thread body.
-fn run_loop(emu: &Mutex<Emu>, link: &Link) {
+/// The thread body. `gl` is its own OpenGL context, current here, if it has
+/// one.
+fn run_loop(emu: &Mutex<Emu>, link: &Link, gl: Option<&glow::Context>) {
     let mut debt = 0.0f64;
     let mut last = Instant::now();
     let mut watch = Watch::default();
     while !link.quit.load(Ordering::Acquire) {
+        run_jobs(emu, link);
         let control = *link.control.lock().unwrap_or_else(PoisonError::into_inner);
         let elapsed = last.elapsed();
         last = Instant::now();
 
         if !control.threaded || link.halted.load(Ordering::Acquire) {
             debt = 0.0;
-            std::thread::sleep(IDLE_NAP);
+            sleep(link, IDLE_NAP);
             continue;
         }
 
         if control.running && watch.waits(link) {
-            std::thread::sleep(FOLLOW_NAP);
+            sleep(link, FOLLOW_NAP);
             continue;
         }
         let due = frames_due(link, &control, &mut debt, elapsed);
         if due == 0 {
-            std::thread::sleep(nap(&control, debt));
+            sleep(link, nap(&control, debt));
             continue;
         }
         for _ in 0..due {
-            if !run_one(emu, link) || watch.waits(link) {
+            if !run_one(emu, link, gl) || watch.waits(link) {
                 break;
             }
+            run_jobs(emu, link);
         }
+    }
+    run_jobs(emu, link);
+}
+
+/// Sleep up to `time`, waking early for work from the UI thread.
+fn sleep(link: &Link, time: Duration) {
+    let jobs = link.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+    if !jobs.is_empty() || link.quit.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = link.wake.wait_timeout(jobs, time);
+}
+
+/// Run the UI thread's queued [`Console::call`]s.
+fn run_jobs(emu: &Mutex<Emu>, link: &Link) {
+    let jobs = std::mem::take(&mut *link.jobs.lock().unwrap_or_else(PoisonError::into_inner));
+    if jobs.is_empty() {
+        return;
+    }
+    let mut emu = emu.lock().unwrap_or_else(PoisonError::into_inner);
+    for job in jobs {
+        job(&mut emu);
+    }
+    if link.gl.load(Ordering::Acquire) {
+        // A renderer switch changes where the picture is.
+        *link.gl_output.lock().unwrap_or_else(PoisonError::into_inner) = emu.nds.gl_output();
     }
 }
 
@@ -346,7 +464,7 @@ fn nap(control: &Control, debt: f64) -> Duration {
 
 /// Run one frame with the newest controls. `false` once it must stop: the
 /// console stopped, or the UI thread took the frames back.
-fn run_one(emu: &Mutex<Emu>, link: &Link) -> bool {
+fn run_one(emu: &Mutex<Emu>, link: &Link, gl: Option<&glow::Context>) -> bool {
     let mut guard = emu.lock().unwrap_or_else(PoisonError::into_inner);
     // Checked under the lock: the UI thread switches to OpenGL holding it, and
     // a frame must not start on this thread after that.
@@ -358,6 +476,16 @@ fn run_one(emu: &Mutex<Emu>, link: &Link) -> bool {
     guard.nds.set_mic_static(control.mic_static);
     let result = guard.run_frame_checked();
     link.clock.store(guard.nds.frame_count(), Ordering::Release);
+    if let Some(gl) = gl {
+        let output = guard.nds.gl_output();
+        if output.is_some() {
+            // The UI thread samples the texture from its own context: the
+            // frame has to be finished on the GPU before it is published.
+            // SAFETY: this thread's context is current.
+            unsafe { gl.finish() };
+        }
+        *link.gl_output.lock().unwrap_or_else(PoisonError::into_inner) = output;
+    }
     let samples = guard.drain_audio(usize::MAX);
     drop(guard);
 
@@ -438,7 +566,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_path_buf();
         let emu = Emu::boot_with(std::path::Path::new(rom), Some(&dir), Some(&dir)).unwrap();
-        let mut console = Console::spawn(emu);
+        let mut console = Console::spawn(emu, None);
 
         console.set_control(control());
         std::thread::sleep(Duration::from_secs(2));
@@ -479,7 +607,7 @@ mod tests {
         std::fs::create_dir_all(&two).unwrap();
         let air = crate::mp::Airwaves::new();
         let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One").unwrap();
-        let console = Console::spawn(emu);
+        let console = Console::spawn(emu, None);
         let cart = crate::guest::Cart {
             rom,
             save_dir: two.clone(),

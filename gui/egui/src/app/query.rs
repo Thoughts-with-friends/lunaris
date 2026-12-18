@@ -50,8 +50,8 @@ impl MelonEgui {
 
     /// Run `f` on the first console, waiting for its thread to finish the
     /// frame it is on. `None` without a cart.
-    pub(crate) fn with_emu<R>(&self, f: impl FnOnce(&mut Emu) -> R) -> Option<R> {
-        self.emu.as_ref().map(|console| f(&mut console.lock()))
+    pub(crate) fn with_emu<R: Send>(&self, f: impl FnOnce(&mut Emu) -> R + Send) -> Option<R> {
+        self.emu.as_ref().map(|console| console.run(f))
     }
 
     /// Whether the console this window drives is running a cart.

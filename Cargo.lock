@@ -1694,6 +1694,7 @@ dependencies = [
  "sha2",
  "snafu",
  "tempfile",
+ "windows-sys 0.101.0",
  "winresource",
  "xbrz-rs",
 ]

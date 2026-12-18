@@ -44,6 +44,10 @@ melon_lan.workspace = true
 melon_net.workspace = true
 remote.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# A GL context for the first console's thread, sharing eframe's (gl_share.rs).
+windows-sys.workspace = true
+
 [lints.clippy]
 all = "warn"
 

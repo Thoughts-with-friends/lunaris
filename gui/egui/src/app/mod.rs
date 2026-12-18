@@ -243,6 +243,8 @@ pub struct MelonEgui {
     pub(crate) gl_screen: Option<gl_screen::Shared>,
     /// Whether glad has bound GL for eframe's context.
     pub(crate) gl_loaded: bool,
+    /// How to give the first console's thread an OpenGL context of its own.
+    pub(crate) gl_share: Option<crate::gl_share::GlShare>,
     /// The render settings the core was last given, so it is only poked when
     /// something actually changed — a renderer swap reallocates every render
     /// target, and even a scale change is not free.

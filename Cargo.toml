@@ -80,6 +80,8 @@ region = "4.0.2"
 libc = "0.2.191"
 windows-sys = { version = "0.101.0", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_OpenGL",
   "Win32_Security",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Kernel",

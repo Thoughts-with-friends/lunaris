@@ -64,6 +64,7 @@ mod emu;
 mod file;
 mod fonts;
 mod gl_screen;
+mod gl_share;
 mod guest;
 mod i18n;
 mod logger;

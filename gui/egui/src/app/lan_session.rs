@@ -208,7 +208,7 @@ impl MelonEgui {
         match booted {
             Ok((emu, session)) => {
                 let host = lock(&session).is_host();
-                self.emu = Some(Console::spawn(emu));
+                self.emu = Some(Console::spawn(emu, self.console_gl()));
                 self.lan = Some(session);
                 self.reload_cheats(&rom);
                 self.resume_fresh();

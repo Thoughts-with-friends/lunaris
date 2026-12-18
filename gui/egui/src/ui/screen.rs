@@ -127,7 +127,7 @@ impl MelonEgui {
         if !self.video.renderer.is_gl() {
             return None;
         }
-        self.with_emu(|emu| emu.nds.gl_output()).flatten()
+        self.emu.as_ref().and_then(Console::gl_output)
     }
 
     /// Lay the screens out in `area` and paint them, remembering where the

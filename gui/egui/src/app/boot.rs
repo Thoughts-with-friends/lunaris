@@ -50,6 +50,7 @@ impl MelonEgui {
             applied_render: None,
             gl_screen: None,
             gl_loaded: false,
+            gl_share: None,
             applied_renderer: None,
             limit_framerate: settings.limit_framerate,
             mic_static: false,
@@ -186,6 +187,7 @@ impl MelonEgui {
     /// context that draws it). Either failing leaves the software renderer.
     fn init_gl(&mut self, gl: &std::sync::Arc<eframe::glow::Context>) {
         self.gl_loaded = melon_core_api::gl_load(std::sync::Arc::clone(gl));
+        self.gl_share = crate::gl_share::GlShare::capture(gl);
         match melon_core_api::gl_info() {
             // A driver can bind and still be too old for melonDS's shaders.
             Some(info) => log::info!("OpenGL bound: {info}"),

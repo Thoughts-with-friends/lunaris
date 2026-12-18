@@ -131,7 +131,18 @@ impl MelonEgui {
     /// OpenGL, whose context belongs to this thread, and not for `--shot`,
     /// which has to stop on an exact frame.
     pub(crate) fn threaded(&self) -> bool {
-        self.shot.is_none() && !self.video.renderer.is_gl()
+        self.shot.is_none()
+            && (!self.video.renderer.is_gl() || self.emu.as_ref().is_some_and(Console::on_thread))
+    }
+
+    /// An OpenGL context for a new first console's thread, sharing eframe's,
+    /// so the OpenGL renderers run there too. Not for `--shot`, whose frames
+    /// run here.
+    pub(crate) fn console_gl(&self) -> Option<crate::gl_share::ThreadContext> {
+        if self.shot.is_some() || !self.gl_available() {
+            return None;
+        }
+        self.gl_share.as_ref()?.context()
     }
 
     /// Tell the console's thread what this repaint decided: who runs the
