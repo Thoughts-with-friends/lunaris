@@ -13,14 +13,34 @@
 
 use crate::app::*;
 
+fn touch_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("ds-touch", ctx.viewport_id()))
+}
+
+pub(super) fn register_touch(ui: &egui::Ui, bottom: Option<Rect>) {
+    if let Some(rect) = bottom {
+        ui.interact(rect, touch_id(ui.ctx()), egui::Sense::click_and_drag());
+    }
+}
+
+/// Read the current press against the previous layout, before drawing this frame.
+/// A drag that began on a floating window belongs to that window until release.
+pub(super) fn screen_touch(ctx: &egui::Context, rotation: Rotation) -> Option<(u16, u16)> {
+    let screen = ctx.read_response(touch_id(ctx))?;
+    if !screen.is_pointer_button_down_on()
+        || !screen.contains_pointer()
+        || !ctx.input(|i| i.pointer.primary_down())
+    {
+        return None;
+    }
+    touch_coords(screen.rect, screen.interact_pointer_pos()?, rotation)
+}
+
 impl MelonEgui {
     /// The pointer on the bottom screen in touchscreen coordinates, or `None`
     /// when the stylus is not down on it. Uses last repaint's screen rectangle.
     pub(crate) fn sample_touch(&self, ctx: &egui::Context) -> Option<(u16, u16)> {
-        let rect = self.bottom_screen?;
-        let pos =
-            ctx.input(|i| i.pointer.primary_down().then(|| i.pointer.interact_pos()).flatten())?;
-        touch_coords(rect, pos, self.view.rotation)
+        screen_touch(ctx, self.view.rotation)
     }
 
     /// Move the newly drawn frame to the GPU (called after frames ran).
@@ -86,7 +106,7 @@ impl MelonEgui {
     /// bottom one landed for the next repaint's touch mapping.
     pub(crate) fn screens(&mut self, ui: &mut egui::Ui, area: Rect) {
         let placed = view::layout(area, &self.resolved_view());
-        self.bottom_screen = placed.bottom;
+        register_touch(ui, placed.bottom);
 
         // OpenGL: the picture is a texture in eframe's own GL context, drawn
         // by a callback inside egui's painter.
@@ -112,5 +132,48 @@ impl MelonEgui {
         if let Some(textures) = &self.textures {
             paint_screens(ui.painter(), &placed, textures, self.view.rotation);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_press_and_drag_never_reach_the_screen() {
+        let ctx = egui::Context::default();
+        let covered = pos2(60.0, 60.0);
+        let exposed = pos2(180.0, 60.0);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |events| {
+            let mut touch = None;
+            let input = egui::RawInput { events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| {
+                touch = screen_touch(&ctx, Rotation::None);
+                register_touch(ui, Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(256.0, 192.0))));
+                egui::Window::new("Settings").auto_sized().fixed_pos(pos2(10.0, 10.0)).show(
+                    &ctx,
+                    |ui| {
+                        ui.allocate_space(egui::vec2(90.0, 80.0));
+                    },
+                );
+            });
+            output.textures_delta.clear();
+            touch
+        };
+        frame(vec![]);
+        frame(vec![egui::Event::PointerMoved(covered)]);
+        assert_eq!(frame(vec![press(covered, true)]), None);
+        assert_eq!(frame(vec![egui::Event::PointerMoved(exposed)]), None);
+        frame(vec![press(exposed, false)]);
+        assert_eq!(frame(vec![press(exposed, true)]), Some((180, 60)));
+        assert_eq!(frame(vec![egui::Event::PointerMoved(pos2(192.0, 85.0))]), Some((192, 85)));
+        assert_eq!(frame(vec![egui::Event::PointerMoved(covered)]), None);
+        assert_eq!(frame(vec![press(covered, false)]), None);
     }
 }

@@ -2,7 +2,7 @@
 //!
 //! Each open window is a [`Pane`] in `app.panes`; [`show`] draws every open
 //! one each repaint and drops those the user closed. Unlike melonDS's modal Qt
-//! dialogs these never block emulation, and the open set is saved between runs.
+//! dialogs these never block emulation. Only tool windows reopen on startup.
 //!
 //! The settings panes ([`Pane::SETTINGS`]) are not windows of their own: they
 //! are the pages of one settings dialog, laid out like Azahar's (pages down
@@ -13,8 +13,13 @@
 //!  │ Emulation │ (the open page,           │
 //!  │ General   │  scrolled)                │
 //!  │ Graphics  │                           │
+//!  │ Screens   │                           │
 //!  │ Audio     │                           │
 //!  │ Controls  │                           │
+//!  │ Cheats    │                           │
+//!  │ Network   │                           │
+//!  │ Power     │                           │
+//!  │ Date/time │                           │
 //!  │ Interface │                           │
 //!  │ Paths     ├───────────────────────────┤
 //!  │           │ applies at once   [Close] │
@@ -82,6 +87,7 @@ pub enum Pane {
     EmuSettings,
     Preferences,
     VideoSettings,
+    Screens,
     AudioSettings,
     Wireless,
     Interface,
@@ -91,12 +97,17 @@ pub enum Pane {
 
 impl Pane {
     /// The settings dialog's pages, in the order its sidebar lists them.
-    pub const SETTINGS: [Self; 7] = [
+    pub const SETTINGS: [Self; 12] = [
         Self::EmuSettings,
         Self::Preferences,
         Self::VideoSettings,
+        Self::Screens,
         Self::AudioSettings,
         Self::Input,
+        Self::Cheats,
+        Self::Wireless,
+        Self::Power,
+        Self::DateTime,
         Self::Interface,
         Self::Paths,
     ];
@@ -133,8 +144,9 @@ impl Pane {
             Self::EmuSettings => K::EmuSettings,
             Self::Preferences => K::PreferencesTitle,
             Self::VideoSettings => K::VideoSettings,
+            Self::Screens => K::PageScreens,
             Self::AudioSettings => K::AudioSettings,
-            Self::Wireless => K::WirelessStatus,
+            Self::Wireless => K::PageNetwork,
             Self::Interface => K::InterfaceSettings,
             Self::Paths => K::PathSettings,
             Self::About => K::AboutTitle,
@@ -166,18 +178,8 @@ pub fn show(app: &mut MelonEgui, ctx: &Context) {
             .open(&mut open)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(centre)
-            .resizable(matches!(
-                pane,
-                Pane::RamSearch | Pane::Wireless | Pane::Cheats | Pane::Crash | Pane::Input
-            ))
-            // The three that are wider by nature: the wireless dialog is a
-            // table of counters, Input is three columns of bindings, and the
-            // cheat editor is a list beside a detail panel.
-            .default_width(match pane {
-                Pane::Cheats => 700.0,
-                Pane::Wireless | Pane::Input => 460.0,
-                _ => 260.0,
-            })
+            .resizable(matches!(pane, Pane::RamSearch | Pane::Crash))
+            .default_width(260.0)
             .show(ctx, |ui| body(app, pane, ui));
         if !open {
             app.close_pane(pane);
@@ -202,19 +204,23 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
         .show(ctx, |ui| {
             let tr = app.translations.get(&app.language);
             egui::Panel::left("settings-pages").resizable(false).exact_size(150.0).show(ui, |ui| {
-                ui.add_space(4.0);
-                for choice in Pane::SETTINGS {
-                    let label = tr.t(choice.page_label());
-                    let button = egui::Button::selectable(choice == page, label)
-                        .min_size(egui::vec2(ui.available_width(), 26.0));
-                    if ui.add(button).clicked() {
-                        picked = Some(choice);
+                egui::ScrollArea::vertical().id_salt("settings-navigation").show(ui, |ui| {
+                    ui.add_space(4.0);
+                    for choice in Pane::SETTINGS {
+                        let label = tr.t(choice.page_label());
+                        let button = egui::Button::selectable(choice == page, label)
+                            .min_size(egui::vec2(ui.available_width(), 26.0));
+                        if ui.add(button).clicked() {
+                            picked = Some(choice);
+                        }
                     }
-                }
+                });
             });
             egui::Panel::bottom("settings-buttons").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.weak(tr.t(K::SettingsApplyLive));
+                    if !matches!(page, Pane::Cheats | Pane::DateTime) {
+                        ui.weak(tr.t(K::SettingsApplyLive));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let button =
                             egui::Button::new(tr.t(K::CloseButton)).min_size(egui::vec2(90.0, 0.0));
@@ -251,6 +257,7 @@ fn body(app: &mut MelonEgui, pane: Pane, ui: &mut egui::Ui) {
         Pane::EmuSettings => emu_settings(app, ui),
         Pane::Preferences => preferences(app, ui),
         Pane::VideoSettings => video_settings(app, ui),
+        Pane::Screens => screen_settings(app, ui),
         Pane::AudioSettings => audio_settings(app, ui),
         Pane::Wireless => wireless(app, ui),
         Pane::Interface => interface(app, ui),

@@ -23,18 +23,8 @@ impl MelonEgui {
         if self.guest.is_none() {
             return (0, None);
         }
-        let read = |i: &egui::InputState| {
-            let keys = self.bindings.key_mask(i);
-            let pointer = i.pointer.primary_down().then(|| i.pointer.interact_pos()).flatten();
-            (keys, pointer)
-        };
-        // Before the window first appears this reads "nothing held".
-        let (keys, pointer) = ctx.input_for(guest_viewport_id(), read);
-        let touch = self
-            .guest_bottom
-            .zip(pointer)
-            .and_then(|(rect, pos)| touch_coords(rect, pos, self.instance2_settings.view.rotation));
-        (keys, touch)
+        let keys = ctx.input_for(guest_viewport_id(), |i| self.bindings.key_mask(i));
+        (keys, self.guest_touch)
     }
 
     /// The second console's window: its own screens, menu, panes and input.
@@ -94,7 +84,9 @@ impl MelonEgui {
             ctx.set_zoom_factor(self.ui_scale);
             self.set_theme(ctx, self.dark_theme);
             egui::Panel::top("guest-menu").show(ui, |ui| action = menu::bar(self, ui));
-            self.guest_bottom = screen_panel(ui, &view, &textures).bottom;
+            let bottom = screen_panel(ui, &view, &textures).bottom;
+            super::screen::register_touch(ui, bottom);
+            self.guest_touch = super::screen::screen_touch(ctx, view.rotation);
             panes::show(self, ctx);
             // Resizing must use *this* viewport's context, or the wrong window
             // would resize.

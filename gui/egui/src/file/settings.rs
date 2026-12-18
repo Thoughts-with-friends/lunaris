@@ -155,7 +155,16 @@ impl Settings {
             return;
         }
         let path = settings_path(instance);
-        let json = match serde_json::to_string_pretty(self) {
+        // Default directories follow the executable when the folder is moved.
+        // Keep the resolved paths in runtime snapshots used by the second window.
+        let mut stored = self.clone();
+        if stored.save_dir.as_ref() == Some(&instance_data_dir(instance, "saves")) {
+            stored.save_dir = None;
+        }
+        if stored.state_dir.as_ref() == Some(&instance_data_dir(instance, "states")) {
+            stored.state_dir = None;
+        }
+        let json = match serde_json::to_string_pretty(&stored) {
             Ok(json) => json,
             Err(e) => {
                 log::error!("cannot serialize settings: {e}");
@@ -172,6 +181,9 @@ impl Settings {
     /// produce. `lunaris` does the same to its `config.json`, for the same
     /// reason.
     pub fn normalize(&mut self) {
+        // Runtime snapshots also carry the active settings page when switching
+        // instances. Only discard it when restoring a session from disk.
+        self.open_panes.retain(|pane| !pane.is_settings());
         self.lan_max_players = self.lan_max_players.clamp(2, 16);
         if self.lan_player_name.trim().is_empty() {
             self.lan_player_name = "Player".to_owned();
@@ -344,7 +356,15 @@ fn settings_path(instance: u32) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{RECENT_LIMIT, Settings, app_root_for};
+    use super::{Pane, RECENT_LIMIT, Settings, app_root_for};
+
+    #[test]
+    fn startup_restores_tools_but_closes_settings() {
+        let mut settings = Settings { open_panes: Pane::SETTINGS.to_vec(), ..Settings::default() };
+        settings.open_panes.push(Pane::RamSearch);
+        settings.normalize();
+        assert_eq!(settings.open_panes, [Pane::RamSearch]);
+    }
 
     /// A development build must find the workspace's own tree however it was
     /// started -- this is the bug that split saves across two directories.

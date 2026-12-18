@@ -7,8 +7,8 @@ fn main() {
         return;
     }
 
-    // only build the resource for release builds as calling rc.exe might be slow
-    if std::env::var("PROFILE").is_ok_and(|var| var.starts_with("release")) {
+    // Skip the cost of rc.exe unless the target uses optimization level 3 or higher.
+    if std::env::var("OPT_LEVEL").is_ok_and(|level| matches!(level.parse::<u32>(), Ok(3..))) {
         let mut res = winresource::WindowsResource::new();
         if cfg!(unix) {
             res.set_toolkit_path("/usr/x86_64-w64-mingw32/bin"); // paths for X64 on Arch Linux

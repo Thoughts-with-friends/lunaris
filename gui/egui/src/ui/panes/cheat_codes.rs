@@ -61,6 +61,15 @@ pub(super) fn cheat_codes(app: &mut MelonEgui, ui: &mut egui::Ui) {
     buttons(app, ui);
     ui.separator();
 
+    // Keep the editor reachable beside the settings sidebar on smaller displays.
+    if ui.available_width()
+        < LIST_WIDTH + EDITOR_MIN_WIDTH + 2.0 * ui.spacing().item_spacing.x + 10.0
+    {
+        list(app, ui);
+        ui.separator();
+        editor(app, ui);
+        return;
+    }
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(LIST_WIDTH, CONTENT_HEIGHT),

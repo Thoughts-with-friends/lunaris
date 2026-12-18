@@ -66,13 +66,15 @@ fn settled(slider: &egui::Response) -> bool {
 
 /// A tinted, rounded button.
 fn chip(ui: &mut Ui, text: impl Into<String>, color: Color32) -> egui::Response {
+    ui.add(chip_button(text, color))
+}
+
+fn chip_button(text: impl Into<String>, color: Color32) -> egui::Button<'static> {
     let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 38);
-    ui.add(
-        egui::Button::new(RichText::new(text).size(11.5).color(color))
-            .fill(fill)
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(9.0),
-    )
+    egui::Button::new(RichText::new(text).size(11.5).color(color))
+        .fill(fill)
+        .stroke(egui::Stroke::NONE)
+        .corner_radius(9.0)
 }
 
 impl MelonEgui {
@@ -188,7 +190,8 @@ impl MelonEgui {
         } else {
             (format!("♪ {volume}%"), ACCENT)
         };
-        let volume = chip(ui, text, color);
+        // Keep the popup anchor still as the percentage changes digits.
+        let volume = ui.add(chip_button(text, color).min_size(egui::vec2(68.0, 0.0)));
         changed |= popup_above(&volume, |ui| self.volume_popup(ui)).unwrap_or(false);
 
         // View > Show FPS; a click toggles the framerate limiter.
@@ -217,7 +220,7 @@ impl MelonEgui {
     /// Volume: a slider, mute, and the way to the rest of the audio settings.
     /// Returns whether something worth saving changed.
     fn volume_popup(&mut self, ui: &mut Ui) -> bool {
-        ui.set_min_width(220.0);
+        ui.set_width(280.0);
         let tr = self.i18n();
         let [no_device, label, boost, mute, unmute, more] =
             [K::NoAudioDevice, K::Volume, K::VolumeBoost, K::Mute, K::Unmute, K::MoreSettings]
@@ -226,18 +229,20 @@ impl MelonEgui {
         if !has_audio {
             ui.label(no_device);
         }
+        ui.label(label);
+        // Leave at least one point of travel per percent between the end stops.
+        ui.spacing_mut().slider_width = 220.0;
         let mut volume = self.volume();
-        let slider = egui::Slider::new(&mut volume, 0.0..=2.0)
-            .text(label)
-            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0));
+        let mut percent = (volume * 100.0).round() as u32;
+        let slider = egui::Slider::new(&mut percent, 0..=200).smart_aim(false).suffix("%");
         let slider = ui.add_enabled(has_audio, slider);
         let mut changed = settled(&slider);
         if slider.changed() {
+            volume = percent as f32 / 100.0;
             self.set_volume(volume);
         }
-        if volume > 1.0 {
-            ui.small(boost);
-        }
+        // The popup grows upwards, so reserve the warning's height even below 100%.
+        ui.add_visible(volume > 1.0, egui::Label::new(RichText::new(boost).small()).wrap());
         ui.horizontal(|ui| {
             let muted = volume <= 0.0;
             let label = if muted { &unmute } else { &mute };

@@ -26,6 +26,7 @@ impl MelonEgui {
     pub(crate) fn close_guest(&mut self) {
         self.guest = None;
         self.guest_textures = None;
+        self.guest_touch = None;
     }
 
     /// The second console's save directory, seeded with the first console's

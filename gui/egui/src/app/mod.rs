@@ -373,8 +373,8 @@ pub struct MelonEgui {
     /// rewritten when something changed.
     pub(crate) instance2_saved: String,
     pub(crate) guest_textures: Option<[TextureHandle; 2]>,
-    /// Where the guest's bottom screen was drawn, for its own touch input.
-    pub(crate) guest_bottom: Option<Rect>,
+    /// Touch captured inside the guest viewport, where egui knows its active widget.
+    pub(crate) guest_touch: Option<(u16, u16)>,
     /// Whether each screen had anything on it last frame, which is what
     /// `ScreenSizing::Auto` decides on.
     pub(crate) screens_live: [bool; 2],
@@ -383,11 +383,6 @@ pub struct MelonEgui {
     pub(crate) frame_debt: f64,
     pub(crate) last_tick: Instant,
     pub(crate) last_save_flush: Instant,
-    /// Where the bottom screen was drawn last repaint. Touch is sampled before
-    /// this repaint's layout runs, so it uses the previous rectangle — one
-    /// repaint of latency, invisible at these sizes. `None` when the bottom
-    /// screen is not shown, which makes it untouchable, as it should be.
-    pub(crate) bottom_screen: Option<Rect>,
     /// Emulated frames run and the wall-clock window they took, for the
     /// throughput readout.
     pub(crate) fps_frames: u32,

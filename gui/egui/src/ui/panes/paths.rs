@@ -19,7 +19,7 @@ pub(super) fn paths(app: &mut MelonEgui, ui: &mut egui::Ui) {
             ui.label(tr.t(setting.label()));
             let shown =
                 dir.as_ref().map_or_else(|| tr.s(K::BesideRom), |d| d.display().to_string());
-            ui.monospace(shown);
+            ui.add(egui::Label::new(egui::RichText::new(shown).monospace()).truncate());
         });
         ui.horizontal(|ui| {
             if ui.button(tr.t(setting.choose())).clicked() {
@@ -44,20 +44,18 @@ pub(super) fn paths(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.separator();
     ui.heading(app.i18n().t(K::PerInstanceDirs));
     ui.label(app.i18n().t(K::PerInstanceExplained));
-    egui::Grid::new("instance-paths").striped(true).show(ui, |ui| {
-        ui.label("");
-        for kind in ["saves", "states", "cheats"] {
-            ui.label(kind);
-        }
-        ui.end_row();
-        for instance in 1..=config::INSTANCE_COUNT {
-            ui.label(format!("instance{instance}"));
+    for instance in 1..=config::INSTANCE_COUNT {
+        let dir = config::instance_dir(instance);
+        ui.add(
+            egui::Label::new(egui::RichText::new(dir.display().to_string()).monospace()).truncate(),
+        );
+        ui.horizontal_wrapped(|ui| {
             for kind in ["saves", "states", "cheats"] {
-                ui.monospace(config::instance_data_dir(instance, kind).display().to_string());
+                ui.monospace(format!("{kind}/"))
+                    .on_hover_text(dir.join(kind).display().to_string());
             }
-            ui.end_row();
-        }
-    });
+        });
+    }
     if ui.button(app.i18n().t(K::OpenInstancesFolder)).clicked() {
         app.reveal(&config::instances_dir());
     }

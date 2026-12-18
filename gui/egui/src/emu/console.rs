@@ -81,7 +81,7 @@ impl Emu {
     ) -> Result<Self, String> {
         let rom = std::fs::read(rom_path).map_err(|e| format!("cannot read ROM: {e}"))?;
         let save_path = crate::file::settings::Settings::redirect(save_dir, rom_path, "sav");
-        let save = std::fs::read(&save_path).ok();
+        let save = read_save(&save_path)?;
 
         let saves = Arc::new(SaveSink { path: save_path, pending: Mutex::new(None) });
         let stop = Arc::new(Mutex::new(None));
@@ -248,6 +248,25 @@ impl Drop for Emu {
     }
 }
 
+/// A new game has no file yet. A missing directory or an unreadable save
+/// must not silently start a fresh game over the player's progress.
+fn read_save(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            log::info!("loaded save {} ({} bytes)", path.display(), bytes.len());
+            Ok(Some(bytes))
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && path.parent().is_some_and(|dir| dir.as_os_str().is_empty() || dir.is_dir()) =>
+        {
+            log::info!("no existing save at {}", path.display());
+            Ok(None)
+        }
+        Err(e) => Err(format!("cannot read save {}: {e}", path.display())),
+    }
+}
+
 /// Whether a framebuffer (`0x00RRGGBB` per pixel) has anything but black.
 pub fn has_picture(fb: &[u32]) -> bool {
     fb.iter().any(|&px| px & 0x00FF_FFFF != 0)
@@ -258,6 +277,18 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::Emu;
+
+    #[test]
+    fn only_a_missing_file_in_an_existing_save_directory_is_a_new_game() {
+        let dir = scratch("save-read");
+        let missing = dir.join("old-location/game.sav");
+        assert!(super::read_save(&missing).unwrap_err().contains("game.sav"));
+        assert!(super::read_save(&dir).is_err());
+        let path = dir.join("game.sav");
+        assert_eq!(super::read_save(&path).unwrap(), None);
+        std::fs::write(&path, [1, 2, 3]).unwrap();
+        assert_eq!(super::read_save(&path).unwrap(), Some(vec![1, 2, 3]));
+    }
 
     /// Set `MELON_TEST_ROM` to a `.nds` to run these; without it they pass
     /// trivially, since no ROM can be shipped.
@@ -283,6 +314,21 @@ mod tests {
         let dir = scratch("probe");
         let mut emu = Emu::boot_with(rom, Some(&dir), None).unwrap();
         emu.nds.save_memory().len()
+    }
+
+    /// Check a real save on a scratch copy so the original cannot be flushed to.
+    #[test]
+    fn existing_save_reaches_the_cart_intact() {
+        let (Some(rom), Some(source)) = (test_rom(), std::env::var_os("MELON_TEST_SAVE")) else {
+            return;
+        };
+        let dir = scratch("existing-save");
+        let save = std::fs::read(source).unwrap();
+        let path = crate::file::settings::Settings::redirect(Some(&dir), &rom, "sav");
+        std::fs::write(path, &save).unwrap();
+        let mut emu = Emu::boot_with(&rom, Some(&dir), None).unwrap();
+        assert_eq!(emu.nds.save_memory().len(), save.len());
+        assert!(emu.nds.save_memory() == save);
     }
 
     /// A `.sav` where the cart's save belongs must reach the cart.

@@ -230,6 +230,77 @@ fn display_scale(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
 }
 
+/// The View menu's layout controls, together with the per-screen options.
+pub(super) fn screen_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    use crate::ui::view::{Rotation, SCREEN_GAPS, ScreenLayout, ScreenSizing};
+
+    let tr = app.translations.get(&app.language);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr.t(K::ScreenSize));
+        for scale in 1..=4 {
+            if ui.button(format!("{scale}x")).clicked() {
+                app.resize_for_scale(ui.ctx(), scale as f32);
+            }
+        }
+    });
+    let view = &mut app.view;
+    egui::Grid::new("screen-layout").show(ui, |ui| {
+        ui.label(tr.t(K::ScreenLayout));
+        egui::ComboBox::from_id_salt("layout").selected_text(view.layout.label(tr)).show_ui(
+            ui,
+            |ui| {
+                for layout in ScreenLayout::ALL {
+                    ui.selectable_value(&mut view.layout, layout, layout.label(tr));
+                }
+            },
+        );
+        ui.end_row();
+        ui.label(tr.t(K::ScreenSizing));
+        egui::ComboBox::from_id_salt("sizing").selected_text(view.sizing.label(tr)).show_ui(
+            ui,
+            |ui| {
+                for sizing in ScreenSizing::ALL {
+                    ui.selectable_value(&mut view.sizing, sizing, sizing.label(tr));
+                }
+            },
+        );
+        ui.end_row();
+        ui.label(tr.t(K::ScreenRotation));
+        egui::ComboBox::from_id_salt("rotation")
+            .selected_text(format!("{}°", view.rotation.degrees()))
+            .show_ui(ui, |ui| {
+                for rotation in Rotation::ALL {
+                    ui.selectable_value(
+                        &mut view.rotation,
+                        rotation,
+                        format!("{}°", rotation.degrees()),
+                    );
+                }
+            });
+        ui.end_row();
+        ui.label(tr.t(K::ScreenGap));
+        egui::ComboBox::from_id_salt("gap").selected_text(format!("{} px", view.gap)).show_ui(
+            ui,
+            |ui| {
+                for gap in SCREEN_GAPS {
+                    ui.selectable_value(&mut view.gap, gap, format!("{gap} px"));
+                }
+            },
+        );
+        ui.end_row();
+    });
+    ui.checkbox(&mut view.swap, tr.t(K::SwapScreens));
+    ui.checkbox(&mut view.integer_scaling, tr.t(K::IntegerScaling));
+    ui.checkbox(&mut view.show_osd, tr.t(K::ShowOsd));
+    ui.checkbox(&mut view.show_fps, tr.t(K::ShowFps));
+    ui.separator();
+    display_scale(app, ui);
+    ui.separator();
+    aspect_ratio(app, ui);
+    ui.separator();
+    display(app, ui);
+}
+
 /// VSync and screen filtering.
 fn display(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);

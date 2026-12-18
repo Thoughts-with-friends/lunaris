@@ -52,6 +52,8 @@ i18n_keys! {
     PageEmulation => "Emulation",
     PageGeneral => "General",
     PageGraphics => "Graphics",
+    PageScreens => "Screens",
+    PageNetwork => "Network",
     PageAudio => "Audio",
     PageControls => "Controls",
     PageInterface => "Interface",
