@@ -119,7 +119,8 @@ impl MelonEgui {
         }
         // Seat `id - 1`: the first console has seat 0.
         let seat = self.airwaves.client(usize::try_from(id.saturating_sub(1)).unwrap_or(1));
-        let guest = crate::guest::Guest::spawn(cart, seat, start_frame, stream);
+        let clock = self.emu.as_ref().map(crate::app::Console::frame_clock);
+        let guest = crate::guest::Guest::spawn(cart, seat, start_frame, stream, clock);
         if let Some(instance) = self.instance_mut(id) {
             instance.fps_window = (start_frame, Instant::now());
             instance.screens =

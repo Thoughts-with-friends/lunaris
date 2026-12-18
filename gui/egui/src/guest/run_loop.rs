@@ -11,7 +11,9 @@
 //!   1. perform queued menu commands      (orders.rs)
 //!   2. paused?        → sleep 4 ms, retry
 //!   3. frame step owed → run those frames now
-//!   4. otherwise run as many frames as the wall clock has earned (max 4)
+//!   4. otherwise keep level with the first console's frame count (one
+//!      frame ahead at most), or — with no first console to follow — run as
+//!      many frames as the wall clock has earned (max 4)
 //!      - input: the UI's sample, or (Remote Desktop) the remote player's,
 //!        re-read before every frame
 //!   5. publish the picture, drain/stream the audio, flush the save each 1 s
@@ -25,6 +27,9 @@ pub(crate) struct RunConfig<'a> {
     pub(crate) mp: Client,
     pub(crate) start_frame: u32,
     pub(crate) host_frame: Arc<AtomicU32>,
+    /// Whether `host_frame` is the first console's live count, to keep level
+    /// with, rather than a start value.
+    pub(crate) follow: bool,
     /// Present in Remote Desktop mode; see [`Guest::spawn`].
     pub(crate) stream: Option<Arc<RemoteHost>>,
     pub(crate) shared: &'a Shared,
@@ -32,7 +37,7 @@ pub(crate) struct RunConfig<'a> {
 
 /// The thread body.
 pub(crate) fn run(config: RunConfig) {
-    let RunConfig { cart, mp, start_frame, host_frame, stream, shared } = config;
+    let RunConfig { cart, mp, start_frame, host_frame, follow, stream, shared } = config;
     let stream = stream.as_deref();
 
     let mut emu = match cart.boot(mp) {
@@ -99,7 +104,24 @@ pub(crate) fn run(config: RunConfig) {
             continue;
         }
 
-        let due = frames_due(&mut next, frame_time);
+        let behind = if follow {
+            frames_behind(emu.nds.frame_count(), host_frame.load(Ordering::Acquire))
+        } else {
+            None
+        };
+        let due = match behind {
+            Some(behind) => {
+                // The wall clock is the first console's business; this one's
+                // stays current only for the day it stops following.
+                next = Instant::now();
+                behind.min(MAX_CATCH_UP)
+            }
+            None => frames_due(&mut next, frame_time),
+        };
+        if due == 0 && behind.is_some() {
+            std::thread::sleep(FOLLOW_NAP);
+            continue;
+        }
         if due == 0 {
             // Ahead of the clock: wait rather than spin. Staying level with
             // the first console in *wall* time is what lets a wireless round's
@@ -151,6 +173,33 @@ fn frames_due(next: &mut Instant, frame_time: Duration) -> u32 {
     }
     due
 }
+
+/// How many frames this console is behind the first, counting the frame the
+/// first is running now as one it may run alongside; `None` when the two are
+/// too far apart to be following each other (a reset, a state load), in which
+/// case the wall clock paces it until they meet again.
+///
+/// Keeping level by frames rather than each by its own clock is what keeps the
+/// wireless clocks together: both start from the frame count, and a console
+/// that dropped the frames a stall owed would fall further behind its host's
+/// packets with every stall — seconds behind, after a while, and a client
+/// acts on its host's packets only once its own clock reaches theirs.
+fn frames_behind(mine: u32, host: u32) -> Option<u32> {
+    let ahead_of_host = mine.wrapping_sub(host).cast_signed();
+    if ahead_of_host.unsigned_abs() > RESYNC_FRAMES {
+        return None;
+    }
+    // The host's count is of finished frames, and it may be blocked inside the
+    // next one waiting for this console's reply: that frame is owed too.
+    Some(u32::try_from(1i32.saturating_sub(ahead_of_host)).unwrap_or(0))
+}
+
+/// How far apart, in frames, two consoles may be and still be following each
+/// other.
+const RESYNC_FRAMES: u32 = 120;
+
+/// How long to wait for the first console to finish its frame.
+const FOLLOW_NAP: Duration = Duration::from_micros(500);
 
 /// Read this console's own `.mch` (instance `instance`'s) and install its
 /// codes.
@@ -266,3 +315,23 @@ const FRAME_RATE: f64 = crate::emu::FRAME_RATE;
 
 /// The most frames one pass runs to catch up with the clock.
 const MAX_CATCH_UP: u32 = 4;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follower_runs_up_to_the_frame_its_host_is_on() {
+        assert_eq!(frames_behind(10, 10), Some(1), "the host's current frame");
+        assert_eq!(frames_behind(11, 10), Some(0), "level with it: wait");
+        assert_eq!(frames_behind(12, 10), Some(0), "ahead: wait");
+        assert_eq!(frames_behind(7, 10), Some(4), "behind: catch up");
+        assert_eq!(frames_behind(u32::MAX, 2), Some(4), "across the wrap");
+    }
+
+    #[test]
+    fn consoles_far_apart_stop_following() {
+        assert_eq!(frames_behind(0, 5000), None, "the host was not reset with it");
+        assert_eq!(frames_behind(5000, 0), None, "the host was reset");
+    }
+}

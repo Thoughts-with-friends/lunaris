@@ -18,17 +18,22 @@ pub struct Guest {
     pub(crate) paused: Arc<AtomicBool>,
     /// Frames run, readable without taking the output lock.
     pub(crate) frames: Arc<AtomicU32>,
-    host_frame: Arc<AtomicU32>,
     pub(crate) handle: Option<JoinHandle<()>>,
 }
 
 impl Guest {
     /// Start the second console on its own thread.
+    ///
+    /// `host_frame` is the first console's frame count as its own thread
+    /// publishes it ([`crate::app::Console::frame_clock`]): given, this
+    /// console keeps level with it frame for frame (see `run_loop.rs`); `None`
+    /// paces it by the wall clock alone.
     pub fn spawn(
         cart: Cart,
         mp: Client,
         start_frame: u32,
         stream: Option<Arc<RemoteHost>>,
+        host_frame: Option<Arc<AtomicU32>>,
     ) -> Self {
         let input = Arc::new(Mutex::new(Input::default()));
         let output = Arc::new(Mutex::new(Output::default()));
@@ -36,7 +41,8 @@ impl Guest {
         let quit = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU32::new(start_frame));
-        let host_frame = Arc::new(AtomicU32::new(start_frame));
+        let follow = host_frame.is_some();
+        let host_frame = host_frame.unwrap_or_else(|| Arc::new(AtomicU32::new(start_frame)));
 
         let rom = cart.rom.clone();
         let handle = {
@@ -57,6 +63,7 @@ impl Guest {
                         mp,
                         start_frame,
                         host_frame,
+                        follow,
                         stream,
                         shared: &Shared { input, output, commands, quit, paused, frames },
                     });
@@ -64,11 +71,7 @@ impl Guest {
                 .ok()
         };
 
-        Self { rom, input, output, commands, quit, paused, frames, host_frame, handle }
-    }
-
-    pub(crate) fn set_host_frame(&self, frame: u32) {
-        self.host_frame.store(frame, Ordering::Relaxed);
+        Self { rom, input, output, commands, quit, paused, frames, handle }
     }
 
     /// Queue a menu command for the console's thread. The result arrives later

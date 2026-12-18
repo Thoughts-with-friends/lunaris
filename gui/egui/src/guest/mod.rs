@@ -121,7 +121,7 @@ mod tests {
             cheats_enabled: false,
             instance: 2,
         };
-        let guest = Guest::spawn(cart.clone(), air.client(1), 0, None);
+        let guest = Guest::spawn(cart.clone(), air.client(1), 0, None, None);
         guest.set_paused(true);
         let before = tmp.path().join("before.sav");
         let after = tmp.path().join("after.sav");

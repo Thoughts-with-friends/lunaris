@@ -181,6 +181,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
         air.client(1),
         0,
         Some(host.clone()),
+        None,
     );
     let mut client = Sync::default();
     client.connect(addr, vec![]);

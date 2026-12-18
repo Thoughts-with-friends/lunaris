@@ -330,17 +330,15 @@ impl MelonEgui {
         }
         ui.separator();
         ui.strong(tr.t(K::InternalResolution));
-        // A resolution above 1x moves the software renderer to OpenGL, which
-        // is the only way to have one.
-        ui.add_enabled_ui(gl_ok, |ui| {
+        // As melonDS: the software renderer draws at 1x only, so the choice is
+        // offered under an OpenGL renderer and never switches renderer itself.
+        let scalable = gl_ok && self.video.renderer.is_gl();
+        ui.add_enabled_ui(scalable, |ui| {
             egui::Grid::new("status-internal-resolution").num_columns(4).show(ui, |ui| {
-                let current = if self.video.renderer.is_gl() { self.video.scale() } else { 1 };
+                let current = if scalable { self.video.scale() } else { 1 };
                 for scale in 1..=MAX_INTERNAL_SCALE {
                     if ui.selectable_label(current == scale, format!("{scale}x")).clicked() {
                         self.video.internal_scale = scale;
-                        if !self.video.renderer.is_gl() && scale > 1 {
-                            self.video.renderer = Renderer::OpenGl;
-                        }
                         changed = true;
                     }
                     if scale % 4 == 0 {
@@ -349,6 +347,9 @@ impl MelonEgui {
                 }
             });
         });
+        if gl_ok && !scalable {
+            ui.label(tr.t(K::SelectGlForResolution));
+        }
         changed
     }
 

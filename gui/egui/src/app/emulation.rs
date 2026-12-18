@@ -64,16 +64,10 @@ impl MelonEgui {
         self.drive_console(threaded, unfocused, keys, touch);
         self.apply_core_settings();
 
-        // The other consoles run on threads of their own; their input is
+        // The other consoles run on threads of their own, keeping level with
+        // this one's frame count (`Console::frame_clock`); their input is
         // handed to them while their windows are drawn (`guest_view`).
-        // Read only when there is someone to tell: it waits for the frame the
-        // console's thread is on.
-        let host_frame =
-            if self.has_guest() { self.with_emu(|emu| emu.nds.frame_count()) } else { None };
         for guest in self.guests() {
-            if let Some(host_frame) = host_frame {
-                guest.set_host_frame(host_frame);
-            }
             guest.set_paused(self.paused || unfocused);
         }
 
@@ -254,6 +248,9 @@ impl MelonEgui {
         }) else {
             return (0, false);
         };
+        if let Some(console) = &self.emu {
+            console.publish_frame();
+        }
 
         self.collect_guest_notes();
         let stopped = stop_note.is_some();

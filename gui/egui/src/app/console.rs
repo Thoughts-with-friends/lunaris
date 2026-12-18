@@ -93,6 +93,9 @@ struct Link {
     /// Why the console stopped, once; the thread runs nothing until it is read.
     stop: Mutex<Option<String>>,
     halted: AtomicBool,
+    /// The console's frame count after its last frame, for the other
+    /// instances to keep level with.
+    clock: Arc<AtomicU32>,
     /// How many UI-thread callers are waiting for the console.
     ui_waiting: AtomicU32,
     quit: AtomicBool,
@@ -112,10 +115,11 @@ pub(crate) struct Console {
 impl Console {
     /// Start the thread for a booted console. It runs nothing until
     /// [`Self::set_control`] says so.
-    pub(crate) fn spawn(emu: Emu) -> Self {
+    pub(crate) fn spawn(mut emu: Emu) -> Self {
         let cart = CartStatus::of(&emu);
-        let emu = Arc::new(Mutex::new(emu));
         let link = Arc::new(Link::default());
+        link.clock.store(emu.nds.frame_count(), Ordering::Release);
+        let emu = Arc::new(Mutex::new(emu));
         let thread = {
             let (emu, link) = (Arc::clone(&emu), Arc::clone(&link));
             std::thread::Builder::new()
@@ -132,6 +136,18 @@ impl Console {
         let emu = self.emu.lock().unwrap_or_else(PoisonError::into_inner);
         self.link.ui_waiting.fetch_sub(1, Ordering::AcqRel);
         emu
+    }
+
+    /// The console's frame count, kept current by whoever runs its frames.
+    /// The other instances follow it (see `guest/run_loop.rs`).
+    pub(crate) fn frame_clock(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.link.clock)
+    }
+
+    /// Publish the frame count after frames ran on the UI thread.
+    pub(crate) fn publish_frame(&self) {
+        let frame = self.lock().nds.frame_count();
+        self.link.clock.store(frame, Ordering::Release);
     }
 
     /// Hand down this repaint's decisions.
@@ -272,6 +288,7 @@ fn run_one(emu: &Mutex<Emu>, link: &Link) -> bool {
     guard.set_input(control.keys, control.touch);
     guard.nds.set_mic_static(control.mic_static);
     let result = guard.run_frame_checked();
+    link.clock.store(guard.nds.frame_count(), Ordering::Release);
     let samples = guard.drain_audio(usize::MAX);
     drop(guard);
 
@@ -375,6 +392,46 @@ mod tests {
         assert_eq!(console.take_frames(), 1, "one frame step");
         assert!(!console.stepping());
         drop(console);
+    }
+
+    /// A second console following the first stays within a frame or two of
+    /// it, rather than drifting by each one's own clock.
+    #[test]
+    #[ignore = "needs the ROMs in test_roms.json"]
+    fn a_second_console_keeps_level_with_the_first() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test_roms.json");
+        let text = std::fs::read_to_string(&root).expect("copy test_roms.example.json");
+        let roms: std::collections::BTreeMap<String, String> =
+            serde_json::from_str(&text).expect("a flat object of paths");
+        let rom = std::path::PathBuf::from(roms.values().next().expect("at least one ROM"));
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("1"), tmp.path().join("2"));
+        std::fs::create_dir_all(&one).unwrap();
+        std::fs::create_dir_all(&two).unwrap();
+        let air = crate::mp::Airwaves::new();
+        let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One").unwrap();
+        let console = Console::spawn(emu);
+        let cart = crate::guest::Cart {
+            rom,
+            save_dir: two.clone(),
+            state_dir: two,
+            username: "Two".to_owned(),
+            cheats_enabled: false,
+            instance: 2,
+        };
+        let guest =
+            crate::guest::Guest::spawn(cart, air.client(1), 0, None, Some(console.frame_clock()));
+        console.set_control(control());
+        // The second one boots on its own thread, then catches up.
+        std::thread::sleep(Duration::from_secs(1));
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(500));
+            let host = console.frame_clock().load(Ordering::Acquire);
+            let second = guest.frame_count();
+            assert!(host.abs_diff(second) <= 5, "first {host}, second {second}");
+        }
+        assert!(console.frame_clock().load(Ordering::Acquire) > 150);
+        drop(guest);
     }
 
     #[test]
