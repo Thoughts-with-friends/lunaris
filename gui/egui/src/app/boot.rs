@@ -35,6 +35,9 @@ impl MelonEgui {
             // `report_translation_problems` says why.
             translations: crate::i18n::Translations::load(),
             language: settings.language,
+            active_instance: 1,
+            follow_main_language: settings.follow_main_language,
+            username: settings.username,
             textures: None,
             paused: false,
             step_pending: false,
@@ -89,6 +92,8 @@ impl MelonEgui {
             second_window: false,
             airwaves: Airwaves::new(),
             guest: None,
+            guest_generation: 0,
+            guest_cheats: Default::default(),
             lan_pending: None,
             lan_rom: None,
             lan: None,
@@ -98,6 +103,7 @@ impl MelonEgui {
             mode: Mode::Local,
             remote_host: None,
             remote_client: None,
+            save_sync: Default::default(),
             remote_pending: None,
             remote_cancel: None,
             remote_pending_host: false,
@@ -205,7 +211,7 @@ impl MelonEgui {
 
     /// Collect everything worth remembering and write it out.
     pub(crate) fn persist(&self) {
-        self.settings().save();
+        self.settings().save_for(self.active_instance);
 
         // The translation templates are written at startup instead — see
         // `crate::file::settings::ensure_instance_layout`. A front end killed by the
@@ -233,6 +239,8 @@ impl MelonEgui {
             dark_theme: self.dark_theme,
             window_opacity: self.window_opacity,
             language: self.language.clone(),
+            follow_main_language: self.follow_main_language,
+            username: self.username.clone(),
             // Remembered so a VPN address, which nobody has memorised, is typed
             // once rather than once per session.
             lan_host_address: self.lan_guest_address.clone(),
@@ -247,6 +255,9 @@ impl MelonEgui {
 
     /// Apply persisted settings to the currently active UI runtime.
     pub(crate) fn apply_runtime_settings(&mut self, settings: &Settings, instance: u32) {
+        self.active_instance = instance;
+        self.username.clone_from(&settings.username);
+        self.follow_main_language = settings.follow_main_language;
         self.view = settings.view;
         self.video = VideoOptions { render: true, ..settings.video };
         self.limit_framerate = settings.limit_framerate;
@@ -273,7 +284,9 @@ impl MelonEgui {
         self.lan_max_players = settings.lan_max_players;
         self.remote_tuning = settings.remote;
         self.bindings = settings.bindings.clone();
-        self.set_language(&settings.language);
+        if instance == 1 || !settings.follow_main_language {
+            self.set_language(&settings.language);
+        }
         if let Ok(audio) = &mut self.audio {
             audio.volume = settings.volume;
         }

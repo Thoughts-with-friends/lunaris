@@ -4,6 +4,7 @@ use super::*;
 
 /// A handle to the second console.
 pub struct Guest {
+    pub(crate) rom: PathBuf,
     pub(crate) input: Arc<Mutex<Input>>,
     pub(crate) output: Arc<Mutex<Output>>,
     /// Menu commands waiting to be performed between frames. A queue rather
@@ -17,30 +18,14 @@ pub struct Guest {
     pub(crate) paused: Arc<AtomicBool>,
     /// Frames run, readable without taking the output lock.
     pub(crate) frames: Arc<AtomicU32>,
+    host_frame: Arc<AtomicU32>,
     pub(crate) handle: Option<JoinHandle<()>>,
 }
 
 impl Guest {
-    /// Boot `rom` as console `instance_id` on `mp`, on a thread of its own.
-    ///
-    /// Returns at once; a boot failure arrives later through
-    /// [`Self::take_note`].
-    ///
-    /// * `start_frame` — the frame count to start at. It is the wifi clock's
-    ///   epoch, so it must match the console being joined.
-    /// * `stream` — Remote Desktop only: this console's picture and sound go
-    ///   out over it and its controls come back from it ([`::remote`]).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each is a distinct decision the caller makes once, at boot; \
-                  gathering them into a struct would only move the same list"
-    )]
+    /// Start the second console on its own thread.
     pub fn spawn(
-        rom: &Path,
-        save_dir: Option<PathBuf>,
-        state_dir: Option<PathBuf>,
-        cheat_dir: Option<PathBuf>,
-        instance_id: u32,
+        cart: Cart,
         mp: Client,
         start_frame: u32,
         stream: Option<Arc<RemoteHost>>,
@@ -51,10 +36,11 @@ impl Guest {
         let quit = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU32::new(start_frame));
+        let host_frame = Arc::new(AtomicU32::new(start_frame));
 
+        let rom = cart.rom.clone();
         let handle = {
-            let (rom, input, output, commands, quit, paused, frames) = (
-                rom.to_path_buf(),
+            let (input, output, commands, quit, paused, frames) = (
                 Arc::clone(&input),
                 Arc::clone(&output),
                 Arc::clone(&commands),
@@ -62,17 +48,15 @@ impl Guest {
                 Arc::clone(&paused),
                 Arc::clone(&frames),
             );
+            let host_frame = host_frame.clone();
             std::thread::Builder::new()
                 .name("lunaris-instance2".to_owned())
                 .spawn(move || {
                     run(RunConfig {
-                        rom: &rom,
-                        save_dir,
-                        state_dir,
-                        cheat_dir,
-                        instance_id,
+                        cart,
                         mp,
                         start_frame,
+                        host_frame,
                         stream,
                         shared: &Shared { input, output, commands, quit, paused, frames },
                     });
@@ -80,7 +64,11 @@ impl Guest {
                 .ok()
         };
 
-        Self { input, output, commands, quit, paused, frames, handle }
+        Self { rom, input, output, commands, quit, paused, frames, host_frame, handle }
+    }
+
+    pub(crate) fn set_host_frame(&self, frame: u32) {
+        self.host_frame.store(frame, Ordering::Relaxed);
     }
 
     /// Queue a menu command for the console's thread. The result arrives later
@@ -148,6 +136,8 @@ pub(crate) struct Input {
 /// What the console hands up.
 #[derive(Default)]
 pub(crate) struct Output {
+    pub(crate) opened: Option<PathBuf>,
+    pub(crate) switch: RomSwitch,
     /// The newest picture, `[top, bottom]`. `None` until the first frame.
     pub(crate) screens: Option<[Screen; 2]>,
     /// Frames run, for the stop report.

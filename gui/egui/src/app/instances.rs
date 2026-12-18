@@ -2,9 +2,7 @@
 //!
 //! # Launch ([`MelonEgui::launch_instance`])
 //!
-//! 1. Give it its own save directory, `instance2/saves`, seeded with a copy of
-//!    the first console's save (two consoles are two carts; one shared `.sav`
-//!    would be overwritten by whichever wrote last).
+//! 1. Use only the second console's save directory, or a private remote session.
 //! 2. Start it at the first console's frame count — the wifi clock's epoch —
 //!    so the two read each other's traffic as current.
 //! 3. Spawn it on its own thread ([`crate::guest::Guest::spawn`]), on seat 1
@@ -24,28 +22,61 @@ impl MelonEgui {
 
     /// Close the second console, if one is open.
     pub(crate) fn close_guest(&mut self) {
+        self.guest_generation = self.guest_generation.wrapping_add(1);
         self.guest = None;
         self.guest_textures = None;
         self.guest_touch = None;
     }
 
-    /// The second console's save directory, seeded with the first console's
-    /// save. `None` (share the first one's) if the directory cannot be made.
-    pub(crate) fn guest_save_dir(&mut self, rom: &Path) -> Option<PathBuf> {
-        let host_save = Settings::redirect(self.save_dir.as_ref(), rom, "sav");
-        let dir = crate::file::settings::instance_data_dir(2, "saves");
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.post_warn(self.i18n().f(K::GuestSaveDirFailed, &[&dir.display(), &e]));
-            return None;
+    fn guest_cart(&self, rom: &Path) -> Result<crate::guest::Cart, String> {
+        use crate::file::settings::instance_data_dir;
+        let profile = &self.instance2_settings;
+        let remote = self.remote_host.is_some();
+        let (save_dir, state_dir) = if remote {
+            let dir = crate::remote_save::session_dir().map_err(|e| e.to_string())?;
+            (dir.clone(), dir)
+        } else {
+            let save = profile.save_dir.clone().unwrap_or_else(|| instance_data_dir(2, "saves"));
+            let state = profile.state_dir.clone().unwrap_or_else(|| instance_data_dir(2, "states"));
+            for (dir, first) in [(&save, self.save_dir.as_ref()), (&state, self.state_dir.as_ref())]
+            {
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| self.i18n().f(K::GuestSaveDirFailed, &[&dir.display(), &e]))?;
+                let first = first.map(PathBuf::as_path).or_else(|| rom.parent());
+                if let Some(first) = first
+                    && (first == dir
+                        || first
+                            .canonicalize()
+                            .is_ok_and(|p| dir.canonicalize().is_ok_and(|d| d == p)))
+                {
+                    return Err(self.i18n().f(K::GuestDirectoryConflict, &[&dir.display()]));
+                }
+            }
+            (save, state)
+        };
+        Ok(crate::guest::Cart {
+            rom: rom.to_owned(),
+            save_dir,
+            state_dir,
+            username: profile.username.clone(),
+            cheats_enabled: !remote && profile.cheats_enabled,
+        })
+    }
+
+    pub(crate) fn open_guest_rom(&mut self, rom: &Path) {
+        if self.guest.is_none() {
+            return;
         }
-        let guest_save = Settings::redirect(Some(&dir), rom, "sav");
-        if !guest_save.exists()
-            && host_save.exists()
-            && let Err(e) = std::fs::copy(&host_save, &guest_save)
-        {
-            self.post_error(self.i18n().f(K::GuestSaveSeedFailed, &[&guest_save.display(), &e]));
+        match self.guest_cart(rom) {
+            Ok(cart) if self.remote_host.is_some() => {
+                self.set_rom_switch(crate::guest::RomSwitch::Selected(cart))
+            }
+            Ok(cart) => self.command_guest(crate::guest::Command::OpenRom(cart)),
+            Err(e) => {
+                self.set_rom_switch(crate::guest::RomSwitch::Declined);
+                self.post_error(e);
+            }
         }
-        Some(dir)
     }
 
     /// Open a second console on the same cart and airwaves — or close it if
@@ -58,22 +89,25 @@ impl MelonEgui {
         let Some(rom) = self.emu.as_ref().map(|emu| emu.rom_path.clone()) else {
             return self.post_warn(self.i18n().s(K::LoadCartFirst));
         };
-        let save_dir = self.guest_save_dir(&rom);
+        let cart = match self.guest_cart(&rom) {
+            Ok(cart) => cart,
+            Err(e) => {
+                if self.remote_host.is_some() {
+                    self.end_remote();
+                }
+                return self.post_error(e);
+            }
+        };
         // melonDS starts a wifi clock at `frames * 16716`, so a console booted
         // mid-session must start from the first console's frame count.
         let start_frame = self.emu.as_mut().map_or(0, |host| host.nds.frame_count());
         let stream = self.remote_host.clone();
         let streamed = stream.is_some();
-        self.guest = Some(crate::guest::Guest::spawn(
-            &rom,
-            save_dir,
-            Some(crate::file::settings::instance_data_dir(2, "states")),
-            Some(crate::file::settings::instance_data_dir(2, "cheats")),
-            1,
-            self.airwaves.client(1),
-            start_frame,
-            stream,
-        ));
+        if !streamed {
+            self.load_guest_cheats(&rom);
+        }
+        self.guest =
+            Some(crate::guest::Guest::spawn(cart, self.airwaves.client(1), start_frame, stream));
         let said = if streamed { K::SecondConsoleStreamed } else { K::SecondConsoleLaunched };
         self.post(self.i18n().s(said));
     }

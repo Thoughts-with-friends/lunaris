@@ -86,14 +86,55 @@ cargo install-bin ./lunaris --release
 
 ### Multiplayer
 
-Host User:
-1. Run the lunaris.exe.
-2. The host launches the ROM, then clicks System > Remote Desktop > Host Remote Desktop game.
+#### Two consoles on this PC
 
-Client User:
-1. Run the lunaris.exe.
-2. Config -> WiFi Settings: Select the WiFi network you want to connect to (VPN is also supported).
-3. The client clicks System > Remote Desktop > Join Remote Desktop game to connect.
+Launch the second console from **Multiplayer**, then use **File → Open ROM**
+in its own window to choose a different game. Both consoles stay on the same
+local wireless link. Each reads its own saves, states and cheats. A missing
+save starts a new game. Existing files, including copies made by previous
+versions, are left in place.
+
+**Settings → General** lets you edit both DS usernames and the LAN player name.
+Reset the corresponding console to apply a DS username. The second window
+follows the first window's language until you choose a different language in
+its **Interface** settings.
+
+#### Remote Desktop
+
+Use the same build on both PCs. Allow **TCP and UDP** on the configured Remote
+Desktop port between the two machines. TCP carries encrypted save data. The
+video, sound and controls still use UDP. Use a private network or VPN.
+
+1. On the host, open the ROM and select **Multiplayer → Remote Desktop → Host Remote Desktop game**.
+2. On the client, set the host address in **Settings → Network**, then select
+   **Multiplayer → Remote Desktop → Join Remote Desktop game**.
+3. Choose an existing remote save, a matching local game from Recent, a file,
+   or a new game. Trust the host only if you want it to receive saves on future
+   connections. The host runs the game and can read the save you send.
+4. Use **File → Import savefile** to restart the streamed console with a file
+   from the client. **Export savefile** writes a raw copy to the client.
+   Neither action changes the host's first console.
+5. To play a different game, select **File → Request a ROM change** on the client.
+   A prompt appears at the bottom of the host's first window. The host can
+   decline or open a local file picker. After selection, the client saves the
+   previous game and selects a save for the new ROM on the same connection.
+   The client cannot browse the host's files.
+
+### Remote saves
+
+The client stores `save.sav`, `metadata.json` and `backups/` under
+`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/`. Save changes
+are checked every two seconds and synced after two matching snapshots. Wait
+for the game to finish saving before disconnecting. A normal disconnect takes
+a final snapshot. **Settings → Network → Remote save data** controls syncing,
+backup retention (five by default), restore and trusted hosts.
+
+Automatic import requires a trusted host, a matching ROM and an intact,
+cleanly synced save. After an interruption, reconnect to the same host to
+check for a recovery copy in `instances/instance2/remote/sessions/`.
+Keep each PC's `instances/instance1/remote/identity.key` private and stable.
+Sharing this file also shares that PC's identity. Losing it can prevent
+recovery of an interrupted session. An exported save can be imported manually.
 
 <p align="center">
   <img src="./docs/img/multiplay.png" alt="Multiplay Settings" width="300"/>

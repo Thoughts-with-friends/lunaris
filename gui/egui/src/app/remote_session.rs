@@ -56,7 +56,8 @@ impl MelonEgui {
         let name = if host { "melon-egui-remote-host" } else { "melon-egui-remote-client" };
         let spawned = worker::spawn(name, move || {
             let session = if host {
-                ::remote::RemoteHost::accept(addr, tuning, &flag)
+                crate::remote_save::identity()
+                    .and_then(|key| ::remote::RemoteHost::accept_with_key(addr, tuning, &flag, key))
                     .map(|host| RemoteSession::Host(Box::new(host)))
             } else {
                 // Any local port: the host answers wherever the hello came from.
@@ -86,6 +87,7 @@ impl MelonEgui {
     /// Sample the live session's numbers, finish a session the worker
     /// established, and refresh the readiness line.
     pub(crate) fn poll_remote(&mut self) {
+        self.poll_save_sync();
         // Every repaint, so the pane and the menu read one consistent set.
         self.remote_stats = match (&self.remote_host, &self.remote_client) {
             (Some(host), _) => Some(host.stats()),
@@ -183,6 +185,12 @@ impl MelonEgui {
         self.textures = None;
         let remote = client.remote_addr();
         let local = client.local_addr().map_or_else(|_| "?".to_owned(), |addr| addr.to_string());
+        let candidates = self
+            .recents
+            .iter()
+            .map(|rom| (rom.clone(), Settings::redirect(self.save_dir.as_ref(), rom, "sav")))
+            .collect();
+        self.save_sync.connect(remote, candidates);
         self.remote_client = Some(client);
         self.mode = Mode::RemoteClient;
         self.paused = false;
@@ -195,6 +203,14 @@ impl MelonEgui {
     /// End the session — or abandon one still being established — and go
     /// back to being an ordinary window.
     pub(crate) fn stop_remote(&mut self) {
+        if self.begin_final_sync() {
+            return;
+        }
+        self.end_remote();
+    }
+
+    pub(crate) fn end_remote(&mut self) {
+        self.save_sync.reset();
         if let Some(cancel) = self.remote_cancel.take() {
             // The worker notices within one read timeout, and its result goes
             // nowhere: the receiver is dropped here.

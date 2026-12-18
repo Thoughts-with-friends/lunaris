@@ -101,6 +101,20 @@ fn runs_frames_on_another_thread() {
 }
 
 #[test]
+fn each_console_boots_with_its_own_firmware_name() {
+    let (mut first, _) = console(0);
+    let (mut second, _) = console(1);
+    first.set_username("あか");
+    second.set_username("Blue");
+    first.boot();
+    second.boot();
+    assert_eq!(first.read16(0x027F_FC86), 0x3042);
+    assert_eq!(first.read16(0x027F_FC9A), 2);
+    assert_eq!(second.read16(0x027F_FC86), u16::from(b'B'));
+    assert_eq!(second.read16(0x027F_FC9A), 4);
+}
+
+#[test]
 fn keys_are_active_high() {
     let (mut nds, _) = console(0);
     nds.set_keys(keys::A | keys::Y);

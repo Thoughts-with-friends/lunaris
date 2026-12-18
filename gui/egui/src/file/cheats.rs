@@ -12,6 +12,31 @@
 
 use crate::app::*;
 
+#[derive(Default)]
+pub(crate) struct GuestCheats {
+    list: Vec<Cheat>,
+    selected: Option<usize>,
+    editor: crate::ui::panes::CheatEditor,
+    applied: Option<(bool, Vec<Cheat>)>,
+}
+
+impl MelonEgui {
+    pub(crate) fn swap_guest_cheats(&mut self) {
+        let guest = &mut self.guest_cheats;
+        std::mem::swap(&mut self.cheats, &mut guest.list);
+        std::mem::swap(&mut self.cheat_selected, &mut guest.selected);
+        std::mem::swap(&mut self.cheat_editor, &mut guest.editor);
+        std::mem::swap(&mut self.applied_cheats, &mut guest.applied);
+    }
+
+    pub(crate) fn load_guest_cheats(&mut self, rom: &Path) {
+        let dir = crate::file::settings::instance_data_dir(2, "cheats");
+        let path = Settings::redirect(Some(&dir), rom, "mch");
+        self.guest_cheats =
+            GuestCheats { list: mch::load(&path).unwrap_or_default(), ..Default::default() };
+    }
+}
+
 impl MelonEgui {
     /// Where a cart's codes live: `instance1/cheats/<rom name>.mch`.
     pub fn cheat_path(rom: &Path) -> PathBuf {
@@ -23,6 +48,13 @@ impl MelonEgui {
 
     /// The path the running cart's codes are read from and written to.
     pub fn cheat_file(&self) -> Option<PathBuf> {
+        if self.active_instance == 2 {
+            let dir = crate::file::settings::instance_data_dir(2, "cheats");
+            return self
+                .guest
+                .as_ref()
+                .map(|guest| Settings::redirect(Some(&dir), &guest.rom, "mch"));
+        }
         self.emu.as_ref().map(|emu| Self::cheat_path(&emu.rom_path))
     }
 
@@ -182,13 +214,12 @@ impl MelonEgui {
         } else {
             Vec::new()
         };
-        emu.nds.set_cheats(&installed);
-        // The second console is a second cart, and a cheat that is on for one
-        // player and off for the other desynchronises a linked game outright.
-        // Its own `.mch` was read when it booted; this is the master switch and
-        // any code edited since, which have to reach both.
-        if let Some(guest) = &self.guest {
-            guest.send(crate::guest::Command::SetCheats(installed.clone()));
+        if self.active_instance == 2 {
+            if let Some(guest) = &self.guest {
+                guest.send(crate::guest::Command::SetCheats(guest.rom.clone(), installed));
+            }
+        } else {
+            emu.nds.set_cheats(&installed);
         }
         self.applied_cheats = Some(wanted);
     }
@@ -196,7 +227,11 @@ impl MelonEgui {
     /// Ask for a `.mch` cheat file to merge into the current cart's list.
     pub fn ask_for_cheat_file(&mut self) {
         self.ask(
-            DialogPurpose::ImportCheats,
+            if self.active_instance == 2 {
+                DialogPurpose::GuestImportCheats
+            } else {
+                DialogPurpose::ImportCheats
+            },
             crate::file::picker::Request::open(self.i18n().s(K::PickOpenCheats))
                 .filter(self.i18n().t(K::FilterCheats), &["mch"])
                 .directory(self.dialog_dir("cheats")),

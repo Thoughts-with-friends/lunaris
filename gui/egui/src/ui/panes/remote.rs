@@ -22,6 +22,7 @@ pub(super) fn remote_desktop(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.heading(app.i18n().t(K::RemoteDesktop));
     ui.small(app.i18n().t(K::RemoteDesktopExplained));
     partner(app, ui);
+    app.save_sync_settings(ui);
 
     if let Some(stats) = app.remote_stats {
         session_stats(app, ui, &stats);

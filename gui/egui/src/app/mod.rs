@@ -97,9 +97,7 @@ pub enum Mode {
     /// No emulation at all: a screen and a pair of speakers for a console
     /// running somewhere else.
     ///
-    /// **Owns nothing.** Saves, savestates, cheats and instance directories all
-    /// belong to the host, which is the whole point — a client that stored
-    /// anything would be a second copy of the save to keep in step.
+    /// The client stores a separate copy of the remote player's cartridge save.
     RemoteClient,
 }
 
@@ -129,6 +127,7 @@ pub(crate) enum RemoteSession {
 pub enum DialogPurpose {
     /// A cart to boot.
     OpenRom,
+    GuestOpenRom(u64),
     /// A `.sav` to write into the cart's backup memory.
     ImportSave,
     /// Where to write the cart's backup memory.
@@ -139,16 +138,19 @@ pub enum DialogPurpose {
     LoadState,
     /// A `.mch` cheat file to merge in.
     ImportCheats,
+    GuestImportCheats,
     /// Which console the answer is for: the second one, for each of the above.
     /// Kept as separate variants rather than a flag so that a missing case is a
     /// compile error rather than a command that quietly drives the wrong
     /// console — which is the bug this whole mechanism exists to prevent.
     GuestImportSave,
     GuestExportSave,
+    RemoteImport(u64),
+    RemoteExport(u64),
     GuestSaveState,
     GuestLoadState,
     /// A directory for one of the Path settings.
-    Directory(crate::ui::panes::PathSetting),
+    Directory(u32, crate::ui::panes::PathSetting),
 }
 
 /// The DS video frame rate. See [`crate::emu::FRAME_RATE`].
@@ -321,6 +323,8 @@ pub struct MelonEgui {
     /// The second console ("Launch new instance"): a separate DS on the same
     /// airwaves, running on a thread of its own — see [`crate::guest`].
     pub(crate) guest: Option<crate::guest::Guest>,
+    pub(crate) guest_generation: u64,
+    pub(crate) guest_cheats: crate::file::cheats::GuestCheats,
     /// A LAN session being established (a client takes up to 5 s).
     pub(crate) lan_pending: Option<Receiver<Result<melon_net::Lan, String>>>,
     pub(crate) lan_rom: Option<PathBuf>,
@@ -340,6 +344,7 @@ pub struct MelonEgui {
     pub(crate) remote_host: Option<std::sync::Arc<::remote::RemoteHost>>,
     /// The Remote Desktop session this window is the client of, if it is one.
     pub(crate) remote_client: Option<::remote::RemoteClient>,
+    pub(crate) save_sync: crate::remote_save::Sync,
     /// A Remote Desktop session being established off the UI thread.
     pub(crate) remote_pending: Option<Receiver<Result<RemoteSession, String>>>,
     /// Set to abandon the pending handshake: Stop while a host is still
@@ -413,6 +418,9 @@ pub struct MelonEgui {
     pub(crate) dialog: Option<crate::file::picker::Pending<DialogPurpose>>,
     /// The UI's language and the strings that go with it.
     pub language: crate::i18n::Language,
+    pub(crate) active_instance: u32,
+    pub(crate) follow_main_language: bool,
+    pub(crate) username: String,
     /// `--shot`: capture the window once this many frames have run, write it
     /// there, and quit. `None` in normal use.
     pub(crate) shot: Option<(u64, PathBuf)>,

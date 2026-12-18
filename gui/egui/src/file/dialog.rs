@@ -41,15 +41,32 @@ impl MelonEgui {
         else {
             return;
         };
+        if let DialogPurpose::GuestOpenRom(id) = purpose {
+            if id == self.guest_generation {
+                match path {
+                    Some(path) => self.open_guest_rom(&path),
+                    None => self.set_rom_switch(crate::guest::RomSwitch::Declined),
+                }
+            }
+            return;
+        }
         // Cancelled. Not worth an OSD message: the user knows they cancelled.
         let Some(path) = path else { return };
         match purpose {
             DialogPurpose::OpenRom => self.load(&path),
+            DialogPurpose::GuestOpenRom(_) => unreachable!(),
             DialogPurpose::ImportSave => self.import_savefile_from(&path),
             DialogPurpose::ExportSave => self.export_savefile_to(&path),
+            DialogPurpose::RemoteImport(id) => self.remote_file(id, path, false),
+            DialogPurpose::RemoteExport(id) => self.remote_file(id, path, true),
             DialogPurpose::SaveState => self.write_state_to(&path),
             DialogPurpose::LoadState => self.read_state_from(&path),
             DialogPurpose::ImportCheats => self.import_cheats(&path),
+            DialogPurpose::GuestImportCheats => {
+                self.swap_guest_cheats();
+                self.import_cheats(&path);
+                self.swap_guest_cheats();
+            }
             DialogPurpose::GuestImportSave => match std::fs::read(&path) {
                 Ok(data) => self.command_guest(crate::guest::Command::ImportSave(data)),
                 Err(error) => {
@@ -65,7 +82,18 @@ impl MelonEgui {
             DialogPurpose::GuestLoadState => {
                 self.command_guest(crate::guest::Command::LoadState(None, Some(path)));
             }
-            DialogPurpose::Directory(setting) => {
+            DialogPurpose::Directory(2, setting) => {
+                match setting {
+                    crate::ui::panes::PathSetting::Saves => {
+                        self.instance2_settings.save_dir = Some(path)
+                    }
+                    crate::ui::panes::PathSetting::States => {
+                        self.instance2_settings.state_dir = Some(path)
+                    }
+                }
+                self.instance2_settings.save_for(2);
+            }
+            DialogPurpose::Directory(_, setting) => {
                 setting.set(self, path);
                 self.persist();
             }
@@ -79,14 +107,14 @@ impl MelonEgui {
         match kind {
             "saves" => self.save_dir.clone(),
             "states" => self.state_dir.clone(),
-            _ => Some(crate::file::settings::instance_data_dir(1, kind)),
+            _ => Some(crate::file::settings::instance_data_dir(self.active_instance, kind)),
         }
     }
 
     /// Ask for a directory for one of the Path settings.
     pub fn ask_for_directory(&mut self, setting: crate::ui::panes::PathSetting) {
         self.ask(
-            DialogPurpose::Directory(setting),
+            DialogPurpose::Directory(self.active_instance, setting),
             crate::file::picker::Request::folder(self.i18n().s(K::PickDirectory))
                 .directory(Some(crate::file::settings::instances_dir())),
         );

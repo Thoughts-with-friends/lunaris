@@ -33,6 +33,7 @@ impl MelonEgui {
             return;
         }
         let host_settings = self.settings();
+        self.swap_guest_cheats();
         self.apply_runtime_settings(&self.instance2_settings.clone(), 2);
         if let Some([top, bottom]) = self.guest.as_ref().and_then(crate::guest::Guest::take_screens)
         {
@@ -46,8 +47,20 @@ impl MelonEgui {
                 &view,
             );
         }
-        let shown =
+        let mut shown =
             self.guest_textures.clone().map(|textures| self.show_guest_window(ctx, textures));
+        // Settings belong to the viewport that opened them. Dispatch while
+        // instance 2's runtime settings are still installed.
+        if let Some((action, _)) = &mut shown
+            && matches!(action, Some(Action::OpenSettings | Action::TogglePane(_)))
+            && let Some(action) = action.take()
+        {
+            self.apply_to_guest(action);
+        }
+        if self.remote_host.is_none() {
+            self.apply_cheats();
+        }
+        self.swap_guest_cheats();
         self.store_guest_settings();
         self.apply_runtime_settings(&host_settings, 1);
 
@@ -59,7 +72,11 @@ impl MelonEgui {
             self.apply_to_guest(action);
         }
         if closed {
-            self.close_guest();
+            if self.remote_host.is_some() {
+                self.stop_remote();
+            } else {
+                self.close_guest();
+            }
         }
     }
 
@@ -72,7 +89,11 @@ impl MelonEgui {
     ) -> (Option<Action>, bool) {
         let view = self.resolved_view();
         let builder = egui::ViewportBuilder::default()
-            .with_title(self.i18n().t(crate::i18n::I18nKey::Instance2Title))
+            .with_title(format!(
+                "{} — {}",
+                self.i18n().t(crate::i18n::I18nKey::Instance2Title),
+                self.cart_label()
+            ))
             .with_inner_size(default_window_size())
             // winit's drag-and-drop initialises COM as STA, which conflicts with
             // the audio thread's MTA (see `crate::audio`).

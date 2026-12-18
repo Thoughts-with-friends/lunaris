@@ -201,7 +201,7 @@ const DESMUME_SNIP: &[u8] =
 /// format that is *raw data plus a marked trailer*. Anything else -- a `.duc`'s
 /// header, a compressed state -- would be a converter rather than a trim, and
 /// guessing at one is how a save gets quietly corrupted.
-fn raw_save(data: &[u8]) -> (&[u8], Option<K>) {
+pub(crate) fn raw_save(data: &[u8]) -> (&[u8], Option<K>) {
     if !data.ends_with(DESMUME_COOKIE) {
         return (data, None);
     }

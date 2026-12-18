@@ -54,6 +54,9 @@ impl MelonEgui {
 
         // The second console runs on its own thread; it only gets its input.
         if let Some(guest) = &self.guest {
+            if let Some(emu) = &mut self.emu {
+                guest.set_host_frame(emu.nds.frame_count());
+            }
             guest.set_input(guest_keys, guest_touch);
             guest.set_paused(self.paused || unfocused);
         }
@@ -174,6 +177,16 @@ impl MelonEgui {
     /// Report what the second console's thread said, and close it once it has
     /// stopped for good.
     fn collect_guest_notes(&mut self) {
+        if let Some(guest) = self.guest.as_mut()
+            && let Some(rom) = guest.output.lock().ok().and_then(|mut out| out.opened.take())
+        {
+            guest.rom.clone_from(&rom);
+            if self.remote_host.is_none() {
+                self.instance2_settings.push_recent(&rom);
+                self.instance2_settings.save_for(2);
+                self.load_guest_cheats(&rom);
+            }
+        }
         let finished = |app: &Self| app.guest.as_ref().is_some_and(crate::guest::Guest::finished);
         if let Some(note) = self.guest.as_ref().and_then(crate::guest::Guest::take_note) {
             self.post_warn(self.i18n().f(K::SecondConsoleNote, &[&note.render(self.i18n())]));

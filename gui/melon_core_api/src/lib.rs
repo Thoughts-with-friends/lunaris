@@ -39,6 +39,7 @@ mod bridge;
 mod clock;
 use bridge::Bridge;
 pub use clock::utc_now;
+pub use melon_core::spi_firmware::{DEFAULT_USERNAME, nickname_prefix};
 
 /// Which back end this is.
 pub const BACKEND: &str = "melon_core";
@@ -302,6 +303,11 @@ impl Nds {
     /// The core itself, for what the melonds API does not cover.
     pub fn core(&mut self) -> &mut Core {
         &mut self.core
+    }
+
+    /// Set the DS profile name before the next direct boot.
+    pub fn set_username(&mut self, name: &str) {
+        self.core.spi.firmware_mem.firmware.set_username(name);
     }
 
     /// Reset and direct-boot into the cart (keeping the save memory).

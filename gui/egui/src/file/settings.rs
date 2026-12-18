@@ -54,6 +54,10 @@ pub struct Settings {
     pub window_opacity: f32,
     /// Which translation the UI is drawn in.
     pub language: crate::i18n::Language,
+    /// A local second window follows the main UI until explicitly overridden.
+    pub follow_main_language: bool,
+    /// DS firmware nickname, independent of the LAN lobby name.
+    pub username: String,
     /// The address the guest join box is pre-filled with — the last one that
     /// was typed into it. Persisted because on a VPN it is a number nobody
     /// remembers and it does not change between sessions.
@@ -103,6 +107,8 @@ impl Default for Settings {
             dark_theme: true,
             window_opacity: crate::app::OPACITY_MAX,
             language: crate::i18n::Language::default(),
+            follow_main_language: true,
+            username: melon_core_api::DEFAULT_USERNAME.to_owned(),
             lan_host_address: DEFAULT_LAN_HOST.to_owned(),
             lan_bind_address: DEFAULT_LAN_BIND.to_owned(),
             lan_player_name: "Player".to_owned(),
@@ -131,11 +137,26 @@ impl Settings {
         match serde_json::from_str::<Self>(&text) {
             Ok(mut settings) => {
                 settings.normalize();
+                settings.clear_missing_defaults(instance);
                 settings
             }
             Err(e) => {
                 log::warn!("ignoring unreadable {}: {e}", path.display());
                 Self::default()
+            }
+        }
+    }
+
+    /// Older builds persisted the installation's absolute defaults. Moving the
+    /// folder must not leave a dead path, or discard an unrelated custom path.
+    fn clear_missing_defaults(&mut self, instance: u32) {
+        let suffix = PathBuf::from("instances").join(format!("instance{instance}"));
+        for (dir, kind) in [(&mut self.save_dir, "saves"), (&mut self.state_dir, "states")] {
+            if let Some(path) = dir
+                && path.ends_with(suffix.join(kind))
+                && matches!(path.try_exists(), Ok(false))
+            {
+                *dir = None;
             }
         }
     }
@@ -364,6 +385,21 @@ mod tests {
         settings.open_panes.push(Pane::RamSearch);
         settings.normalize();
         assert_eq!(settings.open_panes, [Pane::RamSearch]);
+    }
+
+    #[test]
+    fn moved_guest_uses_its_own_defaults_and_keeps_custom_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let custom = tmp.path().join("custom");
+        let mut guest = Settings {
+            save_dir: Some(tmp.path().join("old/instances/instance2/saves")),
+            state_dir: Some(custom.clone()),
+            ..Settings::default()
+        };
+        guest.clear_missing_defaults(2);
+        assert_eq!(guest.save_dir, None);
+        assert_eq!(guest.state_dir, Some(custom));
+        assert!(guest.follow_main_language);
     }
 
     /// A development build must find the workspace's own tree however it was

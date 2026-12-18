@@ -21,13 +21,10 @@ use super::*;
 
 /// Everything the thread is started with. See [`Guest::spawn`].
 pub(crate) struct RunConfig<'a> {
-    pub(crate) rom: &'a Path,
-    pub(crate) save_dir: Option<PathBuf>,
-    pub(crate) state_dir: Option<PathBuf>,
-    pub(crate) cheat_dir: Option<PathBuf>,
-    pub(crate) instance_id: u32,
+    pub(crate) cart: Cart,
     pub(crate) mp: Client,
     pub(crate) start_frame: u32,
+    pub(crate) host_frame: Arc<AtomicU32>,
     /// Present in Remote Desktop mode; see [`Guest::spawn`].
     pub(crate) stream: Option<Arc<RemoteHost>>,
     pub(crate) shared: &'a Shared,
@@ -35,24 +32,13 @@ pub(crate) struct RunConfig<'a> {
 
 /// The thread body.
 pub(crate) fn run(config: RunConfig) {
-    let RunConfig {
-        rom,
-        save_dir,
-        state_dir,
-        cheat_dir,
-        instance_id,
-        mp,
-        start_frame,
-        stream,
-        shared,
-    } = config;
+    let RunConfig { cart, mp, start_frame, host_frame, stream, shared } = config;
     let stream = stream.as_deref();
 
-    let mut emu = match Emu::boot_mp(rom, save_dir.as_ref(), state_dir.as_ref(), instance_id, mp) {
+    let mut emu = match cart.boot(mp) {
         Ok(emu) => emu,
         Err(e) => return finish(shared, Note::new(K::GuestBootFailed, &[&e])),
     };
-    load_cheats(&mut emu, rom, cheat_dir.as_ref());
     // The wireless clock's epoch is the frame count, so a console joining a
     // session in progress has to start from its peer's.
     emu.nds.set_frame_count(start_frame);
@@ -65,10 +51,31 @@ pub(crate) fn run(config: RunConfig) {
     let mut undo: Option<Vec<u8>> = None;
     // Frames owed by `Command::FrameStep`, the only way a paused console moves.
     let mut stepping = 0u32;
+    let mut saves = crate::remote_save::HostSave::default();
 
     while !shared.quit.load(Ordering::Relaxed) {
+        if let Some(stream) = stream {
+            let held = saves.held();
+            let reboot = saves.service(stream, &mut emu, shared);
+            if reboot || (held && !saves.held()) {
+                // The first DS kept running while the client chose its save.
+                emu.nds.set_frame_count(host_frame.load(Ordering::Relaxed));
+                undo = None;
+                if reboot && cart.cheats_enabled {
+                    load_cheats(&mut emu, &cart.rom);
+                }
+                next = Instant::now();
+            }
+            if saves.held() {
+                next = Instant::now();
+                std::thread::sleep(Duration::from_millis(4));
+                continue;
+            }
+        }
         // Between frames is the only safe point for core calls.
-        if perform_commands(&mut emu, shared, &mut undo, &mut stepping) == Outcome::Stopped {
+        if perform_commands(&mut emu, shared, &mut undo, &mut stepping, &host_frame)
+            == Outcome::Stopped
+        {
             return;
         }
 
@@ -143,8 +150,9 @@ fn frames_due(next: &mut Instant, frame_time: Duration) -> u32 {
 }
 
 /// Read this console's own `.mch` and install its codes.
-fn load_cheats(emu: &mut Emu, rom: &Path, cheat_dir: Option<&PathBuf>) {
-    let path = crate::file::settings::Settings::redirect(cheat_dir, rom, "mch");
+pub(super) fn load_cheats(emu: &mut Emu, rom: &Path) {
+    let dir = crate::file::settings::instance_data_dir(2, "cheats");
+    let path = crate::file::settings::Settings::redirect(Some(&dir), rom, "mch");
     let cheats: Vec<Cheat> = crate::file::mch::load(&path)
         .unwrap_or_default()
         .iter()

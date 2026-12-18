@@ -50,3 +50,94 @@ pub(crate) use handle::Shared;
 pub use handle::{Guest, Note};
 pub(crate) use orders::perform_commands;
 pub(crate) use run_loop::{Outcome, RunConfig, finish, run};
+
+#[derive(Default)]
+pub(crate) enum RomSwitch {
+    #[default]
+    Idle,
+    Requested,
+    Picking,
+    Declined,
+    Selected(Cart),
+}
+
+/// Everything that changes when the second window opens a different ROM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cart {
+    pub rom: PathBuf,
+    pub save_dir: PathBuf,
+    pub state_dir: PathBuf,
+    pub username: String,
+    pub cheats_enabled: bool,
+}
+
+impl Cart {
+    pub(crate) fn boot(&self, mp: Client) -> Result<Emu, String> {
+        let mut emu = Emu::boot_mp(
+            &self.rom,
+            Some(&self.save_dir),
+            Some(&self.state_dir),
+            1,
+            mp,
+            &self.username,
+        )?;
+        if self.cheats_enabled {
+            run_loop::load_cheats(&mut emu, &self.rom);
+        }
+        Ok(emu)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_guest_can_switch_rom_and_uses_its_own_save() {
+        let (Some(first), Some(second)) =
+            (std::env::var_os("MELON_TEST_ROM"), std::env::var_os("MELON_TEST_SECOND_ROM"))
+        else {
+            return;
+        };
+        let (first, second) = (PathBuf::from(first), PathBuf::from(second));
+        let tmp = tempfile::tempdir().unwrap();
+        let host_dir = tmp.path().join("instance1/saves");
+        let dir = tmp.path().join("instance2/saves");
+        std::fs::create_dir_all(&host_dir).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let air = crate::mp::Airwaves::new();
+        let mut host =
+            Emu::boot_mp(&first, Some(&host_dir), None, 0, air.client(0), "First").unwrap();
+        let original = vec![0x31; host.nds.save_memory().len()];
+        host.import_save(&original).unwrap();
+        let cart = Cart {
+            rom: first.clone(),
+            save_dir: dir.clone(),
+            state_dir: dir.clone(),
+            username: "Second".to_owned(),
+            cheats_enabled: false,
+        };
+        let guest = Guest::spawn(cart.clone(), air.client(1), 0, None);
+        guest.set_paused(true);
+        let before = tmp.path().join("before.sav");
+        let after = tmp.path().join("after.sav");
+        guest.send(Command::ExportSave(before.clone()));
+        let mut probe = Emu::boot_with(&second, Some(&dir), None).unwrap();
+        let data = vec![0x42; probe.nds.save_memory().len()];
+        probe.import_save(&data).unwrap();
+        drop(probe);
+        guest.send(Command::OpenRom(Cart { rom: second.clone(), ..cart }));
+        guest.send(Command::ExportSave(after.clone()));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !after.is_file() {
+            assert!(Instant::now() < deadline && !guest.finished());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(guest.output.lock().unwrap().opened.as_ref(), Some(&second));
+        drop(guest);
+        assert!(std::fs::read(before).unwrap() != original);
+        assert!(std::fs::read(after).unwrap() == data);
+        assert_eq!(host.rom_path, first);
+        assert!(host.nds.save_memory() == original);
+    }
+}

@@ -36,10 +36,8 @@
 //! player sees `round trip + a frame or two`. That is worse than sitting at the
 //! host machine and far better than 29.6 fps with two rounds in five failing.
 //!
-//! Because every console is on the host, **the host holds all of it**: saves,
-//! savestates, cheats, instance directories. A client owns nothing; it may
-//! ask the host to import or export the streamed console's save and to use
-//! its savestate slots ([`control`]).
+//! Cartridge saves travel over a separate encrypted TCP connection
+//! ([`control`]). Savestates and cheats remain on the host.
 //!
 //! # What is in here
 //!

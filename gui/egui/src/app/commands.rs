@@ -56,10 +56,12 @@ impl MelonEgui {
             Action::SaveState(slot) => self.save_state(slot),
             Action::LoadState(slot) => self.load_state(slot),
             Action::UndoStateLoad => self.undo_state_load(),
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::Quit => self.quit_after_sync(ctx),
             Action::TogglePause => self.toggle_pause(),
             Action::Reset => {
                 if let Some(emu) = &mut self.emu {
+                    emu.username.clone_from(&self.username);
+                    emu.nds.set_username(&emu.username);
                     emu.nds.boot();
                     self.frames_run = 0;
                     self.post(self.i18n().s(K::ResetDone));
@@ -71,6 +73,7 @@ impl MelonEgui {
                 self.step_pending = true;
             }
             Action::ScreenSize(scale) => self.resize_for_scale(ctx, scale),
+            Action::LaunchInstance if self.remote_host.is_some() => self.stop_remote(),
             Action::LaunchInstance => self.launch_instance(),
             Action::HostLanGame => self.start_lan(true),
             Action::GuestLanGame => self.start_lan(false),
@@ -89,12 +92,21 @@ impl MelonEgui {
     pub(crate) fn apply_to_guest(&mut self, action: Action) {
         use crate::guest::Command;
         match action {
+            Action::OpenRom | Action::InsertCart => self.pick_guest_rom(),
+            Action::OpenRecent(index) => {
+                if let Some(rom) = self.instance2_settings.recents.get(index).cloned() {
+                    self.open_guest_rom(&rom);
+                }
+            }
             Action::TogglePause => self.toggle_pause(),
-            Action::Reset => self.command_guest(Command::Reset),
+            Action::Reset => {
+                self.command_guest(Command::Reset(self.instance2_settings.username.clone()))
+            }
             Action::FrameStep => {
                 self.paused = true;
                 self.command_guest(Command::FrameStep);
             }
+            Action::Stop | Action::EjectCart if self.remote_host.is_some() => self.stop_remote(),
             Action::Stop | Action::EjectCart => {
                 self.command_guest(Command::Stop);
                 self.close_guest();
@@ -135,19 +147,20 @@ impl MelonEgui {
             // Resizing is done against the second window's own context, in
             // `guest_view`; reaching here means that window has already gone.
             Action::ScreenSize(_) => {}
+            Action::Quit if self.remote_host.is_some() => self.stop_remote(),
             Action::Quit => {
                 self.close_guest();
                 self.post(self.i18n().s(K::SecondConsoleClosed));
             }
-            Action::ClearRecent => self.clear_recent(),
+            Action::ClearRecent => {
+                self.instance2_settings.recents.clear();
+                self.instance2_settings.save_for(2);
+            }
             Action::NewWindow => self.second_window = !self.second_window,
             Action::TogglePane(pane) => self.toggle_pane(pane),
             Action::OpenSettings => self.toggle_settings(),
             // These belong to the console that owns the window and the airwaves.
-            Action::OpenRom
-            | Action::InsertCart
-            | Action::OpenRecent(_)
-            | Action::LaunchInstance
+            Action::LaunchInstance
             | Action::HostLanGame
             | Action::GuestLanGame
             | Action::HostRemoteDesktop
@@ -158,23 +171,21 @@ impl MelonEgui {
         }
     }
 
-    /// Perform a menu action on a Remote Desktop client, which has no console:
-    /// the cart, saves and states all belong to the host.
+    /// Perform a menu action on a Remote Desktop client.
     pub(crate) fn apply_as_client(&mut self, action: Action, ctx: &egui::Context) {
         match action {
+            Action::OpenRom | Action::InsertCart => self.request_remote_rom(),
             Action::StopRemoteDesktop | Action::Stop | Action::EjectCart => self.stop_remote(),
-            Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Action::ImportSavefile => self.pick_remote_save(false),
+            Action::ExportSavefile => self.pick_remote_save(true),
+            Action::Quit => self.quit_after_sync(ctx),
             Action::OpenDirectory => self.open_directory(),
             Action::ScreenSize(scale) => self.resize_for_scale(ctx, scale),
             Action::NewWindow => self.second_window = !self.second_window,
             Action::TogglePane(pane) => self.toggle_pane(pane),
             Action::OpenSettings => self.toggle_settings(),
             Action::ClearRecent => self.clear_recent(),
-            Action::OpenRom
-            | Action::OpenRecent(_)
-            | Action::InsertCart
-            | Action::ImportSavefile
-            | Action::ExportSavefile
+            Action::OpenRecent(_)
             | Action::SaveState(_)
             | Action::LoadState(_)
             | Action::UndoStateLoad

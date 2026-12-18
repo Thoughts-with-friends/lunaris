@@ -196,8 +196,14 @@ impl MelonEgui {
         let booted = result.and_then(|lan| {
             let session: LanSession = Arc::new(Mutex::new(lan));
             let link = Box::new(LanLink(Arc::clone(&session)));
-            Emu::boot_lan(&rom, self.save_dir.as_ref(), self.state_dir.as_ref(), link)
-                .map(|emu| (emu, session))
+            Emu::boot_lan(
+                &rom,
+                self.save_dir.as_ref(),
+                self.state_dir.as_ref(),
+                link,
+                &self.username,
+            )
+            .map(|emu| (emu, session))
         });
         match booted {
             Ok((emu, session)) => {

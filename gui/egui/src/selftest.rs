@@ -199,14 +199,14 @@ fn check_render_settings(emu: &mut Emu) -> bool {
 /// consoles run together without disturbing each other.
 fn check_two_instances(rom: &Path) -> bool {
     let air = Airwaves::new();
-    let mut host = match Emu::boot_mp(rom, None, None, 0, air.client(0)) {
+    let mut host = match Emu::boot_mp(rom, None, None, 0, air.client(0), "") {
         Ok(emu) => emu,
         Err(e) => {
             log::error!("selftest: cannot boot console 0: {e}");
             return false;
         }
     };
-    let mut guest = match Emu::boot_mp(rom, None, None, 1, air.client(1)) {
+    let mut guest = match Emu::boot_mp(rom, None, None, 1, air.client(1), "") {
         Ok(emu) => emu,
         Err(e) => {
             log::error!("selftest: cannot boot console 1: {e}");

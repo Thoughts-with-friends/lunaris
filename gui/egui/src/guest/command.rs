@@ -9,7 +9,8 @@ use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     /// Reboot the cart, as `Emulation ▸ Reset` does.
-    Reset,
+    Reset(String),
+    OpenRom(Cart),
     /// Advance exactly one frame while paused.
     FrameStep,
     /// Write a savestate: a numbered slot, or an explicit path.
@@ -26,7 +27,7 @@ pub enum Command {
     ExportSave(PathBuf),
     /// Hand the console a fresh cheat list, or an empty one when cheats are
     /// switched off.
-    SetCheats(Vec<Cheat>),
+    SetCheats(PathBuf, Vec<Cheat>),
     /// Write pending backup memory out now rather than on the next tick.
     FlushSave,
     /// Set the emulated real-time clock.

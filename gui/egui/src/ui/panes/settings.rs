@@ -65,11 +65,39 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
 pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
+    let mut guest_changed = false;
+    egui::Grid::new("console-names").show(ui, |ui| {
+        ui.label(tr.t(K::DsUsername));
+        username_field(ui, &mut app.username);
+        ui.end_row();
+        if app.active_instance == 1 {
+            ui.label(tr.t(K::GuestUsername));
+            guest_changed = username_field(ui, &mut app.instance2_settings.username);
+            ui.end_row();
+        }
+        ui.label(tr.t(K::LanPlayerName));
+        ui.text_edit_singleline(&mut app.lan_player_name);
+        ui.end_row();
+    });
+    if guest_changed {
+        app.instance2_settings.save_for(2);
+    }
+    ui.small(tr.t(K::UsernameHint));
+    ui.separator();
     ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
     ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
     ui.separator();
     ui.label(tr.t(K::SettingsWrittenTo));
-    ui.monospace(config::config_dir().display().to_string());
+    ui.monospace(config::instance_dir(app.active_instance).display().to_string());
+}
+
+fn username_field(ui: &mut egui::Ui, name: &mut String) -> bool {
+    let response =
+        ui.add(egui::TextEdit::singleline(name).hint_text(melon_core_api::DEFAULT_USERNAME));
+    if response.changed() {
+        name.truncate(melon_core_api::nickname_prefix(name).len());
+    }
+    response.changed()
 }
 
 /// melonDS's Video settings dialog, control for control, one heading per

@@ -70,6 +70,7 @@ mod logger;
 use melon_lan::mp;
 mod backend;
 mod pad;
+mod remote_save;
 mod selftest;
 mod speed;
 mod ui;

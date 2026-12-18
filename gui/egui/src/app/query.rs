@@ -69,6 +69,11 @@ impl MelonEgui {
 
     /// What melonDS shows next to "DS slot:".
     pub fn cart_label(&self) -> String {
+        if self.active_instance == 2
+            && let Some(guest) = &self.guest
+        {
+            return guest.rom.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        }
         self.emu.as_ref().map_or_else(
             || self.i18n().s(K::None),
             |emu| {

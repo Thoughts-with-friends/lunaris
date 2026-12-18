@@ -31,6 +31,7 @@ impl eframe::App for MelonEgui {
         let mut action = None;
         egui::Panel::top("menu").show(ui, |ui| action = menu::bar(self, ui));
         let mut status_action = None;
+        self.rom_request_bar(ui);
         // At the bottom of the window.
         egui::Panel::bottom("status")
             .exact_size(crate::ui::status::STATUS_HEIGHT)
@@ -50,6 +51,7 @@ impl eframe::App for MelonEgui {
             },
         );
         panes::show(self, ctx);
+        self.save_sync_window(ctx);
         self.guest_view(ctx);
         self.second_view(ctx);
         if let Some(action) = action.or(start_action) {

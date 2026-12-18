@@ -15,6 +15,18 @@ use crate::logging::{debug, warn};
 pub const DEFAULT_FIRMWARE_LENGTH: usize = 0x2_0000;
 pub const DEFAULT_MAC: [u8; 6] = [0x00, 0x09, 0xBF, 0x11, 0x22, 0x33];
 pub const DEFAULT_USERNAME: &str = "melonDS";
+
+/// The DS profile has room for ten UTF-16 code units, not ten UTF-8 bytes.
+pub fn nickname_prefix(name: &str) -> &str {
+    let mut units = 0usize;
+    for (at, ch) in name.char_indices() {
+        units = units.saturating_add(ch.len_utf16());
+        if units > 10 {
+            return &name[..at];
+        }
+    }
+    name
+}
 pub const DEFAULT_SSID: &str = "melonAP";
 
 pub const GENERATED_FIRMWARE_IDENTIFIER: [u8; 4] = *b"MELN";
@@ -228,10 +240,7 @@ fn new_user_data(console_type: u32) -> Block {
     block[user_data::BIRTHDAY_MONTH] = 1;
     block[user_data::BIRTHDAY_DAY] = 1;
     block[user_data::SETTINGS] = LANGUAGE_ENGLISH | BACKLIGHT_MAX;
-    for (i, ch) in DEFAULT_USERNAME.encode_utf16().enumerate() {
-        write16(&mut block, user_data::NICKNAME.wrapping_add(i << 1), ch);
-    }
-    write16(&mut block, user_data::NAME_LENGTH, DEFAULT_USERNAME.len() as u16);
+    write_nickname(&mut block, DEFAULT_USERNAME);
     if console_type == 1 {
         // The firmware header console type's bit 6 implies the existence of a
         // valid extended header with a valid supported language mask. This is
@@ -272,7 +281,26 @@ pub struct Firmware {
     buffer: Box<[u8]>,
 }
 
+fn write_nickname(block: &mut Block, name: &str) {
+    let name = nickname_prefix(name);
+    block[user_data::NICKNAME..user_data::NAME_LENGTH].fill(0);
+    for (i, ch) in name.encode_utf16().enumerate() {
+        write16(block, user_data::NICKNAME.wrapping_add(i << 1), ch);
+    }
+    write16(block, user_data::NAME_LENGTH, name.encode_utf16().count() as u16);
+}
+
 impl Firmware {
+    /// Keep both redundant records valid, including the one selected at boot.
+    pub fn set_username(&mut self, name: &str) {
+        let name = if name.trim().is_empty() { DEFAULT_USERNAME } else { name };
+        for i in 0..2 {
+            let block = self.user_data_mut(i);
+            write_nickname(block, name);
+            update_user_data_checksum(block);
+        }
+    }
+
     /// A default firmware blob filled with data necessary for booting and
     /// configuring NDS games. The Wi-fi section has one access point configured
     /// with melonDS's defaults. Will not contain executable code.
@@ -471,6 +499,20 @@ mod tests {
     fn crc16_check_values() {
         assert_eq!(crc16(b"123456789", 0), 0xBB3D); // CRC-16/ARC
         assert_eq!(crc16(b"123456789", 0xFFFF), 0x4B37); // CRC-16/MODBUS
+    }
+
+    #[test]
+    fn nickname_updates_both_records_without_splitting_surrogates() {
+        let mut firmware = Firmware::new(0);
+        assert_eq!(nickname_prefix("123456789🌙"), "123456789");
+        firmware.set_username("あい🌙");
+        for i in 0..2 {
+            let block = firmware.user_data(i);
+            assert_eq!(read16(block, user_data::NAME_LENGTH), 4);
+            assert_eq!(read16(block, user_data::NICKNAME), 0x3042);
+            assert_eq!(read16(block, user_data::NICKNAME + 8), 0);
+            assert!(user_data_checksum_valid(block));
+        }
     }
 
     #[test]

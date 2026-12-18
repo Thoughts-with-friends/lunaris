@@ -13,8 +13,12 @@ pub(super) fn file_menu(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
     ui.menu_button(app.i18n().s(K::FileLabel), |ui| {
         let loaded = app.is_loaded();
 
-        m.item(app, ui, true, K::OpenRom, Action::OpenRom);
-        ui.menu_button(app.i18n().s(K::OpenRecent), |ui| recent_menu(app, ui, &mut m));
+        let client = app.remote_client.is_some();
+        let open = if client { K::RequestRom } else { K::OpenRom };
+        m.item(app, ui, !client || app.save_sync.ready_for_rom(), open, Action::OpenRom);
+        if !client {
+            ui.menu_button(app.i18n().s(K::OpenRecent), |ui| recent_menu(app, ui, &mut m));
+        }
         // A cart is always booted directly; there is no firmware boot.
         unavailable(app, ui, K::BootFirmware, Unavailable::NotYet);
         ui.separator();
@@ -31,8 +35,9 @@ pub(super) fn file_menu(app: &mut MelonEgui, ui: &mut Ui) -> Option<Action> {
         unavailable(app, ui, K::EjectCart, Unavailable::NotYet);
         ui.separator();
 
-        m.item(app, ui, loaded, K::ImportSavefile, Action::ImportSavefile);
-        m.item(app, ui, loaded, K::ExportSavefile, Action::ExportSavefile);
+        let saves = loaded || app.save_sync.ready();
+        m.item(app, ui, saves, K::ImportSavefile, Action::ImportSavefile);
+        m.item(app, ui, saves, K::ExportSavefile, Action::ExportSavefile);
         ui.separator();
 
         ui.menu_button(app.i18n().s(K::SaveState), |ui| {

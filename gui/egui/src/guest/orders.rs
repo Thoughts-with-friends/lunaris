@@ -16,6 +16,7 @@ pub(crate) fn perform_commands(
     shared: &Shared,
     undo: &mut Option<Vec<u8>>,
     stepping: &mut u32,
+    host_frame: &AtomicU32,
 ) -> Outcome {
     let queued: Vec<Command> = match shared.commands.lock() {
         Ok(mut commands) => std::mem::take(&mut *commands),
@@ -23,8 +24,30 @@ pub(crate) fn perform_commands(
     };
     for command in queued {
         match command {
-            Command::Reset => {
+            Command::OpenRom(cart) => {
+                let Some((_, mp)) = emu.seat.clone() else { continue };
+                emu.flush_save();
+                match cart.boot(mp) {
+                    Ok(mut next) => {
+                        next.nds.set_frame_count(host_frame.load(Ordering::Relaxed));
+                        *emu = next;
+                        *undo = None;
+                        *stepping = 0;
+                        if let Ok(mut output) = shared.output.lock() {
+                            output.opened = Some(cart.rom.clone());
+                        }
+                        shared.say(Note::new(K::RomLoaded, &[&cart.rom.display()]));
+                    }
+                    Err(error) => {
+                        shared.say(Note::new(K::RomLoadFailed, &[&cart.rom.display(), &error]))
+                    }
+                }
+            }
+            Command::Reset(username) => {
+                emu.username = username;
+                emu.nds.set_username(&emu.username);
                 emu.nds.boot();
+                emu.nds.set_frame_count(host_frame.load(Ordering::Relaxed));
                 shared.say(Note::new(K::ResetDone, &[]));
             }
             Command::FrameStep => *stepping += 1,
@@ -74,7 +97,11 @@ pub(crate) fn perform_commands(
                     Err(error) => Note::new(K::ExportFailed, &[&error]),
                 });
             }
-            Command::SetCheats(cheats) => emu.nds.set_cheats(cheats.as_slice()),
+            Command::SetCheats(rom, cheats) => {
+                if rom == emu.rom_path {
+                    emu.nds.set_cheats(cheats.as_slice());
+                }
+            }
             Command::FlushSave => emu.flush_save(),
             Command::SetClock(clock) => emu.set_clock(clock),
             Command::Stop => {

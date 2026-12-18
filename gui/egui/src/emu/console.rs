@@ -19,6 +19,7 @@ pub struct Emu {
     pub nds: Nds,
     /// Where the ROM came from: window titles, and the save/state file names.
     pub rom_path: PathBuf,
+    pub(crate) username: String,
     pub info: CartInfo,
     /// The other end of the [`SaveSink`] given to the core.
     pub(crate) saves: Arc<SaveSink>,
@@ -43,7 +44,7 @@ impl Emu {
         save_dir: Option<&PathBuf>,
         state_dir: Option<&PathBuf>,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None)
+        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None, "")
     }
 
     /// Boot as console `instance_id` on the shared in-process airwaves.
@@ -57,8 +58,9 @@ impl Emu {
         state_dir: Option<&PathBuf>,
         instance_id: u32,
         mp: crate::mp::Client,
+        username: &str,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, instance_id, Some(mp), None)
+        Self::boot_inner(rom_path, save_dir, state_dir, instance_id, Some(mp), None, username)
     }
 
     /// Boot with a LAN link as the wireless back end.
@@ -67,8 +69,9 @@ impl Emu {
         save_dir: Option<&PathBuf>,
         state_dir: Option<&PathBuf>,
         transport: Box<dyn melon_core_api::Host>,
+        username: &str,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, Some(transport))
+        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, Some(transport), username)
     }
 
     pub(crate) fn boot_inner(
@@ -78,6 +81,7 @@ impl Emu {
         instance_id: u32,
         mp: Option<crate::mp::Client>,
         network: Option<Box<dyn melon_core_api::Host>>,
+        username: &str,
     ) -> Result<Self, String> {
         let rom = std::fs::read(rom_path).map_err(|e| format!("cannot read ROM: {e}"))?;
         let save_path = crate::file::settings::Settings::redirect(save_dir, rom_path, "sav");
@@ -99,11 +103,13 @@ impl Emu {
             .map_err(|e| format!("cart rejected: {e}"))?;
         let (y, mo, d, h, mi, s) = if deterministic_rtc() { FIXED_RTC } else { utc_now() };
         nds.set_rtc(y, mo, d, h, mi, s);
+        nds.set_username(username);
         nds.boot();
 
         Ok(Self {
             nds,
             rom_path: rom_path.to_owned(),
+            username: username.to_owned(),
             info: CartInfo::parse(&rom),
             saves,
             state_dir: state_dir.cloned(),
@@ -236,6 +242,7 @@ impl Emu {
             instance_id,
             mp,
             None,
+            &self.username,
         )?;
         Ok(())
     }
