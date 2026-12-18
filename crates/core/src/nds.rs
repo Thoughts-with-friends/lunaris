@@ -21,6 +21,7 @@ use crate::{
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
+    dsi_aes::DsiAes,
     dsi_camera::DsiCamModule,
     dsi_i2c::DsiI2cHost,
     dsi_i2s::DsiI2s,
@@ -281,6 +282,8 @@ pub struct Nds {
     pub i2c: DsiI2cHost,
     /// DSi: `DSi::CamModule`; idle on a DS.
     pub cam_module: DsiCamModule,
+    /// DSi: `DSi::AES`; idle on a DS.
+    pub aes: DsiAes,
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -441,6 +444,7 @@ impl Nds {
                 i2s: DsiI2s::new(ptr),
                 i2c: DsiI2cHost::new(ptr),
                 cam_module: DsiCamModule::new(ptr),
+                aes: DsiAes::new(ptr),
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -720,6 +724,7 @@ impl Nds {
             // DSi::Reset, after the scheduler is cleared
             self.i2c.reset();
             self.cam_module.reset();
+            self.aes.reset();
         }
     }
 

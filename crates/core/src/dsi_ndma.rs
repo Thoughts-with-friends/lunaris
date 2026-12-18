@@ -401,7 +401,8 @@ impl DsiNdma {
                 self.running = 0;
                 nds.resume_cpu(1, stop_mask);
 
-                // TODO(port): DSi.AES.CheckInputDMA(), DSi.AES.CheckOutputDMA()
+                nds.aes.check_input_dma();
+                nds.aes.check_output_dma();
             }
             return;
         }
@@ -412,7 +413,8 @@ impl DsiNdma {
         self.in_progress = false;
         nds.resume_cpu(1, stop_mask);
 
-        // TODO(port): DSi.AES.CheckInputDMA(), DSi.AES.CheckOutputDMA()
+        nds.aes.check_input_dma();
+        nds.aes.check_output_dma();
 
         if self.start_mode == 0x24 {
             nds.nds_cart_slot.check_dma(1);

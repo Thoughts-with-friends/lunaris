@@ -36,6 +36,7 @@ mod cp15;
 pub mod crc32;
 pub mod dma;
 mod dma_timings;
+pub mod dsi_aes;
 pub mod dsi_camera;
 pub mod dsi_i2c;
 pub mod dsi_i2s;
@@ -84,6 +85,7 @@ pub mod spi_firmware;
 pub mod spu;
 #[cfg(test)]
 mod spu_reference_tests;
+pub mod tiny_aes;
 pub mod utils;
 pub mod wifi;
 pub mod wifi_ap;
