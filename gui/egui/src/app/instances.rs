@@ -127,6 +127,8 @@ impl MelonEgui {
                 Some(crate::ui::screen_worker::ScreenWorker::spawn(format!("lunaris-screens{id}")));
             instance.guest = Some(guest);
             instance.tuned = None;
+            // Opened where it was last closed.
+            instance.opened_at = instance.window.clone();
         }
         let said = if streamed { K::SecondConsoleStreamed } else { K::SecondConsoleLaunched };
         self.post(self.i18n().s(said));

@@ -112,7 +112,9 @@ impl MelonEgui {
         index: usize,
         textures: [TextureHandle; 2],
     ) -> (Option<Action>, bool) {
-        let Some(viewport) = self.instances.get(index).map(Instance::viewport) else {
+        let Some((viewport, placed)) =
+            self.instances.get(index).map(|it| (it.viewport(), it.opened_at.clone()))
+        else {
             return (None, false);
         };
         let view = self.resolved_view();
@@ -122,10 +124,12 @@ impl MelonEgui {
                 self.i18n().f(crate::i18n::I18nKey::InstanceTitle, &[&self.active_instance]),
                 self.cart_label()
             ))
-            .with_inner_size(default_window_size())
             // winit's drag-and-drop initialises COM as STA, which conflicts with
             // the audio thread's MTA (see `crate::audio`).
             .with_drag_and_drop(false);
+        // Where it was last time. Fixed for the window's life: egui re-applies
+        // a builder that changes, which would fight the user moving it.
+        let builder = placed.place(builder);
 
         let (mut action, mut closed) = (None, false);
         ctx.show_viewport_immediate(viewport, builder, |ui, _class| {
@@ -154,7 +158,11 @@ impl MelonEgui {
                 self.resize_for_scale(ctx, scale);
                 action = None;
             }
-            closed = ctx.input(|i| i.viewport().close_requested());
+            let info = ctx.input(|i| i.viewport().clone());
+            closed = info.close_requested();
+            if let Some(instance) = self.instances.get_mut(index) {
+                instance.window.remember(&info);
+            }
         });
         (action, closed)
     }
@@ -246,27 +254,35 @@ impl MelonEgui {
     pub(crate) fn update_window_info(&mut self, ctx: &egui::Context) {
         // Read inside `input`, written outside it: writing while egui holds its
         // input lock would deadlock.
-        let info = ctx.input(|i| {
-            i.raw.viewports.get(&egui::ViewportId::ROOT).map(|info| {
-                (
-                    info.outer_rect.map(|rect| rect.min),
-                    info.inner_rect.map(|rect| rect.size()),
-                    info.maximized.unwrap_or(false),
-                )
-            })
-        });
-        let Some((pos, size, maximized)) = info else { return };
-        let geometry = &mut self.window;
+        let info = ctx.input(|i| i.raw.viewports.get(&egui::ViewportId::ROOT).cloned());
+        if let Some(info) = info {
+            self.window.remember(&info);
+        }
+    }
+}
+
+impl WindowConfig {
+    /// Take a window's position and size from what egui last saw of it.
+    pub(crate) fn remember(&mut self, info: &egui::ViewportInfo) {
+        let maximized = info.maximized.unwrap_or(false);
         // A maximised window's rectangle is not the one to restore to.
-        if !geometry.maximized {
-            if let Some(pos) = pos {
-                (geometry.pos_x, geometry.pos_y) = (pos.x, pos.y);
+        if !maximized {
+            if let Some(pos) = info.outer_rect.map(|rect| rect.min) {
+                (self.pos_x, self.pos_y) = (pos.x, pos.y);
             }
-            if let Some(size) = size {
-                (geometry.width, geometry.height) = (size.x, size.y);
+            if let Some(size) = info.inner_rect.map(|rect| rect.size()) {
+                (self.width, self.height) = (size.x, size.y);
             }
         }
-        geometry.maximized = maximized;
+        self.maximized = maximized;
+    }
+
+    /// A window opened where this one was.
+    pub(crate) fn place(&self, builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+        builder
+            .with_inner_size([self.width, self.height])
+            .with_position([self.pos_x, self.pos_y])
+            .with_maximized(self.maximized)
     }
 }
 
@@ -297,5 +313,33 @@ pub struct WindowConfig {
 impl Default for WindowConfig {
     fn default() -> Self {
         Self { pos_x: 100.0, pos_y: 100.0, width: 512.0, height: 768.0, maximized: false }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(min: Pos2, size: egui::Vec2, maximized: bool) -> egui::ViewportInfo {
+        egui::ViewportInfo {
+            outer_rect: Some(Rect::from_min_size(min, size)),
+            inner_rect: Some(Rect::from_min_size(min, size)),
+            maximized: Some(maximized),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_window_remembers_where_it_was_but_not_its_maximised_rectangle() {
+        let mut window = WindowConfig::default();
+        window.remember(&info(pos2(300.0, 40.0), egui::vec2(600.0, 900.0), false));
+        assert_eq!(
+            (window.pos_x, window.pos_y, window.width, window.height),
+            (300.0, 40.0, 600.0, 900.0)
+        );
+        window.remember(&info(pos2(0.0, 0.0), egui::vec2(1920.0, 1080.0), true));
+        assert!(window.maximized);
+        window.remember(&info(pos2(-8.0, -8.0), egui::vec2(1936.0, 1096.0), true));
+        assert_eq!((window.width, window.height), (600.0, 900.0), "restores to the size before");
     }
 }

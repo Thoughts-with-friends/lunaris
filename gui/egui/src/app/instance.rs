@@ -56,6 +56,11 @@ pub(crate) struct Instance {
     pub(crate) screens: Option<crate::ui::screen_worker::ScreenWorker>,
     /// What was last sent to its console as [`crate::guest::Command::Tune`].
     pub(crate) tuned: Option<crate::guest::Tuning>,
+    /// Its window's position and size as last seen, saved as its settings'
+    /// `window`.
+    pub(crate) window: WindowConfig,
+    /// Where its window opened this time (see `show_guest_window`).
+    pub(crate) opened_at: WindowConfig,
 
     // -- swapped with the app's own fields while its window is drawn ---------
     /// Its settings, as last saved. Only meaningful while it is set aside.
@@ -80,6 +85,7 @@ impl Instance {
     /// Instance `id`, with its settings read and nothing running: no sound
     /// until [`MelonEgui::ensure_audio`] opens what its settings ask for.
     pub(crate) fn load(id: u32) -> Self {
+        let settings = Settings::load_for(id);
         Self {
             id,
             guest: None,
@@ -89,7 +95,9 @@ impl Instance {
             fps_window: (0, Instant::now()),
             screens: None,
             tuned: None,
-            settings: Settings::load_for(id),
+            window: settings.window.clone(),
+            opened_at: settings.window.clone(),
+            settings,
             saved: String::new(),
             game: None,
             audio: Err(String::new()),
@@ -208,7 +216,12 @@ impl MelonEgui {
             game.sync(self);
             self.game = Some(game);
         }
-        let updated = self.settings();
+        let mut updated = self.settings();
+        if let Some(instance) = self.instances.get(index) {
+            // `settings()` reads the first console's window; this one's is
+            // its own.
+            updated.window = instance.window.clone();
+        }
         let json = serde_json::to_string(&updated).unwrap_or_default();
         if let Some(instance) = self.instances.get_mut(index) {
             if json != instance.saved {
