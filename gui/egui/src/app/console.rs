@@ -170,7 +170,7 @@ impl Console {
                     let gl = context.as_mut().and_then(ThreadContext::make_current);
                     let gl = gl.filter(|gl| melon_core_api::gl_load(Arc::clone(gl)));
                     if gl.is_none() {
-                        drop(context.take());
+                        let _ = context.take();
                     }
                     if gl.is_some() {
                         log::info!("OpenGL renderers run on the console's own thread");
@@ -184,7 +184,6 @@ impl Console {
                         let mut emu = emu.lock().unwrap_or_else(PoisonError::into_inner);
                         emu.nds.set_render_settings(melon_core_api::RenderSettings::default());
                     }
-                    drop(context);
                 })
                 .ok()
         };
