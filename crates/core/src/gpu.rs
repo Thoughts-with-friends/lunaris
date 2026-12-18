@@ -683,6 +683,12 @@ impl Gpu {
         self.rend.read_gl_framebuffer(screen)
     }
 
+    /// Builds the next shader of a renderer that compiles them in steps;
+    /// returns which and how many, or `None` with all built.
+    pub fn shader_compile_step(&mut self) -> Option<(u32, u32)> {
+        self.rend.needs_shader_compile().then(|| self.rend.shader_compile_step())
+    }
+
     pub fn renderer(&mut self) -> &mut dyn Renderer {
         &mut *self.rend
     }

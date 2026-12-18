@@ -11,9 +11,9 @@
 //!
 //! OpenGL draws in the front end's context: [`gl_load`] hands it over on the
 //! thread it is current on, and the console has to run there while it uses
-//! that renderer. What the core does not have yet answers the way melonDS
-//! answers a missing capability: no compute renderer
-//! ([`gl_supports_compute`] is `false`), so the front end greys it out.
+//! that renderer. The compute renderer needs compute shaders on top
+//! ([`gl_supports_compute`]); without them the front end greys it out, and
+//! asking for it anyway gets the regular OpenGL renderer.
 
 use std::{
     cell::RefCell,
@@ -174,9 +174,14 @@ pub fn gl_load(gl: Arc<glow::Context>) -> bool {
     ok
 }
 
-/// The compute renderer is not ported yet.
-pub const fn gl_supports_compute() -> bool {
-    false
+/// Whether the context of [`gl_load`] runs the compute renderer, which needs
+/// OpenGL 4.3 (or a driver that offers its compute shaders as an extension).
+pub fn gl_supports_compute() -> bool {
+    gl().is_some_and(|gl| {
+        let version = gl.version();
+        (version.major, version.minor) >= (4, 3)
+            || gl.supported_extensions().contains("GL_ARB_compute_shader")
+    })
 }
 
 /// What the context of [`gl_load`] is.
@@ -526,23 +531,28 @@ impl Nds {
     }
 
     /// Installs the renderer asked for and returns the one installed: software
-    /// when OpenGL cannot start, OpenGL for compute.
+    /// when OpenGL cannot start, OpenGL when compute shaders cannot.
     pub fn set_render_settings(&mut self, settings: RenderSettings) -> Renderer {
-        let wanted = match settings.renderer {
-            Renderer::Software => Renderer::Software,
-            Renderer::OpenGl | Renderer::Compute => match gl() {
-                Some(_) if self.renderer.is_gl() => Renderer::OpenGl,
-                Some(gl) => match GlRenderer::new(&mut self.core, &gl) {
-                    Ok(renderer) => {
-                        self.core.gpu.set_renderer(Box::new(renderer));
-                        GlRenderer::unbind(&gl);
-                        Renderer::OpenGl
+        let mut wanted = settings.renderer;
+        if wanted == Renderer::Compute && !gl_supports_compute() {
+            wanted = Renderer::OpenGl;
+        }
+        if wanted.is_gl() && wanted != self.renderer {
+            wanted = match gl() {
+                Some(gl) => {
+                    let compute = wanted == Renderer::Compute;
+                    match GlRenderer::new(&mut self.core, &gl, compute) {
+                        Ok(renderer) => {
+                            self.core.gpu.set_renderer(Box::new(renderer));
+                            GlRenderer::unbind(&gl);
+                            wanted
+                        }
+                        Err(_) => Renderer::Software,
                     }
-                    Err(_) => Renderer::Software,
-                },
+                }
                 None => Renderer::Software,
-            },
-        };
+            };
+        }
         if wanted == Renderer::Software && self.renderer.is_gl() {
             self.core.gpu.set_software_renderer();
         }
@@ -575,9 +585,16 @@ impl Nds {
         })
     }
 
-    /// Only the compute renderer compiles its shaders in steps.
-    pub const fn gl_shader_compile_step(&mut self) -> Option<(u32, u32)> {
-        None
+    /// Builds the next shader of the compute renderer, which compiles them in
+    /// steps; returns which and how many, or `None` when all are built.
+    pub fn gl_shader_compile_step(&mut self) -> Option<(u32, u32)> {
+        let step = self.core.gpu.shader_compile_step();
+        if step.is_some()
+            && let Some(gl) = gl()
+        {
+            GlRenderer::unbind(&gl);
+        }
+        step
     }
 
     /// Reads a screen of the OpenGL renderer at its size into `out` as BGRA;

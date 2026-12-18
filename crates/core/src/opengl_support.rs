@@ -18,6 +18,7 @@ pub struct GlObjects {
     vertex_arrays: Vec<glow::VertexArray>,
     textures: Vec<glow::Texture>,
     framebuffers: Vec<glow::Framebuffer>,
+    samplers: Vec<glow::Sampler>,
 }
 
 impl GlObjects {
@@ -29,6 +30,7 @@ impl GlObjects {
             vertex_arrays: Vec::new(),
             textures: Vec::new(),
             framebuffers: Vec::new(),
+            samplers: Vec::new(),
         }
     }
 
@@ -48,6 +50,32 @@ impl GlObjects {
                 gl.tex_parameter_i32(target, name, value.cast_signed());
             }
             Ok(texture)
+        }
+    }
+
+    /// A texture with no parameters set, for targets such as
+    /// `TEXTURE_BUFFER` that take none.
+    pub fn bare_texture(&mut self) -> Result<glow::Texture, String> {
+        let texture = unsafe { self.gl.create_texture()? };
+        self.textures.push(texture);
+        Ok(texture)
+    }
+
+    /// A sampler with nearest filtering and the given wrap modes.
+    pub fn sampler(&mut self, wrap_s: u32, wrap_t: u32) -> Result<glow::Sampler, String> {
+        let gl = &self.gl;
+        unsafe {
+            let sampler = gl.create_sampler()?;
+            self.samplers.push(sampler);
+            for (name, value) in [
+                (glow::TEXTURE_WRAP_S, wrap_s),
+                (glow::TEXTURE_WRAP_T, wrap_t),
+                (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+                (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            ] {
+                gl.sampler_parameter_i32(sampler, name, value.cast_signed());
+            }
+            Ok(sampler)
         }
     }
 
@@ -152,6 +180,39 @@ impl GlObjects {
     }
 }
 
+/// `CompileComputeProgram`. The caller owns the program.
+pub fn compute_program(gl: &glow::Context, name: &str, source: &str) -> Result<glow::Program, String> {
+    unsafe {
+        let program = gl.create_program()?;
+        let shader = match gl.create_shader(glow::COMPUTE_SHADER) {
+            Ok(shader) => shader,
+            Err(e) => {
+                gl.delete_program(program);
+                return Err(e);
+            }
+        };
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        let compiled = gl.get_shader_compile_status(shader);
+        let log = if compiled { String::new() } else { gl.get_shader_info_log(shader) };
+        gl.attach_shader(program, shader);
+        gl.delete_shader(shader); // when the program is
+        if !compiled {
+            error!("OpenGL: failed to compile shader {name}: {log}");
+            gl.delete_program(program);
+            return Err(format!("{name}: {log}"));
+        }
+        gl.link_program(program);
+        if !gl.get_program_link_status(program) {
+            let log = gl.get_program_info_log(program);
+            error!("OpenGL: failed to link shader program {name}: {log}");
+            gl.delete_program(program);
+            return Err(format!("{name}: {log}"));
+        }
+        Ok(program)
+    }
+}
+
 impl Drop for GlObjects {
     fn drop(&mut self) {
         let gl = &self.gl;
@@ -161,6 +222,7 @@ impl Drop for GlObjects {
             self.vertex_arrays.iter().for_each(|array| gl.delete_vertex_array(*array));
             self.textures.iter().for_each(|texture| gl.delete_texture(*texture));
             self.framebuffers.iter().for_each(|buffer| gl.delete_framebuffer(*buffer));
+            self.samplers.iter().for_each(|sampler| gl.delete_sampler(*sampler));
         }
     }
 }
@@ -298,6 +360,7 @@ pub fn alloc_array(
 
 /// Formats for the two above.
 pub const RGBA: [u32; 3] = [glow::RGBA, glow::RGBA, glow::UNSIGNED_BYTE];
+pub const RGBA8: [u32; 3] = [glow::RGBA8, glow::RGBA, glow::UNSIGNED_BYTE];
 pub const RGB5_A1: [u32; 3] = [glow::RGB5_A1, glow::RGBA, glow::UNSIGNED_SHORT_1_5_5_5_REV];
 pub const R8UI: [u32; 3] = [glow::R8UI, glow::RED_INTEGER, glow::UNSIGNED_BYTE];
 

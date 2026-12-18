@@ -213,6 +213,8 @@ struct Entry<H> {
     palette: Source,
     size_class: usize,
     storage: Layer<H>,
+    /// For the compute renderer: a very cheap way to make variant lookup faster.
+    last_variant: u32,
 }
 
 pub struct Texcache<L: TexLoader> {
@@ -275,6 +277,18 @@ impl<L: TexLoader> Texcache<L> {
     /// The array texture and its layer with a texture, whose format must not be
     /// 0 (none).
     pub fn get(&mut self, tex_param: u32, pal_base: u32, gpu: &Gpu) -> (L::Handle, u32) {
+        let (handle, layer, _) = self.get_with_variant(tex_param, pal_base, gpu);
+        (handle, layer)
+    }
+
+    /// [`Self::get`], and the texture's `LastVariant` for the compute renderer
+    /// to remember which of its variants used it last.
+    pub fn get_with_variant(
+        &mut self,
+        tex_param: u32,
+        pal_base: u32,
+        gpu: &Gpu,
+    ) -> (L::Handle, u32, &mut u32) {
         // remove sampling and texcoord gen params
         let tex_param = tex_param & !0xC00F_0000;
         let fmt = (tex_param >> 26) & 0x7;
@@ -285,8 +299,9 @@ impl<L: TexLoader> Texcache<L> {
                 key &= !(1 << 29);
             }
         }
-        if let Some(entry) = self.cache.get(&key) {
-            return (entry.storage.handle, entry.storage.layer);
+        if self.cache.contains_key(&key) {
+            let entry = self.cache.get_mut(&key).unwrap_or_else(|| unreachable!());
+            return (entry.storage.handle, entry.storage.layer, &mut entry.last_variant);
         }
 
         // apparently a new texture
@@ -341,8 +356,9 @@ impl<L: TexLoader> Texcache<L> {
         self.loader.upload(storage.handle, size.0, size.1, storage.layer, &buffer);
         self.buffer = buffer;
 
-        self.cache.insert(key, Entry { texture, palette, size_class, storage });
-        (storage.handle, storage.layer)
+        let entry = Entry { texture, palette, size_class, storage, last_variant: 0 };
+        let entry = self.cache.entry(key).insert_entry(entry).into_mut();
+        (storage.handle, storage.layer, &mut entry.last_variant)
     }
 
     /// A layer not in use.

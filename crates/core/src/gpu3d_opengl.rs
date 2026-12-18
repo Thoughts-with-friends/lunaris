@@ -68,7 +68,10 @@ struct ShaderConfig {
 unsafe impl Pod for ShaderConfig {}
 
 /// `GPU3D_TexcacheOpenGL.cpp`
-struct TexcacheLoader(Arc<glow::Context>);
+///
+/// The compute renderer's arrays come from `glTexStorage3D` in melonDS; the
+/// mutable storage here samples the same.
+pub(crate) struct TexcacheLoader(pub(crate) Arc<glow::Context>);
 
 impl TexLoader for TexcacheLoader {
     type Handle = Option<glow::Texture>;
@@ -242,6 +245,37 @@ impl PolygonVertexData {
             self.size,
         ]
     }
+}
+
+fn clear_bitmap_texels(vram: &HeapMem, offset: usize) -> impl Iterator<Item = u32> {
+    let bytes = vram.bytes()[offset..][..0x20000].as_chunks().0;
+    bytes.iter().map(|bytes| u32::from(u16::from_le_bytes(*bytes)))
+}
+
+/// An RGB5 color as RGB6, where components other than 0 get an odd value.
+pub(crate) fn rgb5_to_rgb6(color: u32) -> u32 {
+    let component = |shift: u32| {
+        let val = (color.wrapping_shr(shift) & 0x1F) << 1;
+        val | u32::from(val != 0)
+    };
+    component(0) | (component(5) << 8) | (component(10) << 16)
+}
+
+/// The clear bitmap's colors (texture slot 2) as RGB6A5.
+pub(crate) fn clear_bitmap_colors(vram: &HeapMem) -> Vec<u32> {
+    clear_bitmap_texels(vram, 0x40000)
+        .map(|color| {
+            let alpha = if color & 0x8000 != 0 { 31 } else { 0 };
+            rgb5_to_rgb6(color) | (alpha << 24)
+        })
+        .collect()
+}
+
+/// The clear bitmap's depths (texture slot 3), with the fog flag in bit 24.
+pub(crate) fn clear_bitmap_depths(vram: &HeapMem) -> Vec<u32> {
+    clear_bitmap_texels(vram, 0x60000)
+        .map(|val| ((val & 0x7FFF) << 9) | 0x1FF | ((val & 0x8000) << 9))
+        .collect()
 }
 
 fn rgb5_to_float(color: u32) -> [f32; 3] {
@@ -947,28 +981,12 @@ impl GlRenderer3d {
 
     fn update_clear_bitmap(&mut self, vram: &HeapMem) {
         let gl = &self.objects.gl;
-        let texels = |offset: usize| {
-            let bytes = vram.bytes()[offset..][..0x20000].as_chunks().0;
-            bytes.iter().map(|bytes| u32::from(u16::from_le_bytes(*bytes)))
-        };
         if self.clear_bitmap_dirty & (1 << 0) != 0 {
-            let colors: Vec<u32> = texels(0x40000)
-                .map(|color| {
-                    // components other than 0 get an odd value
-                    let component = |shift: u32| {
-                        let val = (color.wrapping_shr(shift) & 0x1F) << 1;
-                        val | u32::from(val != 0)
-                    };
-                    let alpha = if color & 0x8000 != 0 { 31 } else { 0 };
-                    component(0) | (component(5) << 8) | (component(10) << 16) | (alpha << 24)
-                })
-                .collect();
+            let colors = clear_bitmap_colors(vram);
             upload_rows(gl, self.clear_bitmap[0], RGBA8UI, 256, 0..256, bytes_of(&colors));
         }
         if self.clear_bitmap_dirty & (1 << 1) != 0 {
-            let depths: Vec<u32> = texels(0x60000)
-                .map(|val| ((val & 0x7FFF) << 9) | 0x1FF | ((val & 0x8000) << 9))
-                .collect();
+            let depths = clear_bitmap_depths(vram);
             upload_rows(gl, self.clear_bitmap[1], R32UI, 256, 0..256, bytes_of(&depths));
         }
         self.clear_bitmap_dirty = 0;

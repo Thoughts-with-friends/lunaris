@@ -1,7 +1,8 @@
 //! `GPU_OpenGL.cpp`: the renderer that leaves its pictures in OpenGL textures.
 //!
 //! ```text
-//!   GlRenderer3d ──► 3D picture ─┬─► GlRenderer2d (A, B) ──► final pass ──► output (top, bottom)
+//!   GlRenderer3d or
+//!   ComputeRenderer3d ──► 3D picture ─┬─► GlRenderer2d (A, B) ──► final pass ──► output (top, bottom)
 //!        ▲                       │           ▲      │
 //!        └── display captures ◄──┴───────────┼──────┘
 //!                  │                         │
@@ -24,6 +25,7 @@ use glow::HasContext;
 use crate::{
     gpu::{DIRTY_SHIFT, Renderer, RendererSettings},
     gpu2d_opengl::GlRenderer2d,
+    gpu3d_compute::ComputeRenderer3d,
     gpu3d_opengl::GlRenderer3d,
     logging::error,
     nds::{Nds, NdsPtr},
@@ -144,10 +146,46 @@ impl Registers {
     }
 }
 
+/// `Rend3D`: the regular renderer, or the compute one (`IsCompute`).
+enum Renderer3d {
+    Gl(Box<GlRenderer3d>),
+    Compute(Box<ComputeRenderer3d>),
+}
+
+impl Renderer3d {
+    const fn output(&self) -> glow::Texture {
+        match self {
+            Self::Gl(rend) => rend.output,
+            Self::Compute(rend) => rend.output,
+        }
+    }
+
+    fn reset(&mut self) {
+        match self {
+            Self::Gl(rend) => rend.reset(),
+            Self::Compute(rend) => rend.reset(),
+        }
+    }
+
+    fn set_render_settings(&mut self, scale: i32, settings: &RendererSettings) {
+        match self {
+            Self::Gl(rend) => rend.set_render_settings(scale, settings.better_polygons),
+            Self::Compute(rend) => rend.set_render_settings(scale, settings.hires_coordinates),
+        }
+    }
+
+    fn render_frame(&mut self, shared: &Shared) {
+        match self {
+            Self::Gl(rend) => rend.render_frame(shared),
+            Self::Compute(rend) => rend.render_frame(shared),
+        }
+    }
+}
+
 pub struct GlRenderer {
     nds: NdsPtr,
     rend_2d: [GlRenderer2d; 2],
-    rend_3d: GlRenderer3d,
+    rend_3d: Renderer3d,
     shared: Shared,
 
     objects: GlObjects,
@@ -194,7 +232,9 @@ impl GlRenderer {
     /// # Errors
     ///
     /// If the context cannot do what is needed, with its message.
-    pub fn new(nds: &mut Nds, gl: &Arc<glow::Context>) -> Result<Self, String> {
+    /// With `compute`, the 3D scene comes from compute shaders, which need
+    /// OpenGL 4.3.
+    pub fn new(nds: &mut Nds, gl: &Arc<glow::Context>, compute: bool) -> Result<Self, String> {
         let nds = nds.gpu.nds();
         let mut objects = GlObjects::new(Arc::clone(gl));
 
@@ -286,12 +326,16 @@ impl GlRenderer {
 
         let rend_2d_a = GlRenderer2d::new(0, nds, Arc::clone(gl), None)?;
         let rend_2d_b = GlRenderer2d::new(1, nds, Arc::clone(gl), Some(&rend_2d_a))?;
-        let rend_3d = GlRenderer3d::new(nds, Arc::clone(gl))?;
+        let rend_3d = if compute {
+            Renderer3d::Compute(Box::new(ComputeRenderer3d::new(nds, Arc::clone(gl))?))
+        } else {
+            Renderer3d::Gl(Box::new(GlRenderer3d::new(nds, Arc::clone(gl))?))
+        };
 
         let ret = Self {
             nds,
             shared: Shared {
-                output_3d: rend_3d.output,
+                output_3d: rend_3d.output(),
                 output_2d: [rend_2d_a.output, rend_2d_b.output],
                 capture_128,
                 capture_256,
@@ -741,7 +785,7 @@ impl Renderer for GlRenderer {
         for rend in &mut self.rend_2d {
             rend.set_scale(scale);
         }
-        self.rend_3d.set_render_settings(scale, settings.better_polygons);
+        self.rend_3d.set_render_settings(scale, settings);
     }
 
     fn draw_scanline(&mut self, line: u32) {
@@ -859,6 +903,20 @@ impl Renderer for GlRenderer {
 
     fn framebuffers(&self) -> Option<[&[u32]; 2]> {
         None
+    }
+
+    fn needs_shader_compile(&self) -> bool {
+        match &self.rend_3d {
+            Renderer3d::Gl(_) => false,
+            Renderer3d::Compute(rend) => rend.needs_shader_compile(),
+        }
+    }
+
+    fn shader_compile_step(&mut self) -> (u32, u32) {
+        match &mut self.rend_3d {
+            Renderer3d::Gl(_) => (0, 0),
+            Renderer3d::Compute(rend) => rend.shader_compile_step(),
+        }
     }
 
     fn gl_framebuffer(&self) -> Option<(NonZeroU32, i32)> {

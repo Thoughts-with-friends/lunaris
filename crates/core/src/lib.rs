@@ -37,6 +37,8 @@ mod gpu2d_opengl;
 pub mod gpu2d_soft;
 pub mod gpu3d;
 #[cfg(feature = "opengl")]
+mod gpu3d_compute;
+#[cfg(feature = "opengl")]
 mod gpu3d_opengl;
 pub mod gpu3d_soft;
 #[cfg(feature = "opengl")]
