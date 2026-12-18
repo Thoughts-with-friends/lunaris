@@ -124,6 +124,9 @@ impl MelonEgui {
             remote_tuning: settings.remote,
             remote_stats: None,
             bindings: settings.bindings.clone(),
+            binding_presets: crate::bindings::load_presets(),
+            preset_name: String::new(),
+            capture: crate::bindings::Capture::default(),
             listening: None,
             dialog: None,
             // The environment variable still wins, because it is what a

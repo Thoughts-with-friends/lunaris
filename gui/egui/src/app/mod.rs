@@ -424,15 +424,23 @@ pub struct MelonEgui {
     pub(crate) undo_state: Option<Vec<u8>>,
     /// Emulated frames run since the cart booted, for [`Self::service_shot`].
     pub(crate) frames_run: u64,
-    /// Which key and which pad button each DS button answers to.
+    /// Which keys and which pad inputs each DS button answers to.
     pub bindings: crate::bindings::Bindings,
+    /// The user's named maps, shared by every instance (see
+    /// [`crate::bindings::Preset`]).
+    pub binding_presets: Vec<crate::bindings::Preset>,
+    /// The name typed for the next preset to be saved.
+    pub preset_name: String,
+    /// The chord being held while [`Self::listening`] waits.
+    pub capture: crate::bindings::Capture,
     /// The binding the Input dialog is waiting for a press to fill in.
     ///
-    /// While this is set the next key — or the next pad button — is taken as
-    /// the new binding rather than as a button press for the console, which is
+    /// While this is set the next chord held and let go — keys, or pad
+    /// buttons and sticks — is taken as the new binding rather than as a
+    /// button press for the console, which is
     /// why it lives here rather than in the pane: [`Self::advance`] has to know
     /// not to hand that press to the cart.
-    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Device)>,
+    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Slot)>,
 
     /// The file dialog that is open, if any, and what it is asking about.
     ///

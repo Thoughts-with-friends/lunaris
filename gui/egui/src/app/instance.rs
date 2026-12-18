@@ -74,7 +74,7 @@ pub(crate) struct Instance {
     pub(crate) audio: Result<Audio, String>,
     pub(crate) audio_opened: Option<crate::file::settings::AudioOutput>,
     /// The binding its Controls page is waiting for a press to fill in.
-    pub(crate) listening: Option<(crate::bindings::DsInput, crate::bindings::Device)>,
+    pub(crate) listening: Option<(crate::bindings::DsInput, crate::bindings::Slot)>,
     /// Its frames per second, for the status bar.
     pub(crate) fps: f64,
     /// Its cheat list and the cheat dialog's state.

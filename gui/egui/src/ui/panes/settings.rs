@@ -586,39 +586,38 @@ fn devices(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
 }
 
-/// The DS buttons and what each is bound to.
+/// The DS buttons and what each is bound to, and the presets.
 fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    use crate::bindings::{Device, DsInput};
+    use crate::bindings::{DsInput, Slot};
 
     // Collected first and applied after the grid: the closures below borrow
     // `app` for the whole of it.
-    let mut arm: Option<(DsInput, Device)> = None;
-    let mut clear: Option<(DsInput, Device)> = None;
-    let mut reset = false;
+    let mut arm: Option<(DsInput, Slot)> = None;
+    let mut clear: Option<(DsInput, Slot)> = None;
     let listening = app.listening;
     let tr = app.translations.get(&app.language);
+    let held: Option<String> = (!app.capture.parts().is_empty()).then(|| {
+        let labels: Vec<&str> = app.capture.parts().iter().map(|part| part.label()).collect();
+        labels.join(" + ")
+    });
 
     section(ui, tr.t(K::ButtonsSection), |ui| {
         egui::Grid::new("bindings").striped(true).num_columns(4).show(ui, |ui| {
             ui.label("");
             ui.strong(tr.t(K::Keyboard));
-            ui.strong(tr.t(K::ControllerButton));
-            ui.strong(tr.t(K::Stick));
+            ui.strong(tr.t(K::Controller));
+            ui.strong(tr.t(K::Controller2));
             ui.end_row();
 
             for input in DsInput::ALL {
                 let binding = app.bindings.get(input);
                 ui.label(input.label(tr));
-                for (device, bound) in [
-                    (Device::Keyboard, binding.key.clone()),
-                    (Device::Pad, binding.button.clone()),
-                    (Device::Stick, binding.axis().map(|axis| axis.label().to_owned())),
-                ] {
-                    let armed = listening == Some((input, device));
+                for slot in Slot::ALL {
+                    let armed = listening == Some((input, slot));
                     let text = if armed {
-                        tr.s(K::PressKey)
+                        held.clone().unwrap_or_else(|| tr.s(K::PressKey))
                     } else {
-                        bound.unwrap_or_else(|| "—".to_owned())
+                        binding.label(slot).unwrap_or_else(|| "—".to_owned())
                     };
                     let cell = ui
                         .add(
@@ -628,10 +627,10 @@ fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
                         )
                         .on_hover_text(tr.t(K::RebindHint));
                     if cell.clicked() {
-                        arm = Some((input, device));
+                        arm = Some((input, slot));
                     }
                     if cell.secondary_clicked() {
-                        clear = Some((input, device));
+                        clear = Some((input, slot));
                     }
                 }
                 ui.end_row();
@@ -647,20 +646,87 @@ fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
             ui.label(tr.t(K::WaitingForPress));
         }
         ui.label(tr.t(K::StickExplained));
-        reset = ui.button(tr.t(K::ResetBindings)).clicked();
     });
 
     if let Some(armed) = arm {
         app.listening = Some(armed);
+        app.capture.reset();
     }
-    if let Some((input, device)) = clear {
-        app.bindings.clear(input, device);
+    if let Some((input, slot)) = clear {
+        app.bindings.clear(input, slot);
         app.listening = None;
         app.save_settings();
     }
-    if reset {
-        app.bindings = crate::bindings::Bindings::default();
+
+    presets(app, ui);
+}
+
+/// Swap in a whole map at once, or keep the current one under a name.
+fn presets(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
+    let builtin = crate::bindings::builtin_presets();
+    let mut apply: Option<crate::bindings::Bindings> = None;
+    let mut delete: Option<usize> = None;
+    let mut save = false;
+
+    section(ui, tr.t(K::Presets), |ui| {
+        egui::ComboBox::from_id_salt("binding-presets")
+            .selected_text(tr.t(K::PresetChoose))
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (key, bindings) in &builtin {
+                    let current = *bindings == app.bindings;
+                    if ui.selectable_label(current, tr.t(*key)).clicked() {
+                        apply = Some(bindings.clone());
+                    }
+                }
+                if !app.binding_presets.is_empty() {
+                    ui.separator();
+                }
+                for preset in &app.binding_presets {
+                    let current = preset.bindings == app.bindings;
+                    if ui.selectable_label(current, &preset.name).clicked() {
+                        apply = Some(preset.bindings.clone());
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::PresetName));
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut app.preset_name).desired_width(160.0));
+            let named = !app.preset_name.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            save = ui.add_enabled(named, egui::Button::new(tr.t(K::SavePreset))).clicked()
+                || (named && enter);
+        });
+        for (n, preset) in app.binding_presets.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(&preset.name);
+                if ui.small_button(tr.t(K::DeletePreset)).clicked() {
+                    delete = Some(n);
+                }
+            });
+        }
+    });
+
+    if let Some(bindings) = apply {
+        app.bindings = bindings;
         app.listening = None;
         app.save_settings();
+    }
+    if save {
+        let name = app.preset_name.trim().to_owned();
+        let preset = crate::bindings::Preset { name: name.clone(), bindings: app.bindings.clone() };
+        // Saving under a name already used replaces that preset.
+        match app.binding_presets.iter_mut().find(|it| it.name == name) {
+            Some(existing) => *existing = preset,
+            None => app.binding_presets.push(preset),
+        }
+        app.preset_name.clear();
+        crate::bindings::save_presets(&app.binding_presets);
+    }
+    if let Some(n) = delete {
+        app.binding_presets.remove(n);
+        crate::bindings::save_presets(&app.binding_presets);
     }
 }

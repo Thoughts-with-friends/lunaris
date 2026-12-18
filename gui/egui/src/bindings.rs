@@ -1,4 +1,4 @@
-//! Which key and which pad button each DS button answers to.
+//! Which keys and which pad inputs each DS button answers to.
 //!
 //! # Why this is a setting rather than a constant
 //!
@@ -7,7 +7,21 @@
 //! a pad whose face buttons are labelled the other way round needs the two
 //! swapped — neither of which a fixed table can answer. So the whole map is
 //! saved with the rest of the instance's settings and edited in
-//! `Settings ▸ Controls`, laid out the way melonDS lays it out.
+//! `Settings ▸ Controls`, laid out the way melonDS lays it out. Whole maps can
+//! also be kept as named [`Preset`]s and swapped in at once.
+//!
+//! # Slots and chords
+//!
+//! Each DS button has three [`Slot`]s: one for the keyboard and two for a
+//! controller. A slot holds a **chord**: one input, or several that have to be
+//! held together (`Shift + X`, `LeftTrigger2 + South`). A controller slot takes
+//! buttons and stick directions alike — a stick pushed one way is just another
+//! thing that can be held — so out of the box Up is `DPadUp` in the first
+//! controller slot and the left stick pushed up in the second.
+//!
+//! When one chord is held in full, the chords inside it do not also fire:
+//! holding `Shift + X` presses whatever `Shift + X` is bound to, not that and
+//! whatever plain `X` is bound to as well.
 //!
 //! # How it is stored
 //!
@@ -17,17 +31,16 @@
 //! library renumbers its enum, and a person editing the JSON by hand should be
 //! able to read it.
 //!
-//! An unknown name is dropped rather than refused, leaving that button
-//! unbound — a file from a newer version must not stop the emulator starting.
+//! A chord with a name this version does not know is left inert rather than
+//! refused — a file from a newer version must not stop the emulator starting.
 //!
-//! # Sticks
-//!
-//! Each DS button may also answer to one direction of either analog stick
-//! (`"LeftStickY+"` is the left stick pushed up). Out of the box the left stick
-//! is the D-pad and the right stick is free, but both are bound like anything
-//! else. A file written before sticks were bindable has no `axis` at all, and
-//! reads as those defaults rather than as "unbound", so nobody's stick stops
-//! working on upgrade.
+//! A file from before chords, with one `key`, `button` and `axis` per DS
+//! button, reads as those in the keyboard, first and second controller slots;
+//! one from before sticks were bindable, with no `axis` at all, gets the
+//! default stick directions rather than none, so nobody's stick stops working
+//! on upgrade.
+
+use std::path::PathBuf;
 
 use melon_core_api::keys;
 
@@ -129,7 +142,7 @@ impl DsInput {
     }
 
     /// The default stick direction: the left stick is the D-pad.
-    fn default_axis(self) -> Option<&'static str> {
+    const fn default_axis(self) -> Option<&'static str> {
         match self {
             Self::Up => Some("LeftStickY+"),
             Self::Down => Some("LeftStickY-"),
@@ -163,48 +176,208 @@ impl DsInput {
     }
 }
 
-/// What one DS button is bound to. Any part may be unbound.
-#[derive(Clone, Default, PartialEq, Eq, Debug)]
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(default)]
-pub struct Binding {
-    /// An `egui::Key` by its own name, as `Key::name` spells it.
-    pub key: Option<String>,
-    /// A `gilrs::Button` by the name in [`PAD_BUTTONS`].
-    pub button: Option<String>,
-    /// A stick direction by the name in [`STICK_DIRECTIONS`]. A file without
-    /// the field reads as [`AXIS_UNREAD`], which [`Bindings`] then turns into
-    /// the default; see the module's Sticks note.
-    #[serde(default = "axis_unread")]
-    pub axis: Option<String>,
+/// Which of a DS button's three chords is meant.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Slot {
+    Keyboard,
+    Pad,
+    Pad2,
 }
 
-/// What an `axis` missing from the file reads as, before [`Bindings`] puts
-/// the default in its place. Not a name any stick direction has.
-const AXIS_UNREAD: &str = "?";
+impl Slot {
+    pub const ALL: [Self; 3] = [Self::Keyboard, Self::Pad, Self::Pad2];
 
-fn axis_unread() -> Option<String> {
-    Some(AXIS_UNREAD.to_owned())
+    /// Whether this slot takes controller inputs rather than keys.
+    #[must_use]
+    pub const fn is_pad(self) -> bool {
+        !matches!(self, Self::Keyboard)
+    }
+}
+
+/// A keyboard modifier, which egui reports apart from the keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Modifier {
+    Shift,
+    Ctrl,
+    Alt,
+}
+
+const MODIFIERS: [(Modifier, &str); 3] =
+    [(Modifier::Shift, "Shift"), (Modifier::Ctrl, "Ctrl"), (Modifier::Alt, "Alt")];
+
+impl Modifier {
+    const fn held(self, modifiers: egui::Modifiers) -> bool {
+        match self {
+            Self::Shift => modifiers.shift,
+            Self::Ctrl => modifiers.ctrl,
+            Self::Alt => modifiers.alt,
+        }
+    }
+}
+
+/// One thing that can be held: part of a chord.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    Key(egui::Key),
+    Modifier(Modifier),
+    Button(gilrs::Button),
+    Stick(StickDirection),
+}
+
+impl Part {
+    /// The part a stored name means, or nothing. The four name spaces do not
+    /// overlap, so a name alone says which kind it is.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        if let Some((m, _)) = MODIFIERS.iter().find(|(_, it)| *it == name) {
+            return Some(Self::Modifier(*m));
+        }
+        if let Some(button) = button_from_name(name) {
+            return Some(Self::Button(button));
+        }
+        if let Some(direction) = axis_from_name(name) {
+            return Some(Self::Stick(direction));
+        }
+        egui::Key::from_name(name).map(Self::Key)
+    }
+
+    /// The name it is stored under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Key(key) => key.name(),
+            Self::Modifier(m) => MODIFIERS.iter().find(|(it, _)| *it == m).map_or("?", |(_, n)| n),
+            Self::Button(button) => button_name(button),
+            Self::Stick(direction) => direction.name(),
+        }
+    }
+
+    /// What the Controls page shows for it.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stick(direction) => direction.label(),
+            other => other.name(),
+        }
+    }
+}
+
+/// The parts `names` mean, or nothing if any of them means nothing (an inert
+/// chord) or there are none.
+fn chord(names: &[String]) -> Option<Vec<Part>> {
+    if names.is_empty() {
+        return None;
+    }
+    names.iter().map(|name| Part::from_name(name)).collect()
+}
+
+/// Whether `inner` is a strict subset of `outer`.
+fn strict_subset(inner: &[Part], outer: &[Part]) -> bool {
+    inner.len() < outer.len() && inner.iter().all(|part| outer.contains(part))
+}
+
+/// Whether two chords hold the same parts, in whatever order.
+fn same_chord(a: &[String], b: &[String]) -> bool {
+    a.len() == b.len() && a.iter().all(|name| b.contains(name))
+}
+
+/// The key mask of the chords `held` says are held in full, leaving out any
+/// chord that a larger held chord contains (see the module's Slots and chords
+/// note).
+fn mask_of(chords: &[(u32, Vec<Part>)], held: impl Fn(Part) -> bool) -> u32 {
+    let full: Vec<&(u32, Vec<Part>)> =
+        chords.iter().filter(|(_, parts)| parts.iter().all(|part| held(*part))).collect();
+    full.iter()
+        .filter(|(_, parts)| !full.iter().any(|(_, other)| strict_subset(parts, other)))
+        .fold(0, |mask, (bit, _)| mask | bit)
+}
+
+/// What one DS button is bound to: a chord per [`Slot`], each possibly empty.
+#[derive(Clone, Default, PartialEq, Eq, Debug, serde::Serialize)]
+pub struct Binding {
+    /// The keyboard chord: `egui::Key` names, as `Key::name` spells them, and
+    /// `Shift`, `Ctrl` or `Alt`.
+    pub keys: Vec<String>,
+    /// The first controller chord: names from [`PAD_BUTTONS`] and
+    /// [`STICK_DIRECTIONS`].
+    pub pad: Vec<String>,
+    /// The second controller chord.
+    pub pad2: Vec<String>,
 }
 
 impl Binding {
-    /// The key this is bound to, if the name still means something.
+    /// The chord in `slot`, as stored.
     #[must_use]
-    pub fn key(&self) -> Option<egui::Key> {
-        self.key.as_deref().and_then(egui::Key::from_name)
+    pub fn slot(&self, slot: Slot) -> &[String] {
+        match slot {
+            Slot::Keyboard => &self.keys,
+            Slot::Pad => &self.pad,
+            Slot::Pad2 => &self.pad2,
+        }
     }
 
-    /// The pad button this is bound to, if the name still means something.
-    #[must_use]
-    pub fn button(&self) -> Option<gilrs::Button> {
-        self.button.as_deref().and_then(button_from_name)
+    fn slot_mut(&mut self, slot: Slot) -> &mut Vec<String> {
+        match slot {
+            Slot::Keyboard => &mut self.keys,
+            Slot::Pad => &mut self.pad,
+            Slot::Pad2 => &mut self.pad2,
+        }
     }
 
-    /// The stick direction this is bound to, if the name still means
-    /// something.
+    /// The chord in `slot` as the Controls page shows it, or nothing.
     #[must_use]
-    pub fn axis(&self) -> Option<StickDirection> {
-        self.axis.as_deref().and_then(axis_from_name)
+    pub fn label(&self, slot: Slot) -> Option<String> {
+        let names = self.slot(slot);
+        if names.is_empty() {
+            return None;
+        }
+        let labels: Vec<&str> = names
+            .iter()
+            .map(|name| Part::from_name(name).map_or(name.as_str(), |part| part.label()))
+            .collect();
+        Some(labels.join(" + "))
+    }
+}
+
+/// A [`Binding`] as a file may hold it: this version's chords, or the single
+/// `key`, `button` and `axis` of an older one.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct StoredBinding {
+    keys: Option<Vec<String>>,
+    pad: Option<Vec<String>>,
+    pad2: Option<Vec<String>>,
+    key: Option<String>,
+    button: Option<String>,
+    /// `None` when the file does not mention it, `Some(None)` when it says
+    /// `null`.
+    #[serde(deserialize_with = "present")]
+    axis: Option<Option<String>>,
+}
+
+/// Tells a field set to `null` from one left out.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    <Option<String> as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+impl StoredBinding {
+    fn into_binding(self, input: DsInput) -> Binding {
+        if self.keys.is_some() || self.pad.is_some() || self.pad2.is_some() {
+            return Binding {
+                keys: self.keys.unwrap_or_default(),
+                pad: self.pad.unwrap_or_default(),
+                pad2: self.pad2.unwrap_or_default(),
+            };
+        }
+        let axis = match self.axis {
+            Some(axis) => axis,
+            None => input.default_axis().map(str::to_owned),
+        };
+        Binding {
+            keys: self.key.into_iter().collect(),
+            pad: self.button.into_iter().collect(),
+            pad2: axis.into_iter().collect(),
+        }
     }
 }
 
@@ -217,16 +390,10 @@ impl Binding {
 pub struct Bindings(Vec<(DsInput, Binding)>);
 
 impl<'de> serde::Deserialize<'de> for Bindings {
-    /// As written, except that an `axis` the file does not mention becomes
-    /// that button's default stick direction.
+    /// As written, with an older file's single inputs moved into their slots.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut entries = Vec::<(DsInput, Binding)>::deserialize(deserializer)?;
-        for (input, binding) in &mut entries {
-            if binding.axis.as_deref() == Some(AXIS_UNREAD) {
-                binding.axis = input.default_axis().map(str::to_owned);
-            }
-        }
-        Ok(Self(entries))
+        let entries = Vec::<(DsInput, StoredBinding)>::deserialize(deserializer)?;
+        Ok(Self(entries.into_iter().map(|(input, b)| (input, b.into_binding(input))).collect()))
     }
 }
 
@@ -240,9 +407,9 @@ impl Default for Bindings {
                     (
                         input,
                         Binding {
-                            key: Some(input.default_key().name().to_owned()),
-                            button: Some(button_name(input.default_button()).to_owned()),
-                            axis: input.default_axis().map(str::to_owned),
+                            keys: vec![input.default_key().name().to_owned()],
+                            pad: vec![button_name(input.default_button()).to_owned()],
+                            pad2: input.default_axis().map(str::to_owned).into_iter().collect(),
                         },
                     )
                 })
@@ -275,60 +442,53 @@ impl Bindings {
         }
     }
 
-    /// Bind `input`'s key, taking it off whatever else had it.
+    /// Put `parts` in `input`'s `slot`, taking the same chord off whatever
+    /// else had it.
     ///
-    /// Exclusive because two DS buttons on one key is never what somebody
-    /// meant: the second one silently shadows the first, and the dialog would
-    /// show a map that does not behave the way it reads.
-    pub fn bind_key(&mut self, input: DsInput, key: egui::Key) {
+    /// Exclusive because two DS buttons on one chord is never what somebody
+    /// meant: both fire at once, and the dialog would show a map that does not
+    /// behave the way it reads.
+    pub fn bind(&mut self, input: DsInput, slot: Slot, parts: &[Part]) {
+        let names: Vec<String> = parts.iter().map(|part| part.name().to_owned()).collect();
         for (other, binding) in &mut self.0 {
-            if *other != input && binding.key() == Some(key) {
-                binding.key = None;
+            for other_slot in Slot::ALL {
+                let taken = (*other, other_slot) != (input, slot)
+                    && other_slot.is_pad() == slot.is_pad()
+                    && same_chord(binding.slot(other_slot), &names);
+                if taken {
+                    binding.slot_mut(other_slot).clear();
+                }
             }
         }
         let mut binding = self.get(input);
-        binding.key = Some(key.name().to_owned());
+        *binding.slot_mut(slot) = names;
         self.set(input, binding);
     }
 
-    /// Bind `input`'s pad button, taking it off whatever else had it.
-    pub fn bind_button(&mut self, input: DsInput, button: gilrs::Button) {
-        for (other, binding) in &mut self.0 {
-            if *other != input && binding.button() == Some(button) {
-                binding.button = None;
-            }
-        }
+    /// Leave `input`'s `slot` empty.
+    pub fn clear(&mut self, input: DsInput, slot: Slot) {
         let mut binding = self.get(input);
-        binding.button = Some(button_name(button).to_owned());
+        binding.slot_mut(slot).clear();
         self.set(input, binding);
     }
 
-    /// Bind `input`'s stick direction, taking it off whatever else had it.
-    pub fn bind_axis(&mut self, input: DsInput, direction: StickDirection) {
-        for (other, binding) in &mut self.0 {
-            if *other != input && binding.axis() == Some(direction) {
-                binding.axis = None;
-            }
-        }
-        let mut binding = self.get(input);
-        binding.axis = Some(direction.name().to_owned());
-        self.set(input, binding);
+    /// Every chord in the slots `pad` picks out, with the bit it presses.
+    fn chords(&self, pad: bool) -> Vec<(u32, Vec<Part>)> {
+        self.entries()
+            .flat_map(|(input, binding)| {
+                Slot::ALL
+                    .into_iter()
+                    .filter(|slot| slot.is_pad() == pad)
+                    .filter_map(|slot| chord(binding.slot(slot)))
+                    .map(move |parts| (input.bit(), parts))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
 
-    /// Leave `input` with no key, no pad button, or no stick direction.
-    pub fn clear(&mut self, input: DsInput, device: Device) {
-        let mut binding = self.get(input);
-        match device {
-            Device::Keyboard => binding.key = None,
-            Device::Pad => binding.button = None,
-            Device::Stick => binding.axis = None,
-        }
-        self.set(input, binding);
-    }
-
-    /// The DS key mask the keyboard is holding, plus any key pressed during
-    /// this pass even if it was already let go: a tap shorter than a repaint
-    /// otherwise never reaches the console (the keyboard's version of
+    /// The DS key mask the keyboard is holding. A key pressed during this pass
+    /// counts as held even if it was already let go: a tap shorter than a
+    /// repaint otherwise never reaches the console (the keyboard's version of
     /// [`crate::pad`]'s Latency note).
     #[must_use]
     pub fn key_mask(&self, input: &egui::InputState) -> u32 {
@@ -337,50 +497,161 @@ impl Bindings {
                 matches!(event, egui::Event::Key { key: k, pressed: true, .. } if *k == key)
             })
         };
-        self.entries()
-            .filter(|(_, binding)| {
-                binding.key().is_some_and(|key| input.key_down(key) || tapped(key))
-            })
-            .fold(0, |mask, (it, _)| mask | it.bit())
+        mask_of(&self.chords(false), |part| match part {
+            Part::Key(key) => input.key_down(key) || tapped(key),
+            Part::Modifier(m) => m.held(input.modifiers),
+            Part::Button(_) | Part::Stick(_) => false,
+        })
     }
 
-    /// The bit `button` contributes to the key mask, or 0 if nothing is bound
-    /// to it.
-    ///
-    /// The event-driven counterpart of [`Self::pad_mask`]: that one asks the
-    /// pad what is *held*, this one turns a press that has already been and
-    /// gone into the same mask. See [`crate::pad`]'s Latency note.
+    /// The DS key mask one pad is holding, its buttons and its sticks. A button
+    /// in `pressed` counts as held even if it was already let go; see
+    /// [`crate::pad`]'s Latency note.
     #[must_use]
-    pub fn button_bit(&self, button: gilrs::Button) -> u32 {
-        self.entries()
-            .find(|(_, binding)| binding.button() == Some(button))
-            .map_or(0, |(input, _)| input.bit())
+    pub fn pad_mask(&self, pad: &gilrs::Gamepad<'_>, pressed: &[gilrs::Button]) -> u32 {
+        mask_of(&self.chords(true), |part| match part {
+            Part::Button(button) => pad.is_pressed(button) || pressed.contains(&button),
+            Part::Stick(direction) => direction.held(pad),
+            Part::Key(_) | Part::Modifier(_) => false,
+        })
     }
 
-    /// Whether any DS button answers to `button`.
+    /// Whether any controller chord uses `button`.
     #[must_use]
     pub fn is_bound(&self, button: gilrs::Button) -> bool {
-        self.button_bit(button) != 0
-    }
-
-    /// The DS key mask one pad is holding, its buttons and its sticks.
-    #[must_use]
-    pub fn pad_mask(&self, pad: &gilrs::Gamepad<'_>) -> u32 {
-        self.entries()
-            .filter(|(_, binding)| {
-                binding.button().is_some_and(|b| pad.is_pressed(b))
-                    || binding.axis().is_some_and(|axis| axis.held(pad))
-            })
-            .fold(0, |mask, (it, _)| mask | it.bit())
+        self.chords(true).iter().any(|(_, parts)| parts.contains(&Part::Button(button)))
     }
 }
 
-/// Which part of a binding is being edited.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Device {
-    Keyboard,
-    Pad,
-    Stick,
+/// Collects a chord for the Controls page: everything held from the first
+/// press until all of it is let go.
+#[derive(Clone, Default, Debug)]
+pub struct Capture {
+    parts: Vec<Part>,
+}
+
+/// The most parts a chord takes; a hand pressing more is mashing.
+pub const MAX_CHORD: usize = 4;
+
+impl Capture {
+    /// Note what is held now. Returns the chord once something was held and
+    /// nothing is any more.
+    pub fn update(&mut self, held: &[Part]) -> Option<Vec<Part>> {
+        if held.is_empty() {
+            return (!self.parts.is_empty()).then(|| std::mem::take(&mut self.parts));
+        }
+        for part in held {
+            if !self.parts.contains(part) && self.parts.len() < MAX_CHORD {
+                self.parts.push(*part);
+            }
+        }
+        None
+    }
+
+    /// What has been held so far.
+    #[must_use]
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    pub fn reset(&mut self) {
+        self.parts.clear();
+    }
+}
+
+/// The keyboard parts `input` holds now, keys pressed during this pass
+/// included.
+#[must_use]
+pub fn held_keys(input: &egui::InputState) -> Vec<Part> {
+    let mut held: Vec<Part> = MODIFIERS
+        .iter()
+        .filter(|(m, _)| m.held(input.modifiers))
+        .map(|(m, _)| Part::Modifier(*m))
+        .collect();
+    for key in egui::Key::ALL {
+        let tapped = input.events.iter().any(
+            |event| matches!(event, egui::Event::Key { key: k, pressed: true, .. } if k == key),
+        );
+        if input.key_down(*key) || tapped {
+            held.push(Part::Key(*key));
+        }
+    }
+    held
+}
+
+/// A named map, offered in the Controls page's preset list.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Preset {
+    pub name: String,
+    pub bindings: Bindings,
+}
+
+/// The maps every build offers, by their i18n key.
+#[must_use]
+pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
+    use crate::i18n::I18nKey as K;
+    use egui::Key;
+
+    let mut wasd = Bindings::default();
+    for (input, key) in [
+        (DsInput::Up, Key::W),
+        (DsInput::Left, Key::A),
+        (DsInput::Down, Key::S),
+        (DsInput::Right, Key::D),
+        (DsInput::A, Key::L),
+        (DsInput::B, Key::K),
+        (DsInput::X, Key::I),
+        (DsInput::Y, Key::J),
+        (DsInput::L, Key::Q),
+        (DsInput::R, Key::E),
+        (DsInput::Start, Key::Enter),
+        (DsInput::Select, Key::Backspace),
+    ] {
+        wasd.bind(input, Slot::Keyboard, &[Part::Key(key)]);
+    }
+
+    // The letters printed on an Xbox-style pad: A at the bottom, B on the right.
+    let mut by_label = Bindings::default();
+    for (input, button) in [
+        (DsInput::A, gilrs::Button::South),
+        (DsInput::B, gilrs::Button::East),
+        (DsInput::X, gilrs::Button::West),
+        (DsInput::Y, gilrs::Button::North),
+    ] {
+        by_label.bind(input, Slot::Pad, &[Part::Button(button)]);
+    }
+
+    vec![
+        (K::PresetMelonds, Bindings::default()),
+        (K::PresetWasd, wasd),
+        (K::PresetPadLabels, by_label),
+    ]
+}
+
+/// Where the user's presets are kept: one file for every instance, so a map
+/// saved in one window can be picked in another.
+fn presets_path() -> PathBuf {
+    crate::file::settings::instances_dir().join("binding_presets.json")
+}
+
+/// The user's presets, or none if the file is missing or unreadable.
+#[must_use]
+pub fn load_presets() -> Vec<Preset> {
+    std::fs::read_to_string(presets_path())
+        .ok()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default()
+}
+
+/// Write the user's presets, logging rather than failing.
+pub fn save_presets(presets: &[Preset]) {
+    let path = presets_path();
+    let written = serde_json::to_string_pretty(presets)
+        .map_err(std::io::Error::other)
+        .and_then(|json| std::fs::write(&path, json));
+    if let Err(e) = written {
+        log::warn!("could not write {}: {e}", path.display());
+    }
 }
 
 /// Past this, a stick counts as pushed that way. Generous, because what it
@@ -486,21 +757,16 @@ pub fn button_from_name(name: &str) -> Option<gilrs::Button> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Binding, Bindings, Device, DsInput, PAD_BUTTONS, STICK_DIRECTIONS, axis_from_name,
-        button_from_name, button_name,
-    };
+    use super::*;
 
-    /// The event-latched half of pad input: a press that has already ended has
-    /// to reach the same bit `pad_mask` would have produced for it while held.
-    /// See [`crate::pad`]'s Latency note.
-    #[test]
-    fn a_pad_button_maps_to_the_bit_its_binding_names() {
-        let bindings = Bindings::default();
-        assert_eq!(bindings.button_bit(gilrs::Button::East), DsInput::A.bit());
-        assert_eq!(bindings.button_bit(gilrs::Button::South), DsInput::B.bit());
-        assert_eq!(bindings.button_bit(gilrs::Button::Start), DsInput::Start.bit());
-        assert_eq!(bindings.button_bit(gilrs::Button::LeftThumb), 0, "nothing is bound to it");
+    fn names(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|it| (*it).to_owned()).collect()
+    }
+
+    /// A chord's mask with `held` held, through the same filter the real
+    /// inputs go through.
+    fn mask(bindings: &Bindings, pad: bool, held: &[Part]) -> u32 {
+        mask_of(&bindings.chords(pad), |part| held.contains(&part))
     }
 
     /// The speed button steps the emulation only while it is free -- a user who
@@ -509,9 +775,8 @@ mod tests {
     fn the_speed_button_is_free_until_it_is_bound() {
         let mut bindings = Bindings::default();
         assert!(!bindings.is_bound(crate::pad::SPEED_BUTTON));
-        bindings.bind_button(DsInput::Select, crate::pad::SPEED_BUTTON);
+        bindings.bind(DsInput::Select, Slot::Pad2, &[Part::Button(crate::pad::SPEED_BUTTON)]);
         assert!(bindings.is_bound(crate::pad::SPEED_BUTTON));
-        assert_eq!(bindings.button_bit(crate::pad::SPEED_BUTTON), DsInput::Select.bit());
     }
 
     /// Every default has to survive being written out and read back, or the
@@ -520,8 +785,8 @@ mod tests {
     fn the_defaults_round_trip_through_their_names() {
         let bindings = Bindings::default();
         for (input, binding) in bindings.entries() {
-            assert!(binding.key().is_some(), "{input:?} lost its key");
-            assert!(binding.button().is_some(), "{input:?} lost its pad button");
+            assert!(chord(&binding.keys).is_some(), "{input:?} lost its key");
+            assert!(chord(&binding.pad).is_some(), "{input:?} lost its pad button");
         }
         let json = serde_json::to_string(&bindings).expect("serialisable");
         let back: Bindings = serde_json::from_str(&json).expect("readable");
@@ -545,118 +810,151 @@ mod tests {
             (DsInput::Up, "Up", "DPadUp"),
         ] {
             let binding = bindings.get(input);
-            assert_eq!(binding.key.as_deref(), Some(key), "{input:?}");
-            assert_eq!(binding.button.as_deref(), Some(button), "{input:?}");
+            assert_eq!(binding.keys, names(&[key]), "{input:?}");
+            assert_eq!(binding.pad, names(&[button]), "{input:?}");
         }
+        assert_eq!(bindings.get(DsInput::Up).pad2, names(&["LeftStickY+"]));
+        assert!(bindings.get(DsInput::A).pad2.is_empty(), "A has no default stick");
     }
 
-    /// Two DS buttons on one key is never intended: the second shadows the
-    /// first, and the dialog would show a map that does not behave as it reads.
+    /// Two DS buttons on one chord is never intended: both would fire.
     #[test]
-    fn binding_a_key_takes_it_off_whatever_had_it() {
+    fn binding_a_chord_takes_it_off_whatever_had_it() {
         let mut bindings = Bindings::default();
         // `Z` is B by default; give it to A instead.
-        bindings.bind_key(DsInput::A, egui::Key::Z);
-        assert_eq!(bindings.get(DsInput::A).key.as_deref(), Some("Z"));
-        assert_eq!(bindings.get(DsInput::B).key, None, "B kept a key that moved to A");
+        bindings.bind(DsInput::A, Slot::Keyboard, &[Part::Key(egui::Key::Z)]);
+        assert_eq!(bindings.get(DsInput::A).keys, names(&["Z"]));
+        assert!(bindings.get(DsInput::B).keys.is_empty(), "B kept a key that moved to A");
         // The pad half is untouched by a keyboard rebind.
-        assert_eq!(bindings.get(DsInput::B).button.as_deref(), Some("South"));
+        assert_eq!(bindings.get(DsInput::B).pad, names(&["South"]));
+
+        // A stick direction moves between controller slots the same way.
+        let up = Part::Stick(axis_from_name("LeftStickY+").expect("offered"));
+        bindings.bind(DsInput::X, Slot::Pad, &[up]);
+        assert_eq!(bindings.get(DsInput::X).pad, names(&["LeftStickY+"]));
+        assert!(bindings.get(DsInput::Up).pad2.is_empty());
+    }
+
+    /// A chord is a different chord from each of its parts: binding
+    /// `LeftTrigger2 + South` leaves plain `South` where it was.
+    #[test]
+    fn a_chord_does_not_take_its_parts() {
+        let mut bindings = Bindings::default();
+        let chord = [Part::Button(gilrs::Button::LeftTrigger2), Part::Button(gilrs::Button::South)];
+        bindings.bind(DsInput::Select, Slot::Pad2, &chord);
+        assert_eq!(bindings.get(DsInput::B).pad, names(&["South"]));
+        assert_eq!(bindings.get(DsInput::Select).pad2, names(&["LeftTrigger2", "South"]));
+    }
+
+    /// Holding a chord presses its button and not those of the chords inside
+    /// it; holding only part of it presses only what that part is bound to.
+    #[test]
+    fn a_held_chord_hides_the_chords_inside_it() {
+        let mut bindings = Bindings::default();
+        let (lt2, south) =
+            (Part::Button(gilrs::Button::LeftTrigger2), Part::Button(gilrs::Button::South));
+        bindings.bind(DsInput::Select, Slot::Pad2, &[lt2, south]);
+
+        assert_eq!(mask(&bindings, true, &[south]), DsInput::B.bit());
+        assert_eq!(mask(&bindings, true, &[lt2]), 0, "nothing is bound to LT2 alone");
+        assert_eq!(mask(&bindings, true, &[lt2, south]), DsInput::Select.bit(), "not B too");
+        // Something else held at the same time still counts.
+        let east = Part::Button(gilrs::Button::East);
+        assert_eq!(
+            mask(&bindings, true, &[lt2, south, east]),
+            DsInput::Select.bit() | DsInput::A.bit()
+        );
+
+        // And on the keyboard, with a modifier.
+        let shift = Part::Modifier(Modifier::Shift);
+        bindings.bind(DsInput::Start, Slot::Keyboard, &[shift, Part::Key(egui::Key::X)]);
+        assert_eq!(mask(&bindings, false, &[Part::Key(egui::Key::X)]), DsInput::A.bit());
+        assert_eq!(mask(&bindings, false, &[shift, Part::Key(egui::Key::X)]), DsInput::Start.bit());
     }
 
     #[test]
-    fn binding_a_pad_button_takes_it_off_whatever_had_it() {
+    fn clearing_leaves_the_other_slots_alone() {
         let mut bindings = Bindings::default();
-        bindings.bind_button(DsInput::L, gilrs::Button::East);
-        assert_eq!(bindings.get(DsInput::L).button.as_deref(), Some("East"));
-        assert_eq!(bindings.get(DsInput::A).button, None);
-    }
-
-    #[test]
-    fn clearing_leaves_the_other_half_alone() {
-        let mut bindings = Bindings::default();
-        bindings.clear(DsInput::A, Device::Keyboard);
-        assert_eq!(bindings.get(DsInput::A).key, None);
-        assert_eq!(bindings.get(DsInput::A).button.as_deref(), Some("East"));
+        bindings.clear(DsInput::A, Slot::Keyboard);
+        assert!(bindings.get(DsInput::A).keys.is_empty());
+        assert_eq!(bindings.get(DsInput::A).pad, names(&["East"]));
     }
 
     /// A file from another version must leave the emulator startable, with the
-    /// names it does not know simply unbound.
+    /// chords it does not understand inert.
     #[test]
-    fn an_unknown_name_reads_as_unbound() {
-        let json = r#"[["a", {"key": "NoSuchKey", "button": "NoSuchButton"}]]"#;
+    fn an_unknown_name_leaves_the_chord_inert() {
+        let json = r#"[["a", {"keys": ["X", "NoSuchKey"], "pad": ["East"]}]]"#;
         let bindings: Bindings = serde_json::from_str(json).expect("readable");
-        let binding = bindings.get(DsInput::A);
-        assert!(binding.key().is_none() && binding.button().is_none());
+        assert_eq!(mask(&bindings, false, &[Part::Key(egui::Key::X)]), 0);
+        assert_eq!(mask(&bindings, true, &[Part::Button(gilrs::Button::East)]), DsInput::A.bit());
         // And a button the file omits entirely.
         assert_eq!(bindings.get(DsInput::Start), Binding::default());
     }
 
-    /// A file from before sticks were bindable has no `axis`; the left stick
-    /// must keep driving the D-pad rather than go dead on upgrade.
+    /// A file from before chords moves its key, button and stick into the
+    /// keyboard and two controller slots; one from before sticks were bindable
+    /// gets the default sticks rather than none.
     #[test]
-    fn a_file_without_sticks_reads_as_the_default_sticks() {
-        let json = r#"[["up", {"key": "W", "button": "DPadUp"}], ["a", {"key": "X"}]]"#;
+    fn an_older_file_reads_into_the_slots() {
+        let json = r#"[["up", {"key": "W", "button": "DPadUp", "axis": "RightStickY+"}],
+                       ["down", {"key": "S", "button": "DPadDown"}],
+                       ["left", {"key": "A", "axis": null}]]"#;
         let bindings: Bindings = serde_json::from_str(json).expect("readable");
-        assert_eq!(bindings.get(DsInput::Up).axis.as_deref(), Some("LeftStickY+"));
-        assert_eq!(bindings.get(DsInput::A).axis, None, "A has no default direction");
-        // A stick deliberately unbound stays unbound.
-        let json = r#"[["up", {"key": "W", "axis": null}]]"#;
-        let bindings: Bindings = serde_json::from_str(json).expect("readable");
-        assert_eq!(bindings.get(DsInput::Up).axis, None);
-    }
-
-    #[test]
-    fn binding_a_stick_direction_takes_it_off_whatever_had_it() {
-        let mut bindings = Bindings::default();
-        let up = axis_from_name("LeftStickY+").expect("offered");
-        bindings.bind_axis(DsInput::X, up);
-        assert_eq!(bindings.get(DsInput::X).axis(), Some(up));
-        assert_eq!(bindings.get(DsInput::Up).axis, None);
-        bindings.clear(DsInput::X, Device::Stick);
-        assert_eq!(bindings.get(DsInput::X).axis, None);
-        assert_eq!(bindings.get(DsInput::X).button.as_deref(), Some("North"));
-    }
-
-    #[test]
-    fn every_offered_stick_direction_round_trips() {
-        for (direction, name) in STICK_DIRECTIONS {
-            assert_eq!(direction.name(), *name);
-            assert_eq!(axis_from_name(name), Some(*direction));
-        }
-        let right = Bindings::default();
-        assert!(
-            right.entries().all(|(_, b)| !b.axis.unwrap_or_default().starts_with("Right")),
-            "the right stick is free out of the box"
+        let up = bindings.get(DsInput::Up);
+        assert_eq!(
+            (up.keys, up.pad, up.pad2),
+            (names(&["W"]), names(&["DPadUp"]), names(&["RightStickY+"]))
         );
+        assert_eq!(bindings.get(DsInput::Down).pad2, names(&["LeftStickY-"]), "the default stick");
+        assert!(bindings.get(DsInput::Left).pad2.is_empty(), "deliberately unbound stays so");
     }
 
     #[test]
-    fn every_offered_pad_button_round_trips() {
-        for (button, name) in PAD_BUTTONS {
-            assert_eq!(button_name(*button), *name);
-            assert_eq!(button_from_name(name), Some(*button));
+    fn every_part_name_round_trips_and_none_overlap() {
+        let mut seen = Vec::new();
+        let parts = PAD_BUTTONS
+            .iter()
+            .map(|(b, _)| Part::Button(*b))
+            .chain(STICK_DIRECTIONS.iter().map(|(d, _)| Part::Stick(*d)))
+            .chain(MODIFIERS.iter().map(|(m, _)| Part::Modifier(*m)))
+            .chain(egui::Key::ALL.iter().map(|k| Part::Key(*k)));
+        for part in parts {
+            assert_eq!(Part::from_name(part.name()), Some(part), "{part:?}");
+            assert!(!seen.contains(&part.name()), "{} names two parts", part.name());
+            seen.push(part.name());
         }
-        assert_eq!(button_from_name("nonsense"), None);
         assert_eq!(button_name(gilrs::Button::Mode), "Unknown", "a button not offered");
     }
 
-    /// No two DS buttons may share a key or a button out of the box.
     #[test]
-    fn the_defaults_do_not_collide() {
-        let bindings = Bindings::default();
-        let mut keys: Vec<String> = Vec::new();
-        let mut buttons: Vec<String> = Vec::new();
-        for (_, binding) in bindings.entries() {
-            if let Some(key) = binding.key {
-                assert!(!keys.contains(&key), "{key} is bound twice");
-                keys.push(key);
-            }
-            if let Some(button) = binding.button {
-                assert!(!buttons.contains(&button), "{button} is bound twice");
-                buttons.push(button);
+    fn a_capture_is_everything_held_until_all_is_let_go() {
+        let (a, b) = (Part::Key(egui::Key::A), Part::Key(egui::Key::B));
+        let mut capture = Capture::default();
+        assert_eq!(capture.update(&[]), None, "nothing yet");
+        assert_eq!(capture.update(&[a]), None);
+        assert_eq!(capture.update(&[a, b]), None);
+        assert_eq!(capture.update(&[b]), None, "still holding B");
+        assert_eq!(capture.update(&[]), Some(vec![a, b]));
+        assert!(capture.parts().is_empty());
+    }
+
+    /// No two DS buttons may share a chord out of the box, in any preset.
+    #[test]
+    fn no_preset_binds_one_chord_twice() {
+        for (name, bindings) in builtin_presets() {
+            let mut seen: Vec<(bool, Vec<String>)> = Vec::new();
+            for (_, binding) in bindings.entries() {
+                for slot in Slot::ALL {
+                    let names = binding.slot(slot).to_vec();
+                    if names.is_empty() {
+                        continue;
+                    }
+                    let key = (slot.is_pad(), names);
+                    assert!(!seen.contains(&key), "{name:?} binds {key:?} twice");
+                    seen.push(key);
+                }
             }
         }
-        assert_eq!(keys.len(), DsInput::ALL.len());
-        assert_eq!(buttons.len(), DsInput::ALL.len());
     }
 }
