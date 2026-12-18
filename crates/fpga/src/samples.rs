@@ -215,10 +215,11 @@ pub fn counter() -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use crate::bus::{SLOT2_START, Slot2Device, Width};
-
     use super::{riscv_map as map, rv32::*, *};
-    use crate::slot::FpgaSlot;
+    use crate::{
+        bus::{SLOT2_START, Slot2Device, Width},
+        slot::FpgaSlot,
+    };
 
     const BASE: u32 = SLOT2_START;
 
@@ -426,10 +427,11 @@ mod tests {
 
 #[cfg(test)]
 mod bench {
-    use crate::bus::{SLOT2_START, Slot2Device, Width};
-
     use super::{riscv_map as map, rv32::*, *};
-    use crate::slot::FpgaSlot;
+    use crate::{
+        bus::{SLOT2_START, Slot2Device, Width},
+        slot::FpgaSlot,
+    };
 
     /// `cargo test --release -p ds_fpga clock_rate -- --ignored --nocapture`
     #[test]

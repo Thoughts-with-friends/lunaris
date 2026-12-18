@@ -13,8 +13,10 @@ mod reference_tests;
 
 use std::marker::PhantomData;
 
-use crate::arm::ArmCpu;
-use crate::logging::{debug, warn};
+use crate::{
+    arm::ArmCpu,
+    logging::{debug, warn},
+};
 
 /// The decode tables, filled in by `instr_table.rs`.
 ///

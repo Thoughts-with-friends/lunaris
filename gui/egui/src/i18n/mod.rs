@@ -52,8 +52,8 @@ mod tests {
 
     impl Dir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("lunaris-i18n-{name}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("lunaris-i18n-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -86,10 +86,7 @@ mod tests {
         let japanese = Language::from("ja-JP".to_owned());
         let locale = translations.locale(&japanese).expect("ja-JP is shipped");
         assert_eq!(locale.name, "日本語");
-        let missing: Vec<_> = I18nKey::ALL
-            .iter()
-            .filter(|key| !locale.map.has(**key))
-            .collect();
+        let missing: Vec<_> = I18nKey::ALL.iter().filter(|key| !locale.map.has(**key)).collect();
         assert!(missing.is_empty(), "ja-JP.json lacks {missing:?}");
         assert_eq!(translations.get(&japanese).t(I18nKey::FileLabel), "ファイル");
         assert_eq!(translations.get(&Language::default()).t(I18nKey::FileLabel), "File");

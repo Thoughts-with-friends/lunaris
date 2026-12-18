@@ -24,7 +24,6 @@ use std::{
 };
 
 use glow::HasContext;
-
 use melon_core::{
     ar_code::ArCode,
     gpu::RendererSettings,

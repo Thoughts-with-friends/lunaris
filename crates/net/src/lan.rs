@@ -460,9 +460,10 @@ impl Lan {
         };
 
         // enet_address_set_host
-        let resolved = (host_name, LAN_PORT).to_socket_addrs().ok().and_then(|mut addresses| {
-            addresses.find(SocketAddr::is_ipv4)
-        });
+        let resolved = (host_name, LAN_PORT)
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut addresses| addresses.find(SocketAddr::is_ipv4));
         let Some(addr) = resolved else {
             return false;
         };
@@ -1165,7 +1166,13 @@ impl MpInterface for Lan {
         self.recv_packet_generic(data, true, timestamp)
     }
 
-    fn recv_replies(&mut self, _inst: i32, packets: &mut [u8], timestamp: u64, aidmask: u16) -> u16 {
+    fn recv_replies(
+        &mut self,
+        _inst: i32,
+        packets: &mut [u8],
+        timestamp: u64,
+        aidmask: u16,
+    ) -> u16 {
         if self.host.is_none() {
             return 0;
         }
@@ -1195,7 +1202,8 @@ impl MpInterface for Lan {
                     let at = (aid.wrapping_sub(1) as usize).wrapping_mul(1024);
                     let payload = enetpacket.payload(len as usize);
                     if aid != 0
-                        && let Some(to) = packets.get_mut(at..).and_then(|to| to.get_mut(..payload.len()))
+                        && let Some(to) =
+                            packets.get_mut(at..).and_then(|to| to.get_mut(..payload.len()))
                     {
                         to.copy_from_slice(payload);
                         ret |= bit(aid);
@@ -1222,7 +1230,13 @@ mod tests {
 
     #[test]
     fn structs_go_over_the_wire_as_melonds_lays_them_out() {
-        let mut player = Player { id: 2, status: PlayerStatus::Client, address: LOCALHOST, ping: 9, ..Player::default() };
+        let mut player = Player {
+            id: 2,
+            status: PlayerStatus::Client,
+            address: LOCALHOST,
+            ping: 9,
+            ..Player::default()
+        };
         player.set_name("a name longer than thirty-one characters");
         let bytes = player.to_bytes();
         assert_eq!(bytes[36], 1);

@@ -191,7 +191,11 @@ pub(super) fn lan_players(app: &mut MelonEgui, ui: &mut egui::Ui) {
             ui.label(player.name());
             ui.label(tr.t(status));
             ui.monospace(player.address().to_string());
-            ui.monospace(if player.is_local_player { "-".to_owned() } else { format!("{} ms", player.ping) });
+            ui.monospace(if player.is_local_player {
+                "-".to_owned()
+            } else {
+                format!("{} ms", player.ping)
+            });
             ui.end_row();
         }
     });
@@ -227,7 +231,13 @@ pub(super) fn lan_setup(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let mut join = None;
     for (ip, game) in games {
         ui.horizontal(|ui| {
-            ui.label(format!("{}  {}  {}/{}", game.session_name(), ip, game.num_players, game.max_players));
+            ui.label(format!(
+                "{}  {}  {}/{}",
+                game.session_name(),
+                ip,
+                game.num_players,
+                game.max_players
+            ));
             if ui.button(tr.t(K::LanJoin)).clicked() {
                 join = Some(ip);
             }

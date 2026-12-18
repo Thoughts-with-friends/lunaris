@@ -13,8 +13,11 @@
 //!  Bus log: R/W  address  width  value  register
 //! ```
 
-use ds_fpga::bus::{Slot2Device, Width};
-use ds_fpga::{BlockSpec, FpgaSlot, codegen::Language};
+use ds_fpga::{
+    BlockSpec, FpgaSlot,
+    bus::{Slot2Device, Width},
+    codegen::Language,
+};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::emu::Emu;

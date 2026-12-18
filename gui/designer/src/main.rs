@@ -112,8 +112,10 @@ impl DesignerApp {
                 self.inside = true;
                 self.emu.set_fpga_inserted(true);
                 if let Some(mut fpga) = self.emu.fpga() {
-                    use ds_fpga::bus::{SLOT2_START, Slot2Device, Width};
-                    use ds_fpga::samples::{counter, riscv_map as map, riscv_rv32i};
+                    use ds_fpga::{
+                        bus::{SLOT2_START, Slot2Device, Width},
+                        samples::{counter, riscv_map as map, riscv_rv32i},
+                    };
                     fpga.remove(0);
                     if fpga.add_spec(riscv_rv32i()).is_ok() {
                         for (i, w) in counter().iter().enumerate() {

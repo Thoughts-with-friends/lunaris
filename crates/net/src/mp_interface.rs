@@ -89,8 +89,13 @@ mod tests {
 
     #[test]
     fn headers_round_trip_in_melonds_layout() {
-        let header =
-            MpPacketHeader { magic: 0x4946_494E, sender_id: 1, kind: 2 | (3 << 16), length: 5, timestamp: 6 };
+        let header = MpPacketHeader {
+            magic: 0x4946_494E,
+            sender_id: 1,
+            kind: 2 | (3 << 16),
+            length: 5,
+            timestamp: 6,
+        };
         let bytes = header.to_bytes();
         assert_eq!(&bytes[..4], b"NIFI");
         assert_eq!(bytes[16], 6);

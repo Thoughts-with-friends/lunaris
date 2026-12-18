@@ -21,7 +21,8 @@ use crate::{
     nds::NdsPtr,
     opengl_support::{
         GlObjects, Pod, R8UI, RGB5_A1, RGBA, alloc_2d, alloc_array, attach_layers, attach_texture,
-        bind_texture, bytes_of, color_mask, disable_tests_and_blending, draw_to, update_uniforms, upload_rows,
+        bind_texture, bytes_of, color_mask, disable_tests_and_blending, draw_to, update_uniforms,
+        upload_rows,
     },
 };
 
@@ -114,12 +115,7 @@ unsafe impl Pod for SpriteConfig {}
 
 impl Default for SpriteConfig {
     fn default() -> Self {
-        Self {
-            vram_mask: 0,
-            _pad: [0; 3],
-            rotscale: [[0; 4]; 32],
-            oam: [Sprite::default(); 128],
-        }
+        Self { vram_mask: 0, _pad: [0; 3], rotscale: [[0; 4]; 32], oam: [Sprite::default(); 128] }
     }
 }
 
@@ -294,8 +290,7 @@ impl Shaders {
 
         // generate mosaic lookup texture
         let mosaic_texture = objects.texture(glow::TEXTURE_2D, glow::CLAMP_TO_EDGE)?;
-        let mosaic: Vec<u8> =
-            (0_u8..16).flat_map(|size| (0..=size).cycle().take(256)).collect();
+        let mosaic: Vec<u8> = (0_u8..16).flat_map(|size| (0..=size).cycle().take(256)).collect();
         let format = [glow::R8I, glow::RED_INTEGER, glow::BYTE];
         alloc_2d(&objects.gl, mosaic_texture, format, [256, 16]);
         upload_rows(&objects.gl, mosaic_texture, format, 256, 0..16, &mosaic);
@@ -602,10 +597,7 @@ impl GlRenderer2d {
         let layers = u16::from(gpu2d.layer_enable | 0x20);
         let effect = (gpu2d.blend_cnt >> 6) & 0x3;
         let blend_layers = gpu2d.blend_cnt & layers & 0x3F;
-        if effect >= 2
-            && blend_layers == layers
-            && gpu2d.evy >= 16
-            && gpu2d.disp_cnt & 0xE000 == 0
+        if effect >= 2 && blend_layers == layers && gpu2d.evy >= 16 && gpu2d.disp_cnt & 0xE000 == 0
         {
             return false;
         }
@@ -631,8 +623,7 @@ impl GlRenderer2d {
             gpu.make_vram_flat_aobj_ext_pal_coherent(&obj);
             (bg, pal)
         } else {
-            let half: BitField<4> =
-                gpu.vram_dirty_bbg.derive_state(&gpu.vram_map_bbg.map, dirty);
+            let half: BitField<4> = gpu.vram_dirty_bbg.derive_state(&gpu.vram_map_bbg.map, dirty);
             gpu.make_vram_flat_bbg_coherent(&half);
             // engine B's 128K, repeated
             let bg = BitField { data: std::array::from_fn(|i| half.data[i & 0x3]) };
@@ -835,9 +826,7 @@ impl GlRenderer2d {
 
         cfg.win_mask = 0;
         cfg.win_pos = [256; 4];
-        for (i, (active, coords)) in
-            gpu2d.win_active.iter_mut().zip(gpu2d.win_coords).enumerate()
-        {
+        for (i, (active, coords)) in gpu2d.win_active.iter_mut().zip(gpu2d.win_coords).enumerate() {
             let enable = if i == 0 { 1 << 13 } else { 1 << 14 };
             if disp_cnt & enable == 0 || *active & 0x1 == 0 {
                 continue;
@@ -861,7 +850,10 @@ impl GlRenderer2d {
     fn find_capture(captures: &[Option<u8>], start: u32, size: u32) -> Option<u32> {
         let mask = captures.len().wrapping_sub(1);
         let end = start.wrapping_add(size).wrapping_add(0x3FFF) >> 14;
-        (start >> 14..end).filter_map(|page| captures[page as usize & mask]).next_back().map(u32::from)
+        (start >> 14..end)
+            .filter_map(|page| captures[page as usize & mask])
+            .next_back()
+            .map(u32::from)
     }
 
     fn update_layer_config(&mut self) {
@@ -1158,7 +1150,12 @@ impl GlRenderer2d {
         );
     }
 
-    fn draw_vertices(&self, (buffer, array): (glow::Buffer, glow::VertexArray), vertices: &[u16], size: i32) {
+    fn draw_vertices(
+        &self,
+        (buffer, array): (glow::Buffer, glow::VertexArray),
+        vertices: &[u16],
+        size: i32,
+    ) {
         let gl = &self.objects.gl;
         unsafe {
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(buffer));

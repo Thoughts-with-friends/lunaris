@@ -129,7 +129,8 @@ impl GlObjects {
             let program = gl.create_program()?;
             self.programs.push(program);
 
-            for (kind, source) in [glow::VERTEX_SHADER, glow::FRAGMENT_SHADER].into_iter().zip(sources)
+            for (kind, source) in
+                [glow::VERTEX_SHADER, glow::FRAGMENT_SHADER].into_iter().zip(sources)
             {
                 let shader = gl.create_shader(kind)?;
                 gl.shader_source(shader, source);
@@ -181,7 +182,11 @@ impl GlObjects {
 }
 
 /// `CompileComputeProgram`. The caller owns the program.
-pub fn compute_program(gl: &glow::Context, name: &str, source: &str) -> Result<glow::Program, String> {
+pub fn compute_program(
+    gl: &glow::Context,
+    name: &str,
+    source: &str,
+) -> Result<glow::Program, String> {
     unsafe {
         let program = gl.create_program()?;
         let shader = match gl.create_shader(glow::COMPUTE_SHADER) {

@@ -59,7 +59,8 @@ const BIN_COMBINED: &str = shader!(
     "bin_combined"
 );
 const CALC_OFFSETS: &str = shader!("binning_buffer", "calc_offsets");
-const SORT_WORK: &str = shader!("polygon_buffer", "binning_buffer", "work_desc_buffer", "sort_work");
+const SORT_WORK: &str =
+    shader!("polygon_buffer", "binning_buffer", "work_desc_buffer", "sort_work");
 const RASTERISE: &str = shader!(
     "polygon_buffer",
     "work_desc_buffer",
@@ -290,7 +291,8 @@ impl PartialEq for Variant {
 fn tile_config(scale: i32) -> (i32, i32, i32) {
     let tile_scale = scale.wrapping_mul(2).checked_div(9).unwrap_or(0) as u8;
     // GetMSBit: the highest bit set, as a value
-    let tile_scale = if tile_scale == 0 { 0 } else { 0x80_u8.wrapping_shr(tile_scale.leading_zeros()) };
+    let tile_scale =
+        if tile_scale == 0 { 0 } else { 0x80_u8.wrapping_shr(tile_scale.leading_zeros()) };
     let mut tile_scale = tile_scale.wrapping_shl(1);
     tile_scale = tile_scale.wrapping_add(u8::from(tile_scale == 0));
 
@@ -300,7 +302,13 @@ fn tile_config(scale: i32) -> (i32, i32, i32) {
     (tile_size, coarse_tile_count_y, local_size)
 }
 
-fn setup_attrs(span: &mut SpanSetupY, vertex_ram: &[Vertex], poly: &Polygon, from: usize, to: usize) {
+fn setup_attrs(
+    span: &mut SpanSetupY,
+    vertex_ram: &[Vertex],
+    poly: &Polygon,
+    from: usize,
+    to: usize,
+) {
     let vertex = |i: usize| &vertex_ram[poly.vertices[i] as usize];
     let (v_from, v_to) = (vertex(from), vertex(to));
     span.z0 = poly.final_z[from];
@@ -450,7 +458,11 @@ fn setup_y_span(
     } else {
         // left
         if x_major {
-            if negative { span.increment.wrapping_sub(0x20000).wrapping_add(0x40000) } else { 0x20000 }
+            if negative {
+                span.increment.wrapping_sub(0x20000).wrapping_add(0x40000)
+            } else {
+                0x20000
+            }
         } else if span.increment != 0 {
             if negative { 0x40000 } else { 0 }
         } else {
@@ -480,8 +492,7 @@ fn setup_y_span(
         (1_i32 << 30).checked_div(span.i1.wrapping_sub(span.i0)).unwrap_or(0)
     };
 
-    span.linear =
-        u32::from(span.w0 == span.w1 && span.w0 & 0x7E == 0 && span.w1 & 0x7E == 0);
+    span.linear = u32::from(span.w0 == span.w1 && span.w0 & 0x7E == 0 && span.w1 & 0x7E == 0);
 
     if span.w0 & 0x1 != 0 && span.w1 & 0x1 == 0 {
         span.w0n = span.w0.wrapping_sub(1) >> 1;
@@ -876,8 +887,8 @@ impl ComputeRenderer3d {
                         // if this is a direct color texture, and the width is 128 or 256
                         // then it might be a display capture
                         let startaddr = texaddr << 3;
-                        let endaddr =
-                            startaddr.wrapping_add(texheight.wrapping_mul(texwidth).wrapping_mul(2));
+                        let endaddr = startaddr
+                            .wrapping_add(texheight.wrapping_mul(texwidth).wrapping_mul(2));
 
                         for b in startaddr >> 15..endaddr.wrapping_add(0x7FFF) >> 15 {
                             if let Some(blk) = captureinfo[(b & 0xF) as usize] {
@@ -916,7 +927,9 @@ impl ComputeRenderer3d {
                         (true, false) => 1,
                         (true, true) => 2,
                     };
-                    variant.sampler = Some(mode(wrap_s, mirror_s).wrapping_add(mode(wrap_t, mirror_t).wrapping_mul(3)));
+                    variant.sampler = Some(
+                        mode(wrap_s, mirror_s).wrapping_add(mode(wrap_t, mirror_t).wrapping_mul(3)),
+                    );
 
                     if let Some(&known) = variants.get(*last as usize)
                         && known == variant
@@ -997,8 +1010,14 @@ impl ComputeRenderer3d {
                 );
                 self.y_span_setups.push(span);
                 let cur_span_r = self.y_span_setups.len() as u16;
-                let span =
-                    setup_y_span_dummy(&mut rp, vertex_ram, polygon, vbot as usize, true, &scaled_positions);
+                let span = setup_y_span_dummy(
+                    &mut rp,
+                    vertex_ram,
+                    polygon,
+                    vbot as usize,
+                    true,
+                    &scaled_positions,
+                );
                 self.y_span_setups.push(span);
 
                 self.y_span_indices.push([poly_idx, cur_span_l, cur_span_r, ytop as u16]);
@@ -1298,7 +1317,11 @@ impl ComputeRenderer3d {
         let shaders_use_texture = [
             RASTERISE_USE_TEXTURE_MODULATE,
             RASTERISE_USE_TEXTURE_DECAL,
-            if highlight_mode { RASTERISE_USE_TEXTURE_HIGHLIGHT } else { RASTERISE_USE_TEXTURE_TOON },
+            if highlight_mode {
+                RASTERISE_USE_TEXTURE_HIGHLIGHT
+            } else {
+                RASTERISE_USE_TEXTURE_TOON
+            },
             RASTERISE_USE_TEXTURE_DECAL,
             RASTERISE_SHADOW_MASK,
         ];
@@ -1355,7 +1378,8 @@ impl ComputeRenderer3d {
                     gl.uniform_1_f32(Some(&location(UNIFORM_IDX_CAPTURE_Y_OFFSET)), offset);
                 }
                 gl.bind_buffer(glow::DISPATCH_INDIRECT_BUFFER, Some(self.bin_result_memory));
-                let offset = VARIANT_WORK_COUNT_OFFSET.wrapping_add((i as usize).wrapping_mul(4 * 4));
+                let offset =
+                    VARIANT_WORK_COUNT_OFFSET.wrapping_add((i as usize).wrapping_mul(4 * 4));
                 gl.dispatch_compute_indirect(offset as i32);
             }
         }

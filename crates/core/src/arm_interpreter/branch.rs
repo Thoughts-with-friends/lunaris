@@ -1,8 +1,7 @@
 //! `ARMInterpreter_Branch.cpp`
 
 use super::t_unk;
-use crate::arm::ArmCpu;
-use crate::logging::warn;
+use crate::{arm::ArmCpu, logging::warn};
 
 /// The 24-bit word offset, sign-extended, in bytes.
 const fn arm_offset(instr: u32) -> u32 {

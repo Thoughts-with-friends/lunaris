@@ -115,13 +115,7 @@ fn decode_compressed(
 }
 
 /// `index_bits` of palette index, the rest alpha.
-fn decode_translucent(
-    output: &mut [u32],
-    addr: u32,
-    pal_addr: u32,
-    index_bits: u32,
-    gpu: &Gpu,
-) {
+fn decode_translucent(output: &mut [u32], addr: u32, pal_addr: u32, index_bits: u32, gpu: &Gpu) {
     let vram = gpu.vram_flat_texture.region();
     let pal = gpu.vram_flat_tex_pal.region();
     let index_mask = 1_u32.wrapping_shl(index_bits).wrapping_sub(1);

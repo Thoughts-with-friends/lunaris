@@ -101,7 +101,14 @@ impl TexLoader for TexcacheLoader {
         }
     }
 
-    fn upload(&mut self, texture: Self::Handle, width: u32, height: u32, layer: u32, texels: &[u32]) {
+    fn upload(
+        &mut self,
+        texture: Self::Handle,
+        width: u32,
+        height: u32,
+        layer: u32,
+        texels: &[u32],
+    ) {
         let [_, format, ty] = RGBA8UI;
         unsafe {
             self.0.bind_texture(glow::TEXTURE_2D_ARRAY, texture);
