@@ -6,12 +6,13 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 use crate::{
     dsi_nand::NandImage,
+    dsi_nwifi::DsiNWifi,
     fat_storage::FatStorage,
     fifo::Fifo,
     logging::{debug, error, warn},
     nds::{
-        EVENT_DSI_SDIO_TRANSFER, EVENT_DSI_SDMMC_TRANSFER, IRQ2_DSI_SD_DATA1, IRQ2_DSI_SDIO,
-        IRQ2_DSI_SDIO_DATA1, IRQ2_DSI_SDMMC, Nds, NdsPtr,
+        EVENT_DSI_NWIFI, EVENT_DSI_SDIO_TRANSFER, EVENT_DSI_SDMMC_TRANSFER, IRQ2_DSI_SD_DATA1,
+        IRQ2_DSI_SDIO, IRQ2_DSI_SDIO_DATA1, IRQ2_DSI_SDMMC, Nds, NdsPtr,
     },
     nds_cart::sd::SdCard,
     savestate::Savestate,
@@ -127,7 +128,11 @@ pub struct DsiSdHost {
 impl DsiSdHost {
     /// An SDMMC host (`num` 0), or an SDIO host (`num` 1).
     pub(crate) fn new(nds: NdsPtr, num: u32) -> Self {
-        // TODO(port): the SDIO host has DSi_NWifi in port 0.
+        let ports = if num == 1 {
+            [Some(SdDevice::NWifi(Box::new(DsiNWifi::new(nds)))), None]
+        } else {
+            [None, None]
+        };
         Self {
             nds,
             num,
@@ -152,7 +157,7 @@ impl DsiSdHost {
             command: 0,
             param: 0,
             response_buffer: [0; 8],
-            ports: [None, None],
+            ports,
             cur_fifo: 0,
             data_fifo: [Fifo::default(), Fifo::default()],
             data_fifo32: Fifo::default(),
@@ -169,6 +174,18 @@ impl DsiSdHost {
             EVENT_DSI_SDIO_TRANSFER,
             &[|nds, param| nds.sdio.finish_tx(param), |nds, param| nds.sdio.finish_rx(param)],
         );
+        nds.register_event_funcs(EVENT_DSI_NWIFI, &[|nds, param| nds.sdio.nwifi_ms_timer(param)]);
+    }
+
+    /// `DSi_NWifi::MSTimer`, run on the NWifi of port 0 of the SDIO host.
+    fn nwifi_ms_timer(&mut self, param: u32) {
+        let Some(mut dev) = self.ports[0].take() else { return };
+        if let SdDevice::NWifi(nw) = &mut dev {
+            nw.ms_timer(self, param);
+        }
+        if self.ports[0].is_none() {
+            self.ports[0] = Some(dev);
+        }
     }
 
     const fn desc(&self) -> &'static str {
@@ -231,7 +248,7 @@ impl DsiSdHost {
         }
         match &self.ports[port] {
             Some(SdDevice::Mmc(mmc)) => Some(mmc),
-            None => None,
+            _ => None,
         }
     }
 
@@ -241,7 +258,7 @@ impl DsiSdHost {
         }
         match &mut self.ports[port] {
             Some(SdDevice::Mmc(mmc)) => Some(mmc),
-            None => None,
+            _ => None,
         }
     }
 
@@ -409,14 +426,29 @@ impl DsiSdHost {
     }
 
     pub fn set_card_irq(&mut self) {
+        let dev = self.ports[usize::from(self.port_select & 0x1)].as_ref();
+        let irq = dev.is_some_and(SdDevice::irq);
+        self.set_card_irq_to(irq);
+    }
+
+    /// [`Self::set_card_irq`] called by the device of `port`, which is out of
+    /// its slot while it runs, with its IRQ line `irq`.
+    pub fn set_card_irq_from(&mut self, port: u16, irq: bool) {
+        if self.port_select & 0x1 == port {
+            self.set_card_irq_to(irq);
+        } else {
+            self.set_card_irq();
+        }
+    }
+
+    fn set_card_irq_to(&mut self, dev_irq: bool) {
         if self.card_irq_ctl & (1 << 0) == 0 {
             return;
         }
 
         let oldflags = self.card_irq_status & !self.card_irq_mask;
-        let dev = self.ports[usize::from(self.port_select & 0x1)].as_ref();
 
-        if dev.is_some_and(SdDevice::irq) {
+        if dev_irq {
             self.card_irq_status |= 1 << 0;
         } else {
             self.card_irq_status &= !(1 << 0);
@@ -921,45 +953,55 @@ impl DsiSdHost {
 }
 
 /// `DSi_SDDevice`: what can sit in a port of a host.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the SD/MMC host's ports are all MMC storage, boxing it buys nothing"
+)]
 pub enum SdDevice {
     Mmc(DsiMmcStorage),
-    // TODO(port): DSi_NWifi, in port 0 of the SDIO host.
+    NWifi(Box<DsiNWifi>),
 }
 
 impl SdDevice {
     fn reset(&mut self) {
         match self {
             Self::Mmc(mmc) => mmc.reset(),
+            Self::NWifi(nw) => nw.reset(),
         }
     }
 
     fn do_savestate(&mut self, file: &mut Savestate) {
         match self {
             Self::Mmc(mmc) => mmc.do_savestate(file),
+            Self::NWifi(nw) => nw.do_savestate(file),
         }
     }
 
     fn send_cmd(&mut self, host: &mut DsiSdHost, cmd: u32, param: u32) {
         match self {
             Self::Mmc(mmc) => mmc.send_cmd(host, cmd, param),
+            Self::NWifi(nw) => nw.send_cmd(host, cmd, param),
         }
     }
 
     fn continue_transfer(&mut self, host: &mut DsiSdHost) {
         match self {
             Self::Mmc(mmc) => mmc.continue_transfer(host),
+            Self::NWifi(nw) => nw.continue_transfer(host),
         }
     }
 
     const fn irq(&self) -> bool {
         match self {
             Self::Mmc(mmc) => mmc.irq,
+            Self::NWifi(nw) => nw.irq,
         }
     }
 
     const fn read_only(&self) -> bool {
         match self {
             Self::Mmc(mmc) => mmc.read_only,
+            Self::NWifi(_) => false,
         }
     }
 }

@@ -43,6 +43,7 @@ pub mod dsi_i2c;
 pub mod dsi_i2s;
 pub mod dsi_nand;
 pub mod dsi_ndma;
+pub mod dsi_nwifi;
 pub mod dsi_sd;
 pub mod dsi_spi_tsc;
 pub mod dsi_tmd;
