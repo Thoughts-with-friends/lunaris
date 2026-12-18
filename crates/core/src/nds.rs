@@ -26,6 +26,7 @@ use crate::{
     dsi_i2c::DsiI2cHost,
     dsi_i2s::DsiI2s,
     dsi_ndma::DsiNdma,
+    dsi_sd::DsiSdHost,
     fifo::Fifo,
     free_bios,
     gba_cart::{GbaCart, GbaCartSlot},
@@ -284,6 +285,10 @@ pub struct Nds {
     pub cam_module: DsiCamModule,
     /// DSi: `DSi::AES`; idle on a DS.
     pub aes: DsiAes,
+    /// DSi: `DSi::SDMMC`, the SD card and the NAND; idle on a DS.
+    pub sdmmc: DsiSdHost,
+    /// DSi: `DSi::SDIO`, the wifi; idle on a DS.
+    pub sdio: DsiSdHost,
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -445,6 +450,8 @@ impl Nds {
                 i2c: DsiI2cHost::new(ptr),
                 cam_module: DsiCamModule::new(ptr),
                 aes: DsiAes::new(ptr),
+                sdmmc: DsiSdHost::new(ptr, 0),
+                sdio: DsiSdHost::new(ptr, 1),
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -512,6 +519,7 @@ impl Nds {
         NdsCartSlot::register_events(&mut nds);
         Wifi::register_events(&mut nds);
         DsiCamModule::register_events(&mut nds);
+        DsiSdHost::register_events(&mut nds);
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds.set_arm9_bios(&free_bios::NTR_ARM9);
         nds.set_arm7_bios(&free_bios::NTR_ARM7);
@@ -724,6 +732,9 @@ impl Nds {
             // DSi::Reset, after the scheduler is cleared
             self.i2c.reset();
             self.cam_module.reset();
+            // TODO(port): LoadNAND()
+            self.sdmmc.reset();
+            self.sdio.reset();
             self.aes.reset();
         }
     }

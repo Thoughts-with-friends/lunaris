@@ -4,6 +4,7 @@
 //! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
+    dsi_nand::NandImage,
     fifo::Fifo,
     logging::{debug, warn},
     nds::{IRQ2_DSI_AES, NdsPtr},
@@ -131,7 +132,7 @@ impl DsiAes {
         self.output_mac_due = false;
 
         // initialize keys
-        let consoleid: u64 = 0; // TODO(port): DSi.GetConsoleID(), from the NAND
+        let consoleid = self.nds.sdmmc.nand().map_or(0, NandImage::console_id);
         let (lo, hi) = (consoleid as u32, (consoleid >> 32) as u32);
 
         // slot 0: modcrypt
