@@ -65,6 +65,11 @@ jobs:
   # A development package of each platform, to try out. The dev profile is opt-level 3,
   # so it runs at full speed; only a tag gets the LTO build (release.yaml). The same
   # packing as a release, so a broken package shows here first.
+  #
+  # upload-artifact zips what it is given, so nothing goes in packed twice: on Windows
+  # the folder itself is uploaded and the artifact's zip is the package; elsewhere the
+  # .tar.gz (which keeps the executable bit, as a zip from upload-artifact would not)
+  # is uploaded as it is, with `archive: false`.
   build:
     name: Build ${{ matrix.app }} (${{ matrix.os }})
     strategy:
@@ -81,8 +86,10 @@ jobs:
       - uses: $/.github/actions/package
         with:
           app: ${{ matrix.app }}
+          pack: ${{ runner.os != 'Windows' }}
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}
-          path: dist/*
+          path: ${{ runner.os == 'Windows' && format('stage/{0}/', matrix.app) || 'dist/*' }}
+          archive: ${{ runner.os != 'Windows' }}
           if-no-files-found: error

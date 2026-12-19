@@ -39,10 +39,11 @@ jobs:
         with:
           app: ${{ matrix.app }}
           release: "true"
+      # The package is the release asset already: uploaded as it is, not zipped again.
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: ${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}
           path: dist/*
+          archive: false
           if-no-files-found: error
 
   release:
@@ -57,6 +58,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          # The .zip packages are assets, not artifacts to extract.
+          skip-decompress: true
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
