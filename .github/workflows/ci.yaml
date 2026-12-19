@@ -91,5 +91,5 @@ jobs:
         with:
           name: ${{ matrix.app }}-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.os == 'Windows' && format('stage/{0}/', matrix.app) || 'dist/*' }}
-          archive: ${{ runner.os != 'Windows' }}
+          archive: ${{ runner.os == 'Windows' }}
           if-no-files-found: error
