@@ -2,6 +2,7 @@
 //! flash and the touchscreen controller.
 
 use crate::{
+    dsi_spi_tsc::DsiTsc,
     logging::{info, warn},
     mic::MicSource,
     nds::{EVENT_SPI_TRANSFER, IRQ_SPI, Nds, NdsPtr},
@@ -272,24 +273,38 @@ impl PowerMan {
 
 /// `TSC`
 pub struct Tsc {
-    nds: NdsPtr,
-    data_pos: u32,
-    data: u8,
+    pub(crate) nds: NdsPtr,
+    pub(crate) data_pos: u32,
+    pub(crate) data: u8,
 
     control_byte: u8,
     conv_result: u16,
-    touch: [u16; 2],
+    /// `TouchX`, `TouchY`.
+    pub(crate) touch: [u16; 2],
+
+    /// On a DSi, what `DSi_TSC` adds (see `dsi_spi_tsc.rs`).
+    pub(crate) dsi: Option<DsiTsc>,
 }
 
 impl Tsc {
-    const fn new(nds: NdsPtr) -> Self {
-        Self { nds, data_pos: 0, data: 0, control_byte: 0, conv_result: 0, touch: [0; 2] }
+    /// `TSC`, or on a DSi (`console_type` 1) `DSi_TSC`.
+    const fn new(nds: NdsPtr, console_type: u32) -> Self {
+        Self {
+            nds,
+            data_pos: 0,
+            data: 0,
+            control_byte: 0,
+            conv_result: 0,
+            touch: [0; 2],
+            dsi: if console_type == 1 { Some(DsiTsc::new()) } else { None },
+        }
     }
 
-    const fn reset(&mut self) {
+    fn reset(&mut self) {
         self.control_byte = 0;
         self.data = 0;
         self.conv_result = 0;
+        self.dsi_reset();
     }
 
     fn do_savestate(&mut self, file: &mut Savestate) {
@@ -300,10 +315,15 @@ impl Tsc {
         file.var(&mut self.data);
 
         file.var(&mut self.conv_result);
+
+        self.dsi_do_savestate(file);
     }
 
     /// In pixels; a `y` of 0xFFF means released.
     pub fn set_touch_coords(&mut self, x: u16, y: u16) {
+        if self.dsi_mode() {
+            return self.dsi_set_touch_coords(x, y);
+        }
         // scr.x = (adc.x-adc.x1) * (scr.x2-scr.x1) / (adc.x2-adc.x1) + (scr.x1-1)
         // scr.y = (adc.y-adc.y1) * (scr.y2-scr.y1) / (adc.y2-adc.y1) + (scr.y1-1)
         // adc.x = ((scr.x * ((adc.x2-adc.x1) + (scr.x1-1))) / (scr.x2-scr.x1)) + adc.x1
@@ -318,7 +338,10 @@ impl Tsc {
         self.nds.key_input &= !(1 << (16 + 6));
     }
 
-    fn write(&mut self, val: u8) {
+    pub(crate) fn write(&mut self, val: u8) {
+        if self.dsi_mode() {
+            return self.dsi_write(val);
+        }
         self.data = match self.data_pos {
             1 => ((self.conv_result >> 5) & 0x7F) as u8,
             2 => (self.conv_result << 3) as u8,
@@ -352,7 +375,10 @@ impl Tsc {
         }
     }
 
-    const fn release(&mut self) {
+    pub(crate) fn release(&mut self) {
+        if self.dsi_mode() {
+            return self.dsi_release();
+        }
         self.data_pos = 0;
     }
 }
@@ -375,14 +401,13 @@ pub struct SpiHost {
 impl SpiHost {
     /// Nothing is read through `nds` here; see [`Self::register_events`].
     #[must_use]
-    pub const fn new(nds: NdsPtr, firmware: Firmware) -> Self {
-        // TODO(port): the DSi's TSC
+    pub const fn new(nds: NdsPtr, firmware: Firmware, console_type: u32) -> Self {
         Self {
             nds,
             cnt: 0,
             power_man: PowerMan::new(nds),
             firmware_mem: FirmwareMem::new(nds, firmware),
-            tsc: Tsc::new(nds),
+            tsc: Tsc::new(nds, console_type),
         }
     }
 

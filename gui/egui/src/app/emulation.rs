@@ -162,7 +162,7 @@ impl MelonEgui {
             audio_sync: self.audio_sync,
             keys,
             touch,
-            mic_static: self.mic_static,
+            mic_level: self.mic_level,
         };
         let fill = self.audio.as_ref().map_or(0.0, crate::audio::Audio::fill);
         let Some(console) = &self.emu else { return };
@@ -212,12 +212,14 @@ impl MelonEgui {
     }
 
     /// The keyboard's DS key mask merged with the pad's, or 0 while
-    /// rebinding. Either is left out while switched off in Controls.
+    /// rebinding. Either is left out while switched off in Controls, and the
+    /// keyboard while [`Self::keyboard_held_by_ui`].
     pub(crate) fn held_keys(&self, ctx: &egui::Context, pad_keys: u32) -> u32 {
         if self.listening.is_some() {
             return 0;
         }
-        let keys = if self.keyboard_enabled { ctx.input(|i| self.bindings.key_mask(i)) } else { 0 };
+        let keyboard = self.keyboard_enabled && !self.keyboard_held_by_ui();
+        let keys = if keyboard { ctx.input(|i| self.bindings.key_mask(i)) } else { 0 };
         let pad = if self.pad_enabled { pad_keys } else { 0 };
         keys | pad
     }
@@ -247,10 +249,10 @@ impl MelonEgui {
     /// Returns how many ran and whether the console stopped (in which case the
     /// stop is reported and a crash report written).
     fn run_frames(&mut self, due: u32, keys: u32, touch: Option<(u16, u16)>) -> (u32, bool) {
-        let mic_static = self.mic_static;
+        let mic_level = self.mic_level;
         let Some((ran, stop_note)) = self.with_emu(|emu| {
             emu.set_input(keys, touch);
-            emu.nds.set_mic_static(mic_static);
+            emu.nds.set_mic_level(mic_level);
             let mut ran = 0;
             for _ in 0..due {
                 if let Err(note) = emu.run_frame_checked() {

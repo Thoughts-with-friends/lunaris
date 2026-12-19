@@ -107,6 +107,21 @@ pub trait Platform {
     fn mic_read_input(&mut self, data: &mut [i16]) -> usize {
         0
     }
+
+    /// DSi: camera `num` (0 outer, 1 inner) starts sending frames.
+    fn camera_start(&mut self, num: u32) {}
+    fn camera_stop(&mut self, num: u32) {}
+    /// Fills `frame` with a `width`×`height` picture, as YUYV words of two pixels each
+    /// if `yuv`, otherwise as 0xRRGGBB words.
+    fn camera_capture_frame(
+        &mut self,
+        num: u32,
+        frame: &mut [u32],
+        width: u32,
+        height: u32,
+        yuv: bool,
+    ) {
+    }
 }
 
 /// A platform that ignores everything.

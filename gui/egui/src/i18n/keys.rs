@@ -204,6 +204,7 @@ i18n_keys! {
     LimitFramerate => "Limit framerate",
     AudioSync => "Audio sync",
     LanguageLabel => "Language",
+    LanguageSystem => "System ({0})",
     About => "About...",
 
     // -- Remote Desktop: session messages -------------------------------------
@@ -543,17 +544,20 @@ i18n_keys! {
     Keyboard => "Keyboard",
     Controller => "Controller",
     PressKey => "press...",
-    RebindHint => "Click to rebind, right-click to clear.",
+    RebindHint => "Click, then hold one input or several together and let go. Right-click removes.",
+    RemoveBinding => "Remove",
+    AddBinding => "Add an input: hold one, or several together, and let go",
     Touch => "Touch",
     TouchHow => "click the bottom screen",
-    WaitingForPress => "Waiting for a press. Escape cancels.",
-    ResetBindings => "Reset to melonDS's defaults",
+    WaitingForPress => "Hold the input, or several together, then let go. Escape cancels.",
     Controllers => "Controllers",
     NoControllers => "None connected. A pad is picked up as soon as it is plugged in.",
     StickExplained =>
-        "Out of the box the left stick is the D-pad and the right stick is free; bind either \
-        stick's directions to any button. Keyboard and controller are merged, so either works \
-        at any time, unless switched off above.",
+        "Each button takes as many inputs as you like, from the keyboard or a controller; stick \
+        directions are bound like buttons, and out of the box the left stick is the D-pad. \
+        Inputs held together make a chord, and a held chord does not also press the chords \
+        inside it. Keyboard and controller are merged, so either works at any time, unless \
+        switched off above.",
     InputDevices => "Devices",
     UseKeyboard => "Use the keyboard",
     UseController => "Use a controller",
@@ -564,8 +568,14 @@ i18n_keys! {
     Redetect => "Detect again",
     NoControllerSupport => "No controller support on this system: {0}",
     ButtonsSection => "Buttons",
-    ControllerButton => "Controller button",
-    Stick => "Stick",
+    Presets => "Presets",
+    PresetChoose => "Apply a preset...",
+    PresetMelonds => "melonDS defaults",
+    PresetWasd => "Keyboard: WASD and IJKL",
+    PresetPadLabels => "Controller: by the letters on an Xbox pad",
+    PresetName => "Name",
+    SavePreset => "Save current as preset",
+    DeletePreset => "Delete",
 
     // -- Settings sections ----------------------------------------------------------
     NamesSection => "Names",
@@ -743,6 +753,8 @@ i18n_keys! {
     StatusNoGame => "No game · Open ROM...",
     StatusUnlimited => "unlimited",
     StatusMuted => "muted",
+    StatusMicOff => "mic off",
+    StatusMicLevel => "mic {0}%",
     StatusXbrzOff => "xBRZ off",
     StatusRemoteWaiting => "⇄ Remote: waiting for a client",
     StatusRemoteConnecting => "⇄ Remote: connecting...",

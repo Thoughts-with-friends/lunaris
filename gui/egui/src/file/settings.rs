@@ -132,7 +132,7 @@ impl Default for Settings {
             // The core's picture is pixel art, and a pale theme washes it out.
             dark_theme: true,
             window_opacity: crate::app::OPACITY_MAX,
-            language: crate::i18n::Language::default(),
+            language: crate::i18n::Language::system(),
             follow_main_language: true,
             username: melon_core_api::DEFAULT_USERNAME.to_owned(),
             lan_host_address: DEFAULT_LAN_HOST.to_owned(),

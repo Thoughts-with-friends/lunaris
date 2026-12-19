@@ -33,7 +33,7 @@
 //! very first frame after it happened whatever its length, and a button that
 //! was down for one microsecond still counts for one emulated frame.
 
-use crate::bindings::{Bindings, PAD_BUTTONS, STICK_DIRECTIONS, StickDirection};
+use crate::bindings::{Bindings, PAD_BUTTONS, Part, STICK_DIRECTIONS};
 
 /// The pad button that steps the emulation speed: the left stick's click.
 ///
@@ -172,38 +172,40 @@ impl Pads {
         // Whether the speed button is doing its own job or the user's: a
         // binding wins over the built-in use.
         let speed_button_free = !bindings.is_bound(SPEED_BUTTON);
-        let mut keys = pad.pressed.iter().fold(0, |mask, b| mask | bindings.button_bit(*b));
-        if let Some(state) = gilrs.connected_gamepad(pad.id) {
-            keys |= bindings.pad_mask(&state);
-        }
+        let keys = gilrs
+            .connected_gamepad(pad.id)
+            .map_or(0, |state| bindings.pad_mask(&state, &pad.pressed));
         let clicks = pad.pressed.iter().filter(|b| **b == SPEED_BUTTON).count();
         let speed_clicks =
             if speed_button_free { u32::try_from(clicks).unwrap_or(u32::MAX) } else { 0 };
         PadSample { keys, speed_clicks }
     }
 
-    /// The first button any connected pad is holding, for the Controls page
-    /// to bind.
+    /// The buttons and stick directions the first pad holding anything holds,
+    /// for the Controls page to bind as a chord.
     ///
-    /// Read from state rather than from an event, so that the dialog cannot
-    /// miss a press that landed between two repaints — the same reason
+    /// Buttons pressed since the last poll count too, so that the dialog
+    /// cannot miss a press that landed between two repaints — the same reason
     /// [`Self::poll`] latches.
     #[must_use]
-    pub fn first_pressed(&self) -> Option<gilrs::Button> {
-        let gilrs = self.gilrs.as_ref()?;
-        gilrs.gamepads().find_map(|(_id, pad)| {
-            PAD_BUTTONS.iter().find(|(button, _)| pad.is_pressed(*button)).map(|(b, _)| *b)
-        })
-    }
-
-    /// The first stick direction any connected pad is pushed past the
-    /// threshold, for the Controls page to bind.
-    #[must_use]
-    pub fn first_pushed(&self) -> Option<StickDirection> {
-        let gilrs = self.gilrs.as_ref()?;
-        gilrs.gamepads().find_map(|(_id, pad)| {
-            STICK_DIRECTIONS.iter().find(|(direction, _)| direction.held(&pad)).map(|(d, _)| *d)
-        })
+    pub fn held_parts(&self) -> Vec<Part> {
+        let Some(gilrs) = &self.gilrs else { return Vec::new() };
+        self.pads
+            .iter()
+            .filter_map(|it| gilrs.connected_gamepad(it.id).map(|pad| (it, pad)))
+            .map(|(it, pad)| {
+                let buttons = PAD_BUTTONS
+                    .iter()
+                    .filter(|(b, _)| pad.is_pressed(*b) || it.pressed.contains(b))
+                    .map(|(b, _)| Part::Button(*b));
+                let sticks = STICK_DIRECTIONS
+                    .iter()
+                    .filter(|(d, _)| d.held(&pad))
+                    .map(|(d, _)| Part::Stick(*d));
+                buttons.chain(sticks).collect::<Vec<_>>()
+            })
+            .find(|held| !held.is_empty())
+            .unwrap_or_default()
     }
 
     /// The labels of the pads the last [`Self::poll`] saw, in connection

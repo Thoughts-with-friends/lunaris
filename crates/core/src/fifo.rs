@@ -86,6 +86,90 @@ impl<T: Pod + Default, const N: usize> Fifo<T, N> {
     }
 }
 
+/// Queue whose capacity is chosen at run time, `DynamicFIFO<T>`.
+pub struct DynamicFifo<T> {
+    entries: Box<[T]>,
+    occupied: u32,
+    read_pos: u32,
+    write_pos: u32,
+}
+
+impl<T: Pod + Default> DynamicFifo<T> {
+    #[must_use]
+    pub fn new(num: u32) -> Self {
+        Self {
+            entries: vec![T::default(); num as usize].into_boxed_slice(),
+            occupied: 0,
+            read_pos: 0,
+            write_pos: 0,
+        }
+    }
+
+    const fn len(&self) -> u32 {
+        self.entries.len() as u32
+    }
+
+    pub fn clear(&mut self) {
+        self.occupied = 0;
+        self.read_pos = 0;
+        self.write_pos = 0;
+        self.entries[0] = T::default();
+    }
+
+    pub fn do_savestate(&mut self, file: &mut Savestate) {
+        file.var(&mut self.occupied);
+        file.var(&mut self.read_pos);
+        file.var(&mut self.write_pos);
+        file.var_array(&mut self.entries);
+    }
+
+    /// Dropped when full.
+    pub fn write(&mut self, val: T) {
+        if self.is_full() {
+            return;
+        }
+        self.entries[self.write_pos as usize] = val;
+        self.write_pos = advance(self.write_pos, 1, self.len());
+        self.occupied = self.occupied.wrapping_add(1);
+    }
+
+    /// When empty, what is at the read position, which stays.
+    pub fn read(&mut self) -> T {
+        let ret = self.entries[self.read_pos as usize];
+        if self.is_empty() {
+            return ret;
+        }
+        self.read_pos = advance(self.read_pos, 1, self.len());
+        self.occupied = self.occupied.wrapping_sub(1);
+        ret
+    }
+
+    #[must_use]
+    pub fn peek(&self, offset: u32) -> T {
+        self.entries[advance(self.read_pos, offset, self.len()) as usize]
+    }
+
+    #[must_use]
+    pub const fn level(&self) -> u32 {
+        self.occupied
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.occupied == 0
+    }
+
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.occupied >= self.len()
+    }
+
+    #[must_use]
+    pub const fn can_fit(&self, num: u32) -> bool {
+        self.occupied.saturating_add(num) <= self.len()
+    }
+}
+
 /// Byte queue read and written in runs, `RingBuffer<Size>`.
 pub struct RingBuffer<const N: usize> {
     buffer: Box<[u8; N]>,
@@ -197,6 +281,23 @@ mod tests {
         assert_eq!([fifo.read(), fifo.read(), fifo.read()], [2, 3, 5]);
         assert!(fifo.is_empty());
         assert_eq!(fifo.read(), 5, "an empty FIFO repeats its last value");
+    }
+
+    #[test]
+    fn dynamic_fifo_wraps_and_repeats_like_the_fixed_one() {
+        let mut fifo = DynamicFifo::<u8>::new(3);
+        for i in 1..=4 {
+            fifo.write(i); // the 4th does not fit
+        }
+        assert!(fifo.is_full() && !fifo.can_fit(1));
+        assert_eq!((fifo.read(), fifo.peek(0), fifo.peek(1)), (1, 2, 3));
+        fifo.write(5);
+        assert_eq!(fifo.level(), 3);
+        assert_eq!([fifo.read(), fifo.read(), fifo.read()], [2, 3, 5]);
+        assert!(fifo.is_empty() && fifo.can_fit(3));
+        assert_eq!(fifo.read(), 2, "an empty FIFO gives what is at its read position");
+        fifo.clear();
+        assert_eq!(fifo.read(), 0);
     }
 
     #[test]

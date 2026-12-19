@@ -138,6 +138,32 @@ mod tests {
         assert!(translations.locale(&Language::from("custom".to_owned())).is_some());
     }
 
+    /// `system` takes the OS's tag as it is, or its language, or the English.
+    #[test]
+    fn system_follows_the_os_language() {
+        let dir = Dir::new("system");
+        std::fs::write(dir.0.join("ja-JP.json"), r#"{"language_name": "日本語"}"#).unwrap();
+        std::fs::write(dir.0.join("fr-FR.json"), r#"{"language_name": "Français"}"#).unwrap();
+        let (translations, errors) = Translations::scan(&dir.0);
+        assert!(errors.is_empty(), "{errors:?}");
+        let best = |wanted: &[&str]| {
+            let wanted = wanted.iter().map(|tag| (*tag).to_owned());
+            Translations::best_match(translations.locales(), wanted).as_str().to_owned()
+        };
+        assert_eq!(best(&["ja-JP"]), "ja-JP");
+        assert_eq!(best(&["ja"]), "ja-JP", "the language alone");
+        assert_eq!(best(&["ja_JP.UTF-8"]), "ja-JP", "as POSIX spells it");
+        assert_eq!(best(&["en-GB"]), "en-US");
+        assert_eq!(best(&["de-DE", "fr-CA"]), "fr-FR", "the first the files speak");
+        assert_eq!(best(&["de-DE"]), "en-US", "none: the English");
+        assert_eq!(best(&[]), "en-US");
+
+        // Whatever the OS of the test machine is, `system` lands on a locale.
+        let system = Language::system();
+        assert!(translations.locale(&system).is_some());
+        assert!(!translations.resolve(&system).is_system());
+    }
+
     /// Settings written before locales were files name the language in words.
     #[test]
     fn an_old_language_setting_still_reads() {

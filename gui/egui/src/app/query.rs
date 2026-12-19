@@ -8,33 +8,23 @@ impl MelonEgui {
     /// a binding (Escape cancels). Runs before key sampling, so the press does
     /// not also reach the cart.
     pub(crate) fn poll_rebind(&mut self, ctx: &egui::Context) {
-        let Some((input, device)) = self.listening else { return };
+        let Some((input, target)) = self.listening else { return };
 
-        let pressed = ctx.input(|i| {
-            i.events.iter().find_map(|event| match event {
-                egui::Event::Key { key, pressed: true, .. } => Some(*key),
-                _ => None,
-            })
-        });
-        if pressed == Some(egui::Key::Escape) {
+        // Escape also cancels a controller binding — the only way out when the
+        // pad is unplugged.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.listening = None;
+            self.capture.reset();
             return;
         }
 
-        let bound = match device {
-            crate::bindings::Device::Keyboard => {
-                pressed.map(|key| self.bindings.bind_key(input, key)).is_some()
-            }
-            // Escape (above) also cancels a pad binding — the only way out when
-            // the pad is unplugged.
-            crate::bindings::Device::Pad => {
-                self.pads.first_pressed().map(|b| self.bindings.bind_button(input, b)).is_some()
-            }
-            crate::bindings::Device::Stick => {
-                self.pads.first_pushed().map(|d| self.bindings.bind_axis(input, d)).is_some()
-            }
-        };
-        if bound {
+        // Everything held from the first press until all of it is let go is
+        // one chord, from the keyboard or from a pad, whichever came first;
+        // see `crate::bindings`'s Chords note.
+        let mut held = ctx.input(crate::bindings::held_keys);
+        held.extend(self.pads.held_parts());
+        if let Some(chord) = self.capture.update(&held) {
+            self.bindings.bind(input, target, &chord);
             self.listening = None;
             self.persist();
         }
@@ -323,6 +313,15 @@ impl MelonEgui {
         } else {
             self.panes.push(pane);
         }
+    }
+
+    /// Whether a dialog that takes typing is open: the settings, the game's
+    /// own settings or the cheats. The keyboard is theirs meanwhile, so that a
+    /// value typed into a field does not also press the console's buttons.
+    pub fn keyboard_held_by_ui(&self) -> bool {
+        self.panes
+            .iter()
+            .any(|pane| pane.is_settings() || matches!(pane, Pane::Cheats | Pane::GameProperties))
     }
 
     /// The settings dialog's page, if the dialog is open.

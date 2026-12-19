@@ -21,6 +21,13 @@ use crate::{
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
     dma::Dma,
+    dsi::{Dsi, NWRAM_SIZE},
+    dsi_aes::DsiAes,
+    dsi_camera::DsiCamModule,
+    dsi_i2c::DsiI2cHost,
+    dsi_i2s::DsiI2s,
+    dsi_ndma::DsiNdma,
+    dsi_sd::DsiSdHost,
     fifo::Fifo,
     free_bios,
     gba_cart::{GbaCart, GbaCartSlot},
@@ -101,6 +108,56 @@ pub const IRQ_GXFIFO: u32 = 21;
 pub const IRQ_LID_OPEN: u32 = 22;
 pub const IRQ_SPI: u32 = 23;
 pub const IRQ_WIFI: u32 = 24;
+// DSi, sharing the numbers the DS leaves unused
+pub const IRQ_DSI_DSP: u32 = 24;
+pub const IRQ_DSI_CAMERA: u32 = 25;
+pub const IRQ_DSI_CART2_XFER_DONE: u32 = 26;
+pub const IRQ_DSI_CART2_IREQMC: u32 = 27;
+pub const IRQ_DSI_NDMA0: u32 = 28;
+pub const IRQ_DSI_NDMA1: u32 = 29;
+pub const IRQ_DSI_NDMA2: u32 = 30;
+pub const IRQ_DSI_NDMA3: u32 = 31;
+
+// DSi, the ARM7's second IRQ register (IE2/IF2)
+pub const IRQ2_DSI_GPIO18_0: u32 = 0;
+pub const IRQ2_DSI_GPIO18_1: u32 = 1;
+pub const IRQ2_DSI_GPIO18_2: u32 = 2;
+pub const IRQ2_DSI_UNUSED3: u32 = 3;
+pub const IRQ2_DSI_GPIO33_0: u32 = 4;
+pub const IRQ2_DSI_HEADPHONE: u32 = 5;
+pub const IRQ2_DSI_BPTWL: u32 = 6;
+/// "sound enable input"
+pub const IRQ2_DSI_GPIO33_3: u32 = 7;
+pub const IRQ2_DSI_SDMMC: u32 = 8;
+pub const IRQ2_DSI_SD_DATA1: u32 = 9;
+pub const IRQ2_DSI_SDIO: u32 = 10;
+pub const IRQ2_DSI_SDIO_DATA1: u32 = 11;
+pub const IRQ2_DSI_AES: u32 = 12;
+pub const IRQ2_DSI_I2C: u32 = 13;
+pub const IRQ2_DSI_MIC_EXT: u32 = 14;
+
+/// `NDMAModes` (DSi.cpp): the NDMA start mode matching each DMA start mode,
+/// the ARM7's from 0x10; 0xFF where there is none.
+const NDMA_MODES: [u32; 0x14] = [
+    // ARM9
+    0x10, // immediate
+    0x06, // VBlank
+    0x07, // HBlank
+    0x08, // scanline start
+    0x09, // mainmem FIFO
+    0x04, // DS cart slot
+    0xFF, // GBA cart slot
+    0x0A, // GX FIFO
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // ARM7
+    0x30, // immediate
+    0x26, // VBlank
+    0x24, // DS cart slot
+    0xFF, // wifi / GBA cart slot (TODO)
+];
+
+fn ndma_mode(mode: u32) -> u32 {
+    NDMA_MODES.get(mode as usize).copied().unwrap_or(0xFF)
+}
 
 /// One bit per channel: 0-3 DMA, 4-7 NDMA.
 pub const CPU_STOP_DMA9: u32 = 0xFFF;
@@ -150,12 +207,12 @@ pub struct Timer {
 /// `Nds` is boxed and never moves, and drops its components with itself, so
 /// the pointer is valid while any component is.
 #[derive(Clone, Copy)]
-pub struct NdsPtr(*mut Nds);
+pub struct NdsPtr(pub(crate) *mut Nds);
 
 /// `ARMJIT_Memory::memregion_*`, for the writes that check for code.
-const JIT_MAIN_RAM: u32 = 4;
+pub(crate) const JIT_MAIN_RAM: u32 = 4;
 const JIT_SHARED_WRAM: u32 = 5;
-const JIT_VRAM: u32 = 7;
+pub(crate) const JIT_VRAM: u32 = 7;
 const JIT_WRAM7: u32 = 9;
 const JIT_VWRAM: u32 = 12;
 
@@ -219,6 +276,28 @@ pub struct Nds {
 
     /// 0-3: ARM9, 4-7: ARM7
     pub dmas: [Dma; 8],
+    /// DSi: the new DMA, `DSi::NDMAs`; idle on a DS.
+    pub ndmas: [DsiNdma; 8],
+    /// DSi: `DSi::I2S`; idle on a DS.
+    pub i2s: DsiI2s,
+    /// DSi: `DSi::I2C`; idle on a DS.
+    pub i2c: DsiI2cHost,
+    /// DSi: `DSi::CamModule`; idle on a DS.
+    pub cam_module: DsiCamModule,
+    /// DSi: `DSi::AES`; idle on a DS.
+    pub aes: DsiAes,
+    /// DSi: `DSi::SDMMC`, the SD card and the NAND; idle on a DS.
+    pub sdmmc: DsiSdHost,
+    /// DSi: `DSi::SDIO`, the wifi; idle on a DS.
+    pub sdio: DsiSdHost,
+    /// DSi: what `DSi` adds that is not a component; idle on a DS.
+    pub dsi: Dsi,
+    /// DSi: `DSi::NDSCartSlot2`, the second cartridge interface, which has
+    /// no slot but works all the same; idle on a DS.
+    pub nds_cart_slot2: NdsCartSlot,
+    /// DSi: whether `SCFG_MC` swaps the two cartridge interfaces, so that
+    /// `NDSCartSlots[0]` is the second; see [`Self::cart_slot`].
+    pub(crate) nds_cart_slots_swapped: bool,
     pub dma9_fill: [u32; 4],
 
     pub cpu_stop: u32,
@@ -230,7 +309,7 @@ pub struct Nds {
     pub wifi_wait_cnt: u16,
     pub wram_cnt: u8,
 
-    arm9_bios: HeapMem,
+    pub(crate) arm9_bios: HeapMem,
     arm7_bios: HeapMem,
     arm9_bios_native: bool,
     arm7_bios_native: bool,
@@ -343,6 +422,17 @@ impl Nds {
             HeapMem::new(SHARED_WRAM_SIZE),
             HeapMem::new(ARM7_WRAM_SIZE),
         );
+        // `JIT.Memory.GetNWRAM_A()` and so on
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        let nwram = unsafe {
+            [
+                HeapMem::borrowed(jit_memory.nwram(0), NWRAM_SIZE),
+                HeapMem::borrowed(jit_memory.nwram(1), NWRAM_SIZE),
+                HeapMem::borrowed(jit_memory.nwram(2), NWRAM_SIZE),
+            ]
+        };
+        #[cfg(not(all(feature = "jit", target_arch = "x86_64")))]
+        let nwram = std::array::from_fn(|_| HeapMem::new(NWRAM_SIZE));
         let mut nds = Box::write(
             place,
             Self {
@@ -375,6 +465,16 @@ impl Nds {
                 timer_check_mask: [0; 2],
                 timer_timestamp: [0; 2],
                 dmas: std::array::from_fn(|i| Dma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
+                ndmas: std::array::from_fn(|i| DsiNdma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
+                i2s: DsiI2s::new(ptr),
+                i2c: DsiI2cHost::new(ptr),
+                cam_module: DsiCamModule::new(ptr),
+                aes: DsiAes::new(ptr),
+                sdmmc: DsiSdHost::new(ptr, 0),
+                sdio: DsiSdHost::new(ptr, 1),
+                dsi: Dsi::new(nwram),
+                nds_cart_slot2: NdsCartSlot::new(ptr, 1),
+                nds_cart_slots_swapped: false,
                 dma9_fill: [0; 4],
                 cpu_stop: 0,
                 power_control9: 0,
@@ -416,7 +516,7 @@ impl Nds {
                 gpu: Gpu::new(ptr),
                 spu: Spu::new(ptr, 48000.0),
                 mic: Mic::new(ptr),
-                spi: SpiHost::new(ptr, Firmware::new(console_type)),
+                spi: SpiHost::new(ptr, Firmware::new(console_type), console_type),
                 rtc: Rtc::new(ptr),
                 nds_cart_slot: NdsCartSlot::new(ptr, 0),
                 gba_cart_slot: GbaCartSlot::new(ptr),
@@ -441,6 +541,9 @@ impl Nds {
         SpiHost::register_events(&mut nds);
         NdsCartSlot::register_events(&mut nds);
         Wifi::register_events(&mut nds);
+        DsiCamModule::register_events(&mut nds);
+        DsiSdHost::register_events(&mut nds);
+        nds.dsi_register_events();
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds.set_arm9_bios(&free_bios::NTR_ARM9);
         nds.set_arm7_bios(&free_bios::NTR_ARM7);
@@ -549,6 +652,10 @@ impl Nds {
 
         // BIOS files are now loaded by the frontend
 
+        if self.console_type == 1 {
+            self.dsi_check_full_bios_boot();
+        }
+
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         if let Some(jit) = self.jit.as_mut() {
             jit.reset();
@@ -643,6 +750,10 @@ impl Nds {
         self.spi.reset();
         self.rtc.reset();
         self.wifi.reset();
+
+        if self.console_type == 1 {
+            self.dsi_reset();
+        }
     }
 
     pub fn start(&mut self) {
@@ -678,6 +789,10 @@ impl Nds {
         self.gpu.stop();
         self.spu.stop();
         self.mic.stop_all();
+        if self.console_type == 1 {
+            // DSi::Stop
+            self.cam_module.stop();
+        }
     }
 
     /// Saves or loads everything, returning whether that worked.
@@ -786,6 +901,11 @@ impl Nds {
         self.rtc.do_savestate(file);
         self.wifi.do_savestate(file);
 
+        // Handles DSi state if applicable
+        if self.console_type == 1 {
+            self.dsi_do_savestate(file);
+        }
+
         if !file.saving() {
             self.gpu.set_power_cnt(self.power_control9);
             self.spu.set_power_cnt(self.power_control7 & 0x0001 != 0);
@@ -834,6 +954,21 @@ impl Nds {
         // The existing cart will always be ejected;
         // if cart is null, then that's equivalent to ejecting a cart
         // without inserting a new one.
+
+        if self.console_type == 1 {
+            self.set_cart_inserted(self.nds_cart_slot.cart().is_some());
+        }
+    }
+
+    /// `EjectCart`: takes the DS cartridge out.
+    pub fn eject_cart(&mut self) -> Option<Box<dyn Cart>> {
+        let oldcart = self.nds_cart_slot.eject_cart();
+
+        if self.console_type == 1 {
+            self.set_cart_inserted(false);
+        }
+
+        oldcart
     }
 
     pub fn set_nds_save(&mut self, save: &[u8]) {
@@ -859,6 +994,9 @@ impl Nds {
     /// Whether the firmware cannot be used to boot.
     #[must_use]
     pub fn needs_direct_boot(&self) -> bool {
+        if self.console_type == 1 {
+            return self.dsi_needs_direct_boot();
+        }
         // DSi/3DS firmwares aren't bootable, neither is the generated firmware
         // FreeBIOS requires direct boot (it can't boot firmware)
         !self.spi.firmware_mem.firmware.is_bootable()
@@ -961,7 +1099,11 @@ impl Nds {
         // melonDS reads the cart in the slot while changing the rest.
         let this = NdsPtr(self);
         let Some(cart) = this.nds_cart_slot.cart() else { return };
-        self.setup_direct_boot_memory(cart);
+        if self.console_type == 1 {
+            self.dsi_setup_direct_boot();
+        } else {
+            self.setup_direct_boot_memory(cart);
+        }
         let header = &cart.common().header;
         let (entry9, entry7) = (header.arm9_entry_address(), header.arm7_entry_address());
 
@@ -999,6 +1141,7 @@ impl Nds {
         self.rcnt = 0x8000;
 
         // TODO CHECK ME
+        //NDSCartSlot.SetSPICnt(0x8000);
         self.nds_cart_slot.write_spi_cnt(0, 0x8000, 0xFFFF);
         self.nds_cart_slot.write_spi_cnt(1, 0x8000, 0xFFFF);
 
@@ -1215,7 +1358,9 @@ impl Nds {
                     self.dmas[i].run();
                 }
             }
-            // TODO(port): DSi RunNDMAs(0)
+            if self.console_type == 1 {
+                self.run_ndmas(0);
+            }
         } else {
             self.arm9_execute();
         }
@@ -1233,7 +1378,9 @@ impl Nds {
                 for dma in &mut self.dmas[4..] {
                     dma.run();
                 }
-                // TODO(port): DSi RunNDMAs(1)
+                if self.console_type == 1 {
+                    self.run_ndmas(1);
+                }
             } else {
                 self.arm7_execute();
             }
@@ -1315,10 +1462,16 @@ impl Nds {
             if (old ^ self.ex_mem_cnt[0]) & 0xFF != 0 {
                 self.set_gba_slot_timings();
             }
-            if (old ^ self.ex_mem_cnt[0]) & (1 << 11) != 0 {
-                self.nds_cart_slot.set_cpu_select((self.ex_mem_cnt[0] >> 11) as u8 & 0x1);
+            let diff = old ^ self.ex_mem_cnt[0];
+            if diff & (1 << 11) != 0 {
+                let sel = (self.ex_mem_cnt[0] >> 11) as u8 & 0x1;
+                self.cart_slot(0).set_cpu_select(sel);
             }
-            // TODO(port): DSi, the second slot on bit 10
+
+            if self.console_type == 1 && diff & (1 << 10) != 0 {
+                let sel = (self.ex_mem_cnt[0] >> 10) as u8 & 0x1;
+                self.cart_slot(1).set_cpu_select(sel);
+            }
         } else {
             if mask & 0xFF == 0 {
                 return;
@@ -1483,7 +1636,9 @@ impl Nds {
             for dma in &mut self.dmas[..4] {
                 dma.stall_if_running();
             }
-            // TODO(port): DSi StallNDMAs
+            if self.console_type == 1 {
+                self.stall_ndmas();
+            }
         }
     }
 
@@ -1693,28 +1848,92 @@ impl Nds {
 
     #[must_use]
     pub fn dmas_in_mode(&self, cpu: u32, mode: u32) -> bool {
-        // TODO(port): DSi NDMAs
-        self.dmas[Self::dmas_of(cpu)].iter().any(|dma| dma.is_in_mode(mode))
+        if self.dmas[Self::dmas_of(cpu)].iter().any(|dma| dma.is_in_mode(mode)) {
+            return true;
+        }
+        // DSi::DMAsInMode
+        self.console_type == 1 && self.ndmas_in_mode(cpu, ndma_mode(mode))
     }
 
     #[must_use]
     pub fn dmas_running(&self, cpu: u32) -> bool {
-        // TODO(port): DSi NDMAs
-        self.dmas[Self::dmas_of(cpu)].iter().any(Dma::is_running)
+        if self.dmas[Self::dmas_of(cpu)].iter().any(Dma::is_running) {
+            return true;
+        }
+        // DSi::DMAsRunning
+        self.console_type == 1 && self.ndmas_running(cpu)
     }
 
     pub fn check_dmas(&mut self, cpu: u32, mode: u32) {
         for dma in &mut self.dmas[Self::dmas_of(cpu)] {
             dma.start_if_needed(mode);
         }
-        // TODO(port): DSi NDMAs
+        // DSi::CheckDMAs
+        if self.console_type == 1 {
+            self.check_ndmas(cpu, ndma_mode(mode));
+        }
     }
 
     pub fn stop_dmas(&mut self, cpu: u32, mode: u32) {
         for dma in &mut self.dmas[Self::dmas_of(cpu)] {
             dma.stop_if_needed(mode);
         }
-        // TODO(port): DSi NDMAs
+        // DSi::StopDMAs
+        if self.console_type == 1 {
+            self.stop_ndmas(cpu, ndma_mode(mode));
+        }
+    }
+
+    // ---- DSi NDMA (DSi.cpp) ------------------
+
+    /// `DSi::RunNDMAs`.
+    pub fn run_ndmas(&mut self, cpu: u32) {
+        // TODO: round-robin mode (requires DMA channels to have a subblock delay set)
+
+        if cpu == 0 {
+            if self.arm9_timestamp >= self.arm9_target {
+                return;
+            }
+            for i in 0..4 {
+                if self.cpu_stop & CPU_STOP_GXSTALL == 0 {
+                    self.ndmas[i].run();
+                }
+            }
+        } else {
+            if self.arm7_timestamp >= self.arm7_target {
+                return;
+            }
+            for ndma in &mut self.ndmas[4..] {
+                ndma.run();
+            }
+        }
+    }
+
+    /// `DSi::StallNDMAs`.
+    pub const fn stall_ndmas(&mut self) {
+        // TODO
+    }
+
+    #[must_use]
+    pub fn ndmas_in_mode(&self, cpu: u32, mode: u32) -> bool {
+        self.ndmas[Self::dmas_of(cpu)].iter().any(|ndma| ndma.is_in_mode(mode))
+    }
+
+    #[must_use]
+    pub fn ndmas_running(&self, cpu: u32) -> bool {
+        self.ndmas[Self::dmas_of(cpu)].iter().any(DsiNdma::is_running)
+    }
+
+    pub fn check_ndmas(&mut self, cpu: u32, mode: u32) {
+        for ndma in &mut self.ndmas[Self::dmas_of(cpu)] {
+            ndma.start_if_needed(mode);
+        }
+    }
+
+    pub fn stop_ndmas(&mut self, cpu: u32, mode: u32) {
+        for ndma in &mut self.ndmas[Self::dmas_of(cpu)] {
+            ndma.stop_if_needed(mode);
+        }
     }
 
     // ---- Maths hardware ----------------------
@@ -1868,6 +2087,11 @@ impl Nds {
     }
 
     pub fn arm9_read<T: BusWord>(&mut self, addr: u32) -> T {
+        if self.console_type == 1
+            && let Some(val) = self.dsi_arm9_read(addr)
+        {
+            return val;
+        }
         let addr = T::align(addr);
 
         if addr & 0xFFFF_F000 == 0xFFFF_0000 {
@@ -1898,6 +2122,9 @@ impl Nds {
     }
 
     pub fn arm9_write<T: BusWord>(&mut self, addr: u32, val: T) {
+        if self.console_type == 1 && self.dsi_arm9_write(addr, val) {
+            return;
+        }
         let addr = T::align(addr);
 
         match addr & 0xFF00_0000 {
@@ -1938,6 +2165,9 @@ impl Nds {
     /// The block behind `addr`, if it is plain memory.
     #[must_use]
     pub const fn arm9_get_mem_region(&self, addr: u32, write: bool) -> Option<MemRegion> {
+        if self.console_type == 1 {
+            return self.dsi_arm9_get_mem_region(addr, write);
+        }
         match addr & 0xFF00_0000 {
             0x0200_0000 => Some(self.main_ram_region()),
             0x0300_0000 if !self.swram_arm9.mem.is_null() => Some(self.swram_arm9),
@@ -1947,7 +2177,7 @@ impl Nds {
     }
 
     #[inline(always)]
-    const fn main_ram_region(&self) -> MemRegion {
+    pub(crate) const fn main_ram_region(&self) -> MemRegion {
         MemRegion { mem: self.main_ram.region().mem, mask: self.main_ram_mask }
     }
 
@@ -1967,6 +2197,11 @@ impl Nds {
     }
 
     pub fn arm7_read<T: BusWord>(&mut self, addr: u32) -> T {
+        if self.console_type == 1
+            && let Some(val) = self.dsi_arm7_read(addr)
+        {
+            return val;
+        }
         let addr = T::align(addr);
 
         if addr < ARM7_BIOS_SIZE as u32 {
@@ -1997,6 +2232,9 @@ impl Nds {
     }
 
     pub fn arm7_write<T: BusWord>(&mut self, addr: u32, val: T) {
+        if self.console_type == 1 && self.dsi_arm7_write(addr, val) {
+            return;
+        }
         let addr = T::align(addr);
 
         match addr & 0xFF80_0000 {
@@ -2037,7 +2275,7 @@ impl Nds {
     /// `JIT.CheckAndInvalidate<num, region>`, when the JIT is on.
     #[inline(always)]
     #[allow(clippy::unused_self)]
-    fn jit_check_and_invalidate(&mut self, num: u32, region: u32, addr: u32) {
+    pub(crate) fn jit_check_and_invalidate(&mut self, num: u32, region: u32, addr: u32) {
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         if let Some(jit) = self.jit.as_mut() {
             jit.check_and_invalidate(num, region, addr);
@@ -2102,6 +2340,9 @@ impl Nds {
 
     #[must_use]
     pub const fn arm7_get_mem_region(&self, addr: u32, write: bool) -> Option<MemRegion> {
+        if self.console_type == 1 {
+            return self.dsi_arm7_get_mem_region(addr);
+        }
         match addr & 0xFF80_0000 {
             0x0200_0000 | 0x0280_0000 => Some(self.main_ram_region()),
             // note on this, and why we can only cover it in one particular case:

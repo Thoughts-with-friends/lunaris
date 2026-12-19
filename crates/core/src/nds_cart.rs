@@ -45,7 +45,7 @@ use crate::{
         EVENT_CART_ROM_TRANSFER7, EVENT_CART_ROM_TRANSFER9, EVENT_CART_SPI_TRANSFER7,
         EVENT_CART_SPI_TRANSFER9, EVENT_DSI_CART2_ROM_TRANSFER7, EVENT_DSI_CART2_ROM_TRANSFER9,
         EVENT_DSI_CART2_SPI_TRANSFER7, EVENT_DSI_CART2_SPI_TRANSFER9, IRQ_CART_IREQMC,
-        IRQ_CART_XFER_DONE, Nds, NdsPtr,
+        IRQ_CART_XFER_DONE, IRQ_DSI_CART2_IREQMC, IRQ_DSI_CART2_XFER_DONE, Nds, NdsPtr,
     },
     nds_header::{NdsHeader, read_u32_padded},
     rom_list::{RomListEntry, read_rom_params},
@@ -127,10 +127,25 @@ impl CartHost {
         }
     }
 
-    fn key1_load_key_buf(&mut self, _dsi: bool) {
-        // TODO(port): DSi, from the ARM7i BIOS at 0xC6D0 or the ARM9i BIOS at 0x99A0
+    fn key1_load_key_buf(&mut self, dsimode: bool) {
         let nds = self.nds;
-        if nds.is_loaded_arm7_bios_known_native() {
+        if nds.console_type == 1 {
+            // DSi mode: grab the right key depending on the requested cart mode
+
+            let (bios, at, name) = if dsimode {
+                // load from ARM7 BIOS at 0xC6D0
+                (nds.arm7i_bios(), 0xC6D0, "ARM7i")
+            } else {
+                // load from ARM9 BIOS at 0x99A0
+                (nds.arm9i_bios(), 0x99A0, "ARM9i")
+            };
+            let words = bios[at..].as_chunks().0;
+            for (key, word) in self.key1_key_buf.iter_mut().zip(words) {
+                *key = u32::from_le_bytes(*word);
+            }
+            debug!("NDSCart: Initialized Key1_KeyBuf from {name} BIOS");
+        } else if nds.is_loaded_arm7_bios_known_native() {
+            // DS mode: load from ARM7 BIOS at 0x0030
             let words = nds.arm7_bios()[0x30..].as_chunks().0;
             for (key, word) in self.key1_key_buf.iter_mut().zip(words) {
                 *key = u32::from_le_bytes(*word);
@@ -285,8 +300,7 @@ impl NdsCartSlot {
         slot
     }
 
-    /// Registers the first slot's events.
-    // TODO(port): the second slot, for DSi
+    /// Registers the events of both slots; the second runs on a DSi only.
     pub fn register_events(nds: &mut Nds) {
         nds.register_event_funcs(
             EVENT_CART_ROM_TRANSFER9,
@@ -311,6 +325,31 @@ impl NdsCartSlot {
         nds.register_event_funcs(
             EVENT_CART_SPI_TRANSFER7,
             &[|nds, _| nds.nds_cart_slot.spi_transfer_done(1)],
+        );
+
+        nds.register_event_funcs(
+            EVENT_DSI_CART2_ROM_TRANSFER9,
+            &[
+                |nds, _| nds.nds_cart_slot2.rom_receive_data(0),
+                |nds, _| nds.nds_cart_slot2.rom_send_data(0),
+                |nds, _| nds.nds_cart_slot2.rom_end_transfer(0),
+            ],
+        );
+        nds.register_event_funcs(
+            EVENT_DSI_CART2_ROM_TRANSFER7,
+            &[
+                |nds, _| nds.nds_cart_slot2.rom_receive_data(1),
+                |nds, _| nds.nds_cart_slot2.rom_send_data(1),
+                |nds, _| nds.nds_cart_slot2.rom_end_transfer(1),
+            ],
+        );
+        nds.register_event_funcs(
+            EVENT_DSI_CART2_SPI_TRANSFER9,
+            &[|nds, _| nds.nds_cart_slot2.spi_transfer_done(0)],
+        );
+        nds.register_event_funcs(
+            EVENT_DSI_CART2_SPI_TRANSFER7,
+            &[|nds, _| nds.nds_cart_slot2.spi_transfer_done(1)],
         );
     }
 
@@ -552,8 +591,7 @@ impl NdsCartSlot {
         (self.transfer_irq, self.card_irq) = if num == 0 {
             (IRQ_CART_XFER_DONE, IRQ_CART_IREQMC)
         } else {
-            // TODO(port): DSi IRQ_DSi_Cart2XferDone, IRQ_DSi_Cart2IREQMC
-            (26, 14)
+            (IRQ_DSI_CART2_XFER_DONE, IRQ_DSI_CART2_IREQMC)
         };
     }
 
@@ -794,9 +832,15 @@ impl NdsCartSlot {
         if self.interfaces[cpu].rom_cnt & (1 << 23) == 0 {
             return;
         }
-        // TODO(port): the second cart interface can only be used with the DSi's NDMA
+
+        // TODO: make this code suck less!!
+        // maybe have a general "DMA trigger function" that covers both DMA types for DSi
+        // use a proper enum instead of magic numbers (hardware values) for trigger IDs
         if self.logical_num == 0 {
             self.host.nds.check_dmas(cpu as u32, if cpu == 0 { 0x05 } else { 0x12 });
+        } else {
+            // the second cart interface can only be used with NDMA
+            self.host.nds.check_ndmas(cpu as u32, if cpu == 0 { 0x05 } else { 0x25 });
         }
     }
 
