@@ -34,8 +34,10 @@ opt-level = 3
 # ---- Front end: window, drawing, input, sound
 cpal = "0.18.2"
 eframe = { version = "0.38.1", default-features = false, features = [
+  "clipboard",
   "default_fonts",
   "glow",
+  "links",
   "wayland",
   "x11",
 ] }
