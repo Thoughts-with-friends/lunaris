@@ -204,6 +204,7 @@ i18n_keys! {
     LimitFramerate => "Limit framerate",
     AudioSync => "Audio sync",
     LanguageLabel => "Language",
+    LanguageSystem => "System ({0})",
     About => "About...",
 
     // -- Remote Desktop: session messages -------------------------------------

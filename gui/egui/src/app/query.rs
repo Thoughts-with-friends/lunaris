@@ -315,6 +315,15 @@ impl MelonEgui {
         }
     }
 
+    /// Whether a dialog that takes typing is open: the settings, the game's
+    /// own settings or the cheats. The keyboard is theirs meanwhile, so that a
+    /// value typed into a field does not also press the console's buttons.
+    pub fn keyboard_held_by_ui(&self) -> bool {
+        self.panes
+            .iter()
+            .any(|pane| pane.is_settings() || matches!(pane, Pane::Cheats | Pane::GameProperties))
+    }
+
     /// The settings dialog's page, if the dialog is open.
     pub fn settings_page_open(&self) -> Option<Pane> {
         // The last one: an older settings file may hold several.

@@ -142,6 +142,7 @@
   "limit_framerate": "フレームレートを制限する",
   "audio_sync": "音声に同期する",
   "language_label": "言語",
+  "language_system": "システム ({0})",
   "about": "このソフトについて...",
   "rd_already_pending": "リモートデスクトップの接続処理がすでに進行中です",
   "rd_load_cart_first": "先にカートリッジを読み込んでください — 親機が 2 台とも動かします",

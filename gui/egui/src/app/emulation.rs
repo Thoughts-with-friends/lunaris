@@ -212,12 +212,14 @@ impl MelonEgui {
     }
 
     /// The keyboard's DS key mask merged with the pad's, or 0 while
-    /// rebinding. Either is left out while switched off in Controls.
+    /// rebinding. Either is left out while switched off in Controls, and the
+    /// keyboard while [`Self::keyboard_held_by_ui`].
     pub(crate) fn held_keys(&self, ctx: &egui::Context, pad_keys: u32) -> u32 {
         if self.listening.is_some() {
             return 0;
         }
-        let keys = if self.keyboard_enabled { ctx.input(|i| self.bindings.key_mask(i)) } else { 0 };
+        let keyboard = self.keyboard_enabled && !self.keyboard_held_by_ui();
+        let keys = if keyboard { ctx.input(|i| self.bindings.key_mask(i)) } else { 0 };
         let pad = if self.pad_enabled { pad_keys } else { 0 };
         keys | pad
     }

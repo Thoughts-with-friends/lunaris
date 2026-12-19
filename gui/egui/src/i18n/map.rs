@@ -138,6 +138,9 @@ pub struct Locale {
 pub struct Translations {
     /// Never empty: the English is always the first.
     locales: Vec<Locale>,
+    /// The locale [`Language::SYSTEM`] stands for: the best of `locales` for
+    /// the languages the OS asks for, or the English.
+    system: Language,
     /// What the last scan could not read, said once and then taken.
     problems: Vec<Error>,
 }
@@ -213,7 +216,43 @@ impl Translations {
                 Err(error) => problems.push(error),
             }
         }
-        (Self { locales, problems: Vec::new() }, problems)
+        let system = Self::best_match(&locales, sys_locale::get_locales());
+        (Self { locales, system, problems: Vec::new() }, problems)
+    }
+
+    /// The first of `wanted` (BCP 47 tags such as `ja-JP`, best first, as the
+    /// OS lists them) that one of `locales` speaks: the same tag if there is
+    /// one, otherwise the same language (`ja` for `ja-JP`, `en-GB` for the
+    /// built-in `en-US`). The English when none is.
+    pub(super) fn best_match(
+        locales: &[Locale],
+        wanted: impl IntoIterator<Item = String>,
+    ) -> Language {
+        // POSIX spells `ja_JP.UTF-8`; the ids are `ja-JP`.
+        let tag = |id: &str| id.split(['.', '@']).next().unwrap_or("").replace('_', "-");
+        let language = |id: &str| id.split('-').next().unwrap_or("").to_ascii_lowercase();
+        for wanted in wanted {
+            let wanted = tag(&wanted);
+            let exact =
+                locales.iter().find(|locale| locale.id.as_str().eq_ignore_ascii_case(&wanted));
+            let same_language = || {
+                let wanted = language(&wanted);
+                locales
+                    .iter()
+                    .find(|locale| !wanted.is_empty() && language(locale.id.as_str()) == wanted)
+            };
+            if let Some(locale) = exact.or_else(same_language) {
+                return locale.id.clone();
+            }
+        }
+        Language::default()
+    }
+
+    /// The locale `language` means: itself, or for [`Language::SYSTEM`] the
+    /// one the OS asks for.
+    #[must_use]
+    pub fn resolve<'a>(&'a self, language: &'a Language) -> &'a Language {
+        if language.is_system() { &self.system } else { language }
     }
 
     /// Every language on offer, the English first.
@@ -225,6 +264,7 @@ impl Translations {
     /// The locale `language` names, if `locales/` had it.
     #[must_use]
     pub fn locale(&self, language: &Language) -> Option<&Locale> {
+        let language = self.resolve(language);
         self.locales.iter().find(|locale| locale.id == *language)
     }
 
