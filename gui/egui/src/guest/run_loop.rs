@@ -12,7 +12,7 @@
 //!   2. paused?        → sleep 4 ms, retry
 //!   3. frame step owed → run those frames now
 //!   4. otherwise keep level with the first console's frame count (one
-//!      frame ahead at most), or — with no first console to follow — run as
+//!      frame ahead at most), or — for streams and standalone guests — run as
 //!      many frames as the wall clock has earned (max 4)
 //!      - input: the UI's sample, or (Remote Desktop) the remote player's,
 //!        re-read before every frame
@@ -27,8 +27,7 @@ pub(crate) struct RunConfig<'a> {
     pub(crate) mp: Client,
     pub(crate) start_frame: u32,
     pub(crate) host_frame: Arc<AtomicU32>,
-    /// Whether `host_frame` is the first console's live count, to keep level
-    /// with, rather than a start value.
+    /// Whether to wait for the first console between frames.
     pub(crate) follow: bool,
     /// Present in Remote Desktop mode; see [`Guest::spawn`].
     pub(crate) stream: Option<Arc<RemoteHost>>,

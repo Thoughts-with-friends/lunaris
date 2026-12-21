@@ -617,7 +617,7 @@ mod tests {
         };
         let guest =
             crate::guest::Guest::spawn(cart, air.client(1), 0, None, Some(console.frame_clock()));
-        console.set_followers(vec![guest.follower()]);
+        console.set_followers(vec![guest.follower().unwrap()]);
         guest.send(crate::guest::Command::Tune(crate::guest::Tuning {
             jit: cfg!(feature = "jit"),
             fast_memory: true,

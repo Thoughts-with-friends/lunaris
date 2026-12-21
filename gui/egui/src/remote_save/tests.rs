@@ -181,8 +181,10 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
         air.client(1),
         0,
         Some(host.clone()),
-        None,
+        // A stalled first console must neither block the stream nor wait for it.
+        Some(Arc::new(std::sync::atomic::AtomicU32::new(0))),
     );
+    assert!(guest.follower().is_none());
     let mut client = Sync::default();
     client.connect(addr, vec![]);
     let deadline = Instant::now() + Duration::from_secs(45);
@@ -191,7 +193,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
     let second_dir = session_dir().unwrap();
     loop {
         assert!(Instant::now() < deadline);
-        if guest.frame_count() > 0 && stage == 0 {
+        if guest.frame_count() >= 3 && stage == 0 {
             client.send(Command::RequestRom);
             stage = 1;
         }
