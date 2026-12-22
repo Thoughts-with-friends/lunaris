@@ -186,25 +186,39 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
     );
     assert!(guest.follower().is_none());
     let mut client = Sync::default();
+    client.options.auto_import = false;
     client.connect(addr, vec![]);
     let deadline = Instant::now() + Duration::from_secs(45);
-    let mut stage = 0;
+    #[derive(Debug, PartialEq, Eq)]
+    enum Stage {
+        Sharing,
+        Running,
+        DeclineRom,
+        AcceptRom,
+        Switching,
+        Finishing,
+    }
+    let mut stage = Stage::Sharing;
     let second = std::env::var_os("MELON_TEST_SECOND_ROM").map(PathBuf::from);
     let second_dir = session_dir().unwrap();
     loop {
         assert!(Instant::now() < deadline);
-        if guest.frame_count() >= 3 && stage == 0 {
+        if guest.frame_count() >= 3 && stage == Stage::Running {
             client.send(Command::RequestRom);
-            stage = 1;
+            stage = Stage::DeclineRom;
         }
         {
             use crate::guest::RomSwitch;
             let mut out = guest.output.lock().unwrap();
+            if matches!(out.switch, RomSwitch::SaveRequested) {
+                assert_eq!(stage, Stage::Sharing);
+                out.switch = RomSwitch::SaveSelected(root().join("original.sav"));
+            }
             if matches!(out.switch, RomSwitch::Requested) {
-                if stage == 1 {
+                if stage == Stage::DeclineRom {
                     out.switch = RomSwitch::Declined;
                 } else {
-                    assert_eq!(stage, 2);
+                    assert_eq!(stage, Stage::AcceptRom);
                     out.switch = RomSwitch::Selected(crate::guest::Cart {
                         rom: second.clone().unwrap_or_else(|| rom.to_owned()),
                         save_dir: second_dir.clone(),
@@ -219,25 +233,36 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
         if let Ok(event) = client.rx.as_ref().unwrap().try_recv() {
             match event {
                 Event::Declined => {
-                    assert_eq!(stage, 1);
+                    assert_eq!(stage, Stage::DeclineRom);
                     assert!(dir.exists());
-                    stage = 2;
+                    stage = Stage::AcceptRom;
                     client.send(Command::RequestRom);
                 }
                 Event::Switching => {
-                    assert_eq!(stage, 2);
-                    stage = 3;
+                    assert_eq!(stage, Stage::AcceptRom);
+                    stage = Stage::Switching;
                 }
-                Event::Choose(..) if stage == 3 => {
+                Event::Choose(..) if stage == Stage::Sharing => {
+                    client.send(Command::RequestSave(false))
+                }
+                Event::Choose(..) if stage == Stage::Switching => {
                     client.send(Command::Start(Source::Fresh, false))
                 }
-                Event::Choose(..) => panic!("expected a trusted host"),
-                Event::Ready(game) if stage == 3 => {
+                Event::Ready(game) if stage == Stage::Sharing => {
+                    stage = Stage::Running;
+                    assert_eq!(
+                        hash(&fs::read(game.directory().join("save.sav")).unwrap()),
+                        hash(&fs::read(root().join("original.sav")).unwrap())
+                    );
+                }
+                Event::Choose(..) => panic!("unexpected save prompt"),
+                Event::Ready(game) if stage == Stage::Switching => {
                     assert_eq!(
                         game.rom_sha256,
                         hash(&fs::read(second.as_deref().unwrap_or(rom)).unwrap())
                     );
-                    stage = 4;
+
+                    stage = Stage::Finishing;
                     host.request_finish();
                 }
                 Event::Error(e) => panic!("{e}"),
@@ -252,5 +277,5 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
     }
     assert!(!dir.exists());
     assert!(!second_dir.exists());
-    assert_eq!(stage, 4);
+    assert_eq!(stage, Stage::Finishing);
 }

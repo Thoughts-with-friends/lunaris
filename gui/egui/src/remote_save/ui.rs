@@ -51,24 +51,42 @@ impl MelonEgui {
     /// The stream can request a picker, but only a local click opens it.
     pub(crate) fn rom_request_bar(&mut self, ui: &mut egui::Ui) {
         use crate::guest::RomSwitch;
-        if self.remote_host.is_none()
-            || !self.guest_of(crate::app::REMOTE_INSTANCE).is_some_and(|guest| {
-                guest.output.lock().is_ok_and(|o| matches!(o.switch, RomSwitch::Requested))
-            })
-        {
-            return;
-        }
+        let id = crate::app::REMOTE_INSTANCE;
+        let Some(instance) = self.instance(id) else { return };
+        let generation = instance.generation;
+        let Some(guest) = &instance.guest else { return };
+        let save = match guest.output.lock().as_deref().map(|o| &o.switch) {
+            Ok(RomSwitch::Requested) => false,
+            Ok(RomSwitch::SaveRequested) => true,
+            _ => return,
+        };
         egui::Panel::bottom("rom-request").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(self.i18n().t(K::RomRequestHost));
+                ui.strong(self.i18n().t(if save { K::RemoteSaveShare } else { K::RomRequestHost }));
                 if ui
                     .add_enabled(
                         self.dialog.is_none(),
-                        egui::Button::new(self.i18n().t(K::PickOpenRom)),
+                        egui::Button::new(self.i18n().t(if save {
+                            K::PickImportSave
+                        } else {
+                            K::PickOpenRom
+                        })),
                     )
                     .clicked()
                 {
-                    self.pick_guest_rom(crate::app::REMOTE_INSTANCE);
+                    if save {
+                        self.ask(
+                            DialogPurpose::ShareSave(generation),
+                            Request::open(self.i18n().s(K::RemoteSaveShare))
+                                .filter(self.i18n().t(K::FilterSaveFile), &["sav", "dsv"])
+                                .directory(self.dialog_dir("saves")),
+                        );
+                        if self.dialog.is_some() {
+                            self.set_rom_switch(RomSwitch::SavePicking);
+                        }
+                    } else {
+                        self.pick_guest_rom(id);
+                    }
                 }
                 if ui.button(self.i18n().t(K::DeclineRom)).clicked() {
                     self.set_rom_switch(RomSwitch::Declined);
@@ -135,7 +153,11 @@ impl MelonEgui {
 
     pub(crate) fn poll_save_sync(&mut self) {
         if self.remote_host.as_ref().is_some_and(|host| host.control_ended()) {
+            let listen = !self.save_sync.ending && !self.save_sync.close_window && self.is_loaded();
             self.end_remote();
+            if listen {
+                self.start_remote(true);
+            }
             return;
         }
         while let Some(rx) = &self.save_sync.rx {
@@ -156,7 +178,12 @@ impl MelonEgui {
                 }
                 Event::Declined => {
                     self.save_sync.requesting = false;
-                    self.save_sync.status = self.i18n().s(K::RomRequestDeclined);
+                    self.save_sync.status = self.i18n().s(if self.save_sync.busy {
+                        K::RemoteSaveDeclined
+                    } else {
+                        K::RomRequestDeclined
+                    });
+                    self.save_sync.busy = false;
                     self.post_warn(self.save_sync.status.clone());
                 }
                 Event::Choose(game, key, trusted, warning, copy) => {
@@ -255,6 +282,10 @@ impl MelonEgui {
                                 .clicked()
                         {
                             source = Some(Source::File(local));
+                        }
+                        if ui.button(tr.t(K::RemoteSaveAsk)).clicked() {
+                            self.save_sync.status = tr.s(K::RemoteSavePending);
+                            self.save_sync.send(Command::RequestSave(self.save_sync.trust));
                         }
                         if ui.button(tr.t(K::ImportSavefile)).clicked() {
                             pick = true;

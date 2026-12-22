@@ -67,12 +67,11 @@
 //! tiles whose turn it is in a rolling refresh (see
 //! [`Tuning::refresh_period`]).
 //!
-//! Whole tiles are packed into MTU-sized datagrams, so **every datagram is
-//! independently applicable**: a client that receives one applies its tiles and
-//! is that much more correct, whatever else was lost. There is no reassembly,
-//! no acknowledgement, no keyframe and no request-for-keyframe — a lost
-//! datagram leaves a few tiles stale for at most one refresh period, and then
-//! they are painted again by the rolling refresh.
+//! Each tile datagram is independently applicable. Clients advertise JPEG
+//! support in HELLO. When over a third of a screen changes, the video worker
+//! sends that screen as an independent JPEG split over MTU-sized datagrams.
+//! Only a complete picture replaces the screen. Once motion stops the rolling
+//! refresh restores exact RGB565 colours, even after packet loss.
 //!
 //! # Keeping it light enough to feel immediate
 //!

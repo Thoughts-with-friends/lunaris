@@ -163,7 +163,7 @@ impl Session {
             return;
         };
         match kind {
-            Kind::Video => self.receive_video(datagram),
+            Kind::Video | Kind::Jpeg => self.receive_video(datagram),
             Kind::Audio => self.receive_audio(datagram),
             Kind::Input => self.receive_input(datagram),
             // Answered here rather than queued: the probe is timing the path,
@@ -183,7 +183,10 @@ impl Session {
             Kind::Probe => {
                 self.send(&wire::answer_probe(datagram, PeerState::Busy));
             }
-            Kind::Hello | Kind::Welcome | Kind::ProbeReply => {}
+            Kind::Hello => {
+                self.send(&wire::header(Kind::Welcome));
+            }
+            Kind::Welcome | Kind::ProbeReply => {}
         }
     }
 
@@ -260,6 +263,13 @@ fn spawn(name: &str, session: &Arc<Session>, body: fn(&Session)) -> io::Result<(
 /// # Errors
 /// [`io::ErrorKind::Interrupted`] when cancelled, or the socket's own error.
 pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<SocketAddr> {
+    accept_stream(socket, cancel).map(|(peer, _)| peer)
+}
+
+pub(crate) fn accept_stream(
+    socket: &UdpSocket,
+    cancel: &AtomicBool,
+) -> io::Result<(SocketAddr, bool)> {
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     while !cancel.load(Ordering::Relaxed) {
@@ -271,7 +281,7 @@ pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<Socke
                 for _ in 0..3 {
                     socket.send_to(&welcome, client)?;
                 }
-                return Ok(client);
+                return Ok((client, buffer[wire::PREFIX..len] == [Kind::Jpeg as u8]));
             }
             Ok((len, from)) if wire::kind_of(&buffer[..len]) == Some(Kind::Probe) => {
                 // Best effort: a prober that has gone away is not an error.
@@ -298,7 +308,8 @@ pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<Socke
 /// [`io::ErrorKind::Interrupted`] when cancelled, or the socket's own error.
 pub fn exchange_hello(socket: &UdpSocket, host: SocketAddr, cancel: &AtomicBool) -> io::Result<()> {
     socket.set_read_timeout(Some(PING_INTERVAL))?;
-    let hello = wire::header(Kind::Hello);
+    let mut hello = wire::header(Kind::Hello);
+    hello.push(Kind::Jpeg as u8);
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     while !cancel.load(Ordering::Relaxed) {
         socket.send_to(&hello, host)?;

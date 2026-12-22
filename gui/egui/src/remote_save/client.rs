@@ -10,6 +10,7 @@ use super::*;
 
 pub(super) enum Command {
     RequestRom,
+    RequestSave(bool),
     Start(Source, bool),
     Export(PathBuf),
     Sync,
@@ -18,6 +19,7 @@ pub(super) enum Command {
 }
 pub(super) enum Source {
     Fresh,
+    Host,
     File(PathBuf),
     Recover,
 }
@@ -197,6 +199,7 @@ fn play(
             copy,
         ));
     }
+    let mut waiting_save = None;
     loop {
         let cmd = match commands.recv_timeout(Duration::from_secs(2)) {
             Ok(cmd) => cmd,
@@ -228,7 +231,16 @@ fn play(
                     let _ = events.send(Event::Declined);
                     continue;
                 }
+                if data == [4] {
+                    if let Some(trust) = waiting_save.take()
+                        && let Err(e) = session.start(Source::Host, trust)
+                    {
+                        let _ = events.send(Event::Error(e.to_string()));
+                    }
+                    continue;
+                }
                 if data == [3] {
+                    waiting_save = None;
                     let _ = events.send(Event::Declined);
                     continue;
                 }
@@ -239,6 +251,10 @@ fn play(
             }
         };
         match cmd {
+            Command::RequestSave(trust) => {
+                session.request(Request::RequestSave)?;
+                waiting_save = Some(trust);
+            }
             Command::RequestRom => {
                 session.request(Request::RequestRom)?;
             }
@@ -305,6 +321,7 @@ impl Session<'_> {
                 }
                 data
             }
+            Source::Host => self.request(Request::TakeSave)?,
             Source::Fresh => self.request(Request::StartFresh)?,
         };
         if self.game.size == 0 {
@@ -337,6 +354,10 @@ impl Session<'_> {
         Ok(())
     }
     fn finish(&mut self) -> io::Result<()> {
+        if self.digest.is_empty() {
+            // The host stopped while the save picker was still open.
+            return Ok(());
+        }
         let data = self.request(Request::Finish)?;
         if self.game.size != 0 {
             if !self.options.final_sync && hash(&data) != self.digest {

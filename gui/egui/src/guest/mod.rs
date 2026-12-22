@@ -56,6 +56,9 @@ pub(crate) enum RomSwitch {
     #[default]
     Idle,
     Requested,
+    SaveRequested,
+    SavePicking,
+    SaveSelected(PathBuf),
     Picking,
     Declined,
     Selected(Cart),

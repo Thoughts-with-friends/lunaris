@@ -42,6 +42,26 @@ impl HostSave {
         if self.peer == Some(pending.peer) && !self.confirmed {
             let mut out = shared.output.lock().unwrap();
             match &pending.request {
+                Request::RequestSave if !self.started => {
+                    if matches!(out.switch, RomSwitch::Idle | RomSwitch::Declined) {
+                        out.switch = RomSwitch::SaveRequested;
+                    }
+                    pending.reply(Ok(vec![]));
+                    return false;
+                }
+                Request::TakeSave if !self.started && !stream.finishing() => {
+                    let RomSwitch::SaveSelected(path) = &out.switch else {
+                        pending.reply(Err("no save selected".into()));
+                        return false;
+                    };
+                    let path = path.clone();
+                    out.switch = RomSwitch::Idle;
+                    drop(out);
+                    let result = self.share(emu, pending.peer, &path);
+                    let reboot = result.is_ok();
+                    pending.reply(result.map_err(|e| e.to_string()));
+                    return reboot;
+                }
                 Request::RequestRom => {
                     if matches!(out.switch, RomSwitch::Idle | RomSwitch::Declined) {
                         out.switch = RomSwitch::Requested;
@@ -49,9 +69,14 @@ impl HostSave {
                     pending.reply(Ok(vec![]));
                     return false;
                 }
+                Request::PollSave(_) if stream.finishing() && !self.started => {
+                    pending.reply(Ok(vec![1]));
+                    return false;
+                }
                 Request::PollSave(_) if !stream.finishing() => {
                     let signal = match out.switch {
                         RomSwitch::Selected(_) => Some(2),
+                        RomSwitch::SaveSelected(_) => Some(4),
                         RomSwitch::Declined => {
                             out.switch = RomSwitch::Idle;
                             Some(3)
@@ -96,6 +121,17 @@ impl HostSave {
         let reboot = importing && result.is_ok();
         pending.reply(result.map_err(|e| e.to_string()));
         reboot
+    }
+
+    fn share(&mut self, emu: &mut Emu, peer: [u8; 32], path: &Path) -> io::Result<Vec<u8>> {
+        let file = fs::File::open(path)?;
+        let mut bytes = Vec::new();
+        use std::io::Read;
+        file.take(33 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        let (raw, _) = crate::file::save::raw_save(&bytes);
+        self.game.as_ref().ok_or_else(|| io::Error::other("no game"))?.check(raw)?;
+        self.answer(emu, peer, &Request::ImportSave(raw.to_vec()), false)?;
+        Ok(emu.nds.save_memory())
     }
 
     fn switch(

@@ -1570,6 +1570,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2858,6 +2860,7 @@ dependencies = [
 name = "remote"
 version = "0.11.0"
 dependencies = [
+ "image",
  "log",
  "serde",
  "snow",

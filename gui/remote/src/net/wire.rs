@@ -34,6 +34,7 @@ pub enum Kind {
     Probe = 7,
     /// The answer to a `Probe`: its stamp, then one [`PeerState`] byte.
     ProbeReply = 8,
+    Jpeg = 9,
 }
 
 impl Kind {
@@ -49,6 +50,7 @@ impl Kind {
             6 => Some(Self::Pong),
             7 => Some(Self::Probe),
             8 => Some(Self::ProbeReply),
+            9 => Some(Self::Jpeg),
             _ => None,
         }
     }

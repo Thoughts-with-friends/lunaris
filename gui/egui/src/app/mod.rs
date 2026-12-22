@@ -154,6 +154,7 @@ pub enum DialogPurpose {
     GuestImportSave(u32),
     GuestExportSave(u32),
     RemoteImport(u64),
+    ShareSave(u64),
     RemoteExport(u64),
     GuestSaveState(u32),
     GuestLoadState(u32),

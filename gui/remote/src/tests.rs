@@ -494,3 +494,69 @@ fn a_pending_handshake_can_be_cancelled() {
         );
     }
 }
+
+#[test]
+fn motion_uses_bounded_jpeg_fragments_and_still_screens_recover() {
+    use crate::wire::{Kind, kind_of};
+    let mut encoder = Encoder::new(4);
+    let mut decoder = Decoder::new();
+    let mut packets = Vec::new();
+    let black = screen(|_, _| 0);
+    let moving = screen(|x, y| ((x as u32) << 16) | ((y as u32) << 8) | 0x55);
+    encoder.encode_stream(&black, &black, &mut packets, true);
+    for p in &packets {
+        assert!(decoder.apply(p));
+    }
+    decoder.take_screens().unwrap();
+    let cost = encoder.encode_stream(&moving, &black, &mut packets, true);
+    let mut tiles = Encoder::new(4);
+    tiles.encode(&black, &black, &mut Vec::new());
+    let baseline = tiles.encode(&moving, &black, &mut Vec::new());
+    println!("motion: {} vs {} bytes", cost.bytes, baseline.bytes);
+    assert!(cost.bytes < baseline.bytes / 2);
+    assert!(packets.iter().all(|p| p.len() <= crate::MAX_DATAGRAM));
+    let parts: Vec<_> = packets.iter().filter(|p| kind_of(p) == Some(Kind::Jpeg)).collect();
+    assert!(parts.len() > 1);
+    for p in parts.iter().skip(1).rev() {
+        assert!(decoder.apply(p));
+    }
+    assert!(decoder.take_screens().is_none());
+    let mut late = parts[0].clone();
+    late[5..9].copy_from_slice(&1u32.to_le_bytes());
+    assert!(!decoder.apply(&late));
+    assert!(decoder.apply(parts[0]));
+    let [top, bottom] = decoder.take_screens().unwrap();
+    assert_eq!(bottom, black);
+    assert!(top[100] > 0);
+    for _ in 0..4 {
+        encoder.encode_stream(&moving, &black, &mut packets, true);
+        for p in &packets {
+            assert!(decoder.apply(p));
+        }
+    }
+    assert_eq!(decoder.take_screens().unwrap()[0], quantised(&moving));
+}
+
+#[test]
+fn a_new_client_can_join_the_same_port_immediately() {
+    use crate::control::{Channel, new_key};
+    let addr = free_port();
+    let key = new_key().unwrap();
+    for _ in 0..2 {
+        let accepting = std::thread::spawn(move || {
+            RemoteHost::accept_with_key(addr, Tuning::default(), &never(), key).unwrap()
+        });
+        let _display = RemoteClient::connect(
+            "127.0.0.1:0".parse().unwrap(),
+            addr,
+            Tuning::default(),
+            &never(),
+        )
+        .unwrap();
+        let host = accepting.join().unwrap();
+        let channel = Channel::connect(addr, &new_key().unwrap()).unwrap();
+        assert!(eventually(Duration::from_secs(2), || host.control_connected()));
+        drop(channel);
+        assert!(eventually(Duration::from_secs(2), || host.control_ended()));
+    }
+}

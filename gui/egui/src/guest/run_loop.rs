@@ -288,8 +288,8 @@ const AUDIO_BACKLOG: usize = 48_000 / 2;
 
 /// Hand the picture to the UI thread and, in Remote Desktop mode, to the
 /// encoder — both from **one** read of the framebuffers, so neither misses
-/// frames to the other. The encoder runs here, on this thread, so the first
-/// console's frame time is never spent on it.
+/// frames to the other. The network worker compresses the latest
+/// available picture independently of both consoles.
 fn publish(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     let Some((top, bottom)) = emu.nds.framebuffers() else {
         return;

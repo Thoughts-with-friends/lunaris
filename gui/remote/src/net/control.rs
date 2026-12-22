@@ -41,6 +41,8 @@ pub enum Request {
     Confirm(Vec<u8>),
     /// Ask the host to choose a ROM. No path or filename is accepted.
     RequestRom,
+    RequestSave,
+    TakeSave,
     SwitchRom(Vec<u8>),
     /// Send its save (written out first).
     ExportSave,
@@ -60,6 +62,8 @@ impl Request {
             Self::Finish => 9,
             Self::Confirm(_) => 10,
             Self::RequestRom => 11,
+            Self::RequestSave => 13,
+            Self::TakeSave => 14,
             Self::SwitchRom(_) => 12,
             Self::ExportSave => 2,
             Self::SaveState(_) => 3,
@@ -69,7 +73,7 @@ impl Request {
 
     fn payload(&self) -> &[u8] {
         match self {
-            Self::RequestRom => &[],
+            Self::RequestRom | Self::RequestSave | Self::TakeSave => &[],
             Self::SwitchRom(data) => data,
             Self::ImportSave(data) | Self::PollSave(data) | Self::Confirm(data) => data,
             Self::ExportSave | Self::GameInfo | Self::StartFresh | Self::Recover | Self::Finish => {
@@ -89,6 +93,8 @@ impl Request {
             8 => Some(Self::PollSave(payload)),
             9 => Some(Self::Finish),
             10 => Some(Self::Confirm(payload)),
+            13 if payload.is_empty() => Some(Self::RequestSave),
+            14 if payload.is_empty() => Some(Self::TakeSave),
             11 if payload.is_empty() => Some(Self::RequestRom),
             12 if payload.is_empty() || payload.len() == 64 => Some(Self::SwitchRom(payload)),
             2 => Some(Self::ExportSave),
@@ -142,7 +148,13 @@ impl ControlServer {
         let closed = ended.clone();
         let (q, stop) = (Arc::clone(&queue), Arc::clone(&shutdown));
         std::thread::Builder::new().name("remote-control".to_owned()).spawn(move || {
+            // A UDP hello without a successful control handshake must not reserve the host forever.
+            let deadline = std::time::Instant::now() + CONNECT_TIMEOUT * 3;
             while !stop.load(Ordering::Relaxed) {
+                if std::time::Instant::now() >= deadline {
+                    closed.store(true, Ordering::Release);
+                    break;
+                }
                 match listener.accept() {
                     Ok((stream, from)) if from.ip() == peer => {
                         let Ok(channel) = Channel::open(stream, &key, false) else { continue };

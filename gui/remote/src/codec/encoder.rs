@@ -61,6 +61,16 @@ impl Encoder {
     /// Every element of `out` is a complete datagram the client can apply on
     /// its own.
     pub fn encode(&mut self, top: &[u32], bottom: &[u32], out: &mut Vec<Vec<u8>>) -> FrameCost {
+        self.encode_stream(top, bottom, out, false)
+    }
+
+    pub(crate) fn encode_stream(
+        &mut self,
+        top: &[u32],
+        bottom: &[u32],
+        out: &mut Vec<Vec<u8>>,
+        jpeg: bool,
+    ) -> FrameCost {
         out.clear();
         self.quantise(top, bottom);
 
@@ -72,7 +82,28 @@ impl Encoder {
         let mut datagram = wire::begin_video(self.frame_seq);
         let mut tiles = 0u16;
 
+        let mut compressed = [false; 2];
+        if jpeg && self.primed {
+            for (screen, pixels) in [top, bottom].into_iter().enumerate() {
+                let first = screen * tile::TILES_PER_SCREEN;
+                let moving = (first..first + tile::TILES_PER_SCREEN)
+                    .filter(|&i| tile::differs(&self.frame, &self.reference, i))
+                    .nth(tile::TILES_PER_SCREEN / 3)
+                    .is_some();
+                if moving
+                    && let Some(bytes) = super::jpeg::encode(pixels, screen, self.frame_seq, out)
+                {
+                    compressed[screen] = true;
+                    cost.bytes += bytes;
+                    cost.datagrams = out.len();
+                    cost.tiles += tile::TILES_PER_SCREEN;
+                }
+            }
+        }
         for index in 0..TILE_COUNT {
+            if compressed[index / tile::TILES_PER_SCREEN] {
+                continue;
+            }
             if !self.worth_sending(index, phase) {
                 continue;
             }

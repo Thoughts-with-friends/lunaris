@@ -109,7 +109,10 @@ video, sound and controls still use UDP. Use a private network or VPN.
 2. On the client, set the host address in **Settings → Network**, then select
    **Multiplayer → Remote Desktop → Join Remote Desktop game**.
 3. Choose an existing remote save, a matching local game from Recent, a file,
-   or a new game. Trust the host only if you want it to receive saves on future
+   or a new game. If you have no save, select **Ask the host for a copy of a save**.
+   The host can decline or pick a matching file to share. The client receives
+   a separate copy and the original stays on the host.
+   Trust the host only if you want it to receive saves on future
    connections. The host runs the game and can read the save you send.
 4. Use **File → Import savefile** to restart the streamed console with a file
    from the client. **Export savefile** writes a raw copy to the client.
@@ -119,6 +122,13 @@ video, sound and controls still use UDP. Use a private network or VPN.
    decline or open a local file picker. After selection, the client saves the
    previous game and selects a save for the new ROM on the same connection.
    The client cannot browse the host's files.
+6. When the client leaves, the host returns to waiting for a player. Select
+   **Join Remote Desktop game** again to reconnect. To close the room, select
+   **End Remote Desktop session** on the host.
+
+The DS wireless connection can end and restart while the room stays open.
+During fast motion the host sends JPEG pictures for the affected screen.
+Static areas return to RGB565 detail as the tile refresh runs.
 
 ### Remote saves
 

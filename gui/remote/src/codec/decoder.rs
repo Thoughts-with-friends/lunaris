@@ -15,6 +15,7 @@ use crate::{
 /// refresh period.
 pub struct Decoder {
     pixels: Vec<u16>,
+    pictures: [super::jpeg::Picture; 2],
     /// The newest frame any applied tile came from. Tiles from older frames are
     /// refused, so a datagram that overtook another cannot paint stale pixels
     /// over fresh ones.
@@ -40,6 +41,7 @@ impl Decoder {
     pub fn new() -> Self {
         Self {
             pixels: vec![0; FRAME_PIXELS],
+            pictures: Default::default(),
             newest_seq: 0,
             dirty: false,
             frames_seen: 0,
@@ -51,6 +53,9 @@ impl Decoder {
 
     /// Apply one video datagram, reporting whether anything was painted.
     pub fn apply(&mut self, bytes: &[u8]) -> bool {
+        if wire::kind_of(bytes) == Some(wire::Kind::Jpeg) {
+            return self.fragment(bytes);
+        }
         let Some((seq, tiles)) = wire::read_video_header(bytes) else {
             self.malformed += 1;
             return false;
@@ -64,6 +69,34 @@ impl Decoder {
             self.newest_seq = seq;
         }
         self.paint(&bytes[wire::VIDEO_HEADER..], tiles)
+    }
+
+    fn fragment(&mut self, bytes: &[u8]) -> bool {
+        let Some(&screen) = bytes.get(9) else {
+            return false;
+        };
+        let seq = u32::from_le_bytes(bytes[5..9].try_into().unwrap());
+        if self.is_stale(seq) || screen > 1 {
+            return false;
+        }
+        let screen = usize::from(screen);
+        let start = screen * SCREEN_WIDTH * SCREEN_HEIGHT;
+        let Some(complete) = self.pictures[screen].push(
+            seq,
+            bytes,
+            &mut self.pixels[start..start + SCREEN_WIDTH * SCREEN_HEIGHT],
+        ) else {
+            self.malformed += 1;
+            return false;
+        };
+        if complete {
+            if self.newest_seq != seq {
+                self.frames_seen += 1;
+                self.newest_seq = seq;
+            }
+            self.dirty = true;
+        }
+        true
     }
 
     /// Whether `seq` names a frame older than what is already on screen.
