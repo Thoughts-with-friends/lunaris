@@ -48,6 +48,38 @@ fn same_rom(path: &Path, game: &Game) -> io::Result<bool> {
 }
 
 impl LocalSaves {
+    pub(super) fn directory(&self) -> PathBuf {
+        self.directory.clone().unwrap_or_else(|| instance_data_dir(1, "saves"))
+    }
+
+    // Prefer the filename normal play would create for a matching ROM.
+    // Without a local ROM use the validated DS code, never a remote title.
+    pub(super) fn new_path(&self, game: &Game) -> io::Result<PathBuf> {
+        let dir = self.directory();
+        for rom in
+            self.recent.iter().cloned().chain(
+                self.library.as_deref().map(lunaris_rom_library::list_dir).unwrap_or_default(),
+            )
+        {
+            if same_rom(&rom, game).unwrap_or(false)
+                && let Some(name) = rom.file_name()
+            {
+                let path = dir.join(name).with_extension("sav");
+                if !path.try_exists()? {
+                    return Ok(path);
+                }
+            }
+        }
+        let mut path = dir.join(format!("{}.sav", game.code));
+        for index in 1.. {
+            if !path.try_exists()? {
+                return Ok(path);
+            }
+            path = dir.join(format!("{}-{index}.sav", game.code));
+        }
+        unreachable!()
+    }
+
     pub(crate) fn find(&self, game: &Game) -> Vec<PathBuf> {
         if game.size == 0 {
             return vec![];
@@ -60,10 +92,8 @@ impl LocalSaves {
                 }
             }
         }
-        let mut dirs = Vec::new();
-        if let Some(dir) = &self.directory {
-            dirs.push(dir.clone());
-        } else {
+        let mut dirs = vec![self.directory()];
+        if self.directory.is_none() {
             for rom in &roms {
                 if let Some(dir) = rom.parent()
                     && !dirs.contains(&dir.to_owned())
@@ -116,6 +146,12 @@ impl LocalSaves {
                     matches.push((!exact, path));
                 }
             }
+        }
+        if let Ok(meta) = read::<Metadata>(&game.directory().join("metadata.json"))
+            && let Some(path) = meta.bound_path(&self.directory(), &game.rom_sha256)
+            && !matches.iter().any(|(_, p)| p == &path)
+        {
+            matches.push((false, path));
         }
         matches.sort();
         matches.into_iter().map(|(_, path)| path).collect()

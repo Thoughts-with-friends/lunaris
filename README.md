@@ -108,7 +108,7 @@ video, sound and controls still use UDP. Use a private network or VPN.
 1. On the host, open the ROM and select **Multiplayer → Remote Desktop → Host Remote Desktop game**.
 2. On the client, set the host address in **Settings → Network**, then select
    **Multiplayer → Remote Desktop → Join Remote Desktop game**.
-3. Choose an existing remote save, a local copy, a file, or a new game.
+3. Choose a local save, import a file, or start a new game.
    Both PCs look for matching saves using Recent and the ROM folder. The
    picker also suggests standalone `.sav` files by cartridge title or game
    code and size. Check the edition before selecting a suggested file.
@@ -135,15 +135,19 @@ Static areas return to RGB565 detail as the tile refresh runs.
 
 ### Remote saves
 
-The client stores `save.sav`, `metadata.json` and `backups/` under
-`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/`. Save changes
+The client reads and writes the same `.sav` as local play in the configured
+save directory (default `instances/instance1/saves/`). Without a matching ROM,
+a new save uses the cartridge code. The client remembers the selected path in
+`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/metadata.json`.
+That directory also holds backups. Old standalone remote saves are ignored.
+Save changes
 are checked every two seconds and synced after two matching snapshots. Wait
 for the game to finish saving before disconnecting. A normal disconnect takes
 a final snapshot. **Settings → Network → Remote save data** controls syncing,
 backup retention (five by default), restore and trusted hosts.
 
-Automatic import requires a trusted host, a matching ROM and an intact,
-cleanly synced save. After an interruption, reconnect to the same host to
+Automatic import uses a single matching save on a trusted host.
+Multiple candidates or an interrupted session open the picker. After an interruption, reconnect to the same host to
 check for a recovery copy in `instances/instance2/remote/sessions/`.
 Keep each PC's `instances/instance1/remote/identity.key` private and stable.
 Sharing this file also shares that PC's identity. Losing it can prevent

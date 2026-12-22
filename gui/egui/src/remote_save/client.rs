@@ -20,6 +20,7 @@ pub(super) enum Command {
 pub(super) enum Source {
     Fresh,
     Host,
+    Local(PathBuf),
     File(PathBuf),
     Recover,
 }
@@ -150,31 +151,29 @@ fn play(
     game.validate()?;
     let dir = game.directory();
     let previous = read::<Metadata>(&dir.join("metadata.json")).ok();
-    let path = dir.join("save.sav");
-    let verified = previous.as_ref().is_some_and(|m| {
-        m.game.rom_sha256 == game.rom_sha256
-            && m.game.code == game.code
-            && fs::read(&path)
-                .is_ok_and(|data| data.len() == game.size && hash(&data) == m.save_sha256)
-    });
+    let candidates = local.find(&game);
+    let target = match candidates.as_slice() {
+        [only] => only.clone(),
+        _ => local.new_path(&game)?,
+    };
     let trusted =
         read::<Vec<String>>(&root().join("hosts.json")).unwrap_or_default().contains(&key);
+    let warning = game.recovery.is_some() || previous.as_ref().is_some_and(|m| !m.clean_disconnect);
     let mut session =
-        Session { link, game, dir, key, options: *options, events, digest: String::new() };
-    let safe =
-        verified && previous.is_some_and(|m| m.clean_disconnect) && session.game.recovery.is_none();
-    let auto = options.auto_import && trusted && safe;
-    if auto {
-        session.start(Source::File(path), false)?;
+        Session { link, game, dir, target, key, options: *options, events, digest: String::new() };
+    if options.auto_import
+        && trusted
+        && !warning
+        && let [only] = candidates.as_slice()
+    {
+        session.start(Source::Local(only.clone()), false)?;
     } else {
-        let copy = local.find(&session.game);
-        let warning = session.game.recovery.is_some() || (path.exists() && !safe);
         let _ = events.send(Event::Choose(
             session.game.clone(),
             session.key.clone(),
             trusted,
             warning,
-            copy,
+            candidates,
         ));
     }
     let mut waiting_save = None;
@@ -267,6 +266,7 @@ struct Session<'a> {
     link: &'a mut Channel,
     game: Game,
     dir: PathBuf,
+    target: PathBuf,
     key: String,
     options: Options,
     events: &'a Sender<Event>,
@@ -277,8 +277,9 @@ impl Session<'_> {
         self.link.request(&cmd)?.map_err(io::Error::other)
     }
     fn start(&mut self, source: Source, trust: bool) -> io::Result<()> {
+        let local = if let Source::Local(path) = &source { Some(path.clone()) } else { None };
         let data = match source {
-            Source::File(path) => {
+            Source::Local(path) | Source::File(path) => {
                 if fs::metadata(&path)?.len() > 33 * 1024 * 1024 {
                     return Err(io::Error::other("save too large"));
                 }
@@ -302,6 +303,10 @@ impl Session<'_> {
             Source::Host => self.request(Request::TakeSave)?,
             Source::Fresh => self.request(Request::StartFresh)?,
         };
+        if let Some(path) = local {
+            self.target = path;
+            self.digest = hash(&data);
+        }
         if self.game.size == 0 {
             self.digest = hash(&[]);
         } else {
@@ -325,8 +330,15 @@ impl Session<'_> {
             host_key: self.key.clone(),
             last_sync: timestamp(),
             clean_disconnect: clean,
+            local_path: self.target.clone(),
         };
-        store(&self.dir, &meta, data, self.options.backups)?;
+        store(
+            &self.dir,
+            &meta,
+            data,
+            self.options.backups,
+            (!self.digest.is_empty()).then_some(self.digest.as_str()),
+        )?;
         self.digest = meta.save_sha256;
         let _ = self.events.send(Event::Saved(meta.last_sync));
         Ok(())

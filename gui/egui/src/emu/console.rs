@@ -84,7 +84,12 @@ impl Emu {
         username: &str,
     ) -> Result<Self, String> {
         let rom = std::fs::read(rom_path).map_err(|e| format!("cannot read ROM: {e}"))?;
-        let save_path = crate::file::settings::Settings::redirect(save_dir, rom_path, "sav");
+        let save_path = if instance_id == 0 {
+            save_dir.and_then(|dir| crate::remote_save::shared_save(&rom, dir))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| crate::file::settings::Settings::redirect(save_dir, rom_path, "sav"));
         let save = read_save(&save_path)?;
 
         let saves = Arc::new(SaveSink { path: save_path, pending: Mutex::new(None) });

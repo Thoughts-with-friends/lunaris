@@ -276,8 +276,6 @@ impl MelonEgui {
         let Some((game, key, trusted, warning, copy)) = self.save_sync.choose.clone() else {
             return;
         };
-        let dir = game.directory();
-        let path = dir.join("save.sav");
         let mut source = None;
         let mut pick = false;
         let mut cancel = false;
@@ -301,9 +299,6 @@ impl MelonEgui {
                     if game.recovery.is_some() && ui.button(tr.t(K::RemoteSaveRecover)).clicked() {
                         source = Some(Source::Recover);
                     }
-                    if path.exists() && ui.button(tr.t(K::RemoteSaveResume)).clicked() {
-                        source = Some(Source::File(path));
-                    }
                     if game.size > 0 {
                         for local in copy {
                             let name = local.file_name().unwrap().to_string_lossy();
@@ -312,7 +307,7 @@ impl MelonEgui {
                                 .on_hover_text(local.display().to_string())
                                 .clicked()
                             {
-                                source = Some(Source::File(local));
+                                source = Some(Source::Local(local));
                             }
                         }
                         if ui.button(tr.t(K::RemoteSaveAsk)).clicked() {
@@ -407,7 +402,7 @@ impl MelonEgui {
             }
         });
         if reveal {
-            self.reveal(&root().join("saves"));
+            self.reveal(&self.local_saves().directory());
         }
         if let Some(e) = error {
             self.post_error(e.to_string());

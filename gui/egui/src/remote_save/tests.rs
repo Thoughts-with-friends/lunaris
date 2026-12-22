@@ -42,16 +42,17 @@ fn save_rotation_preserves_current_on_bad_input() {
         host_key: String::new(),
         last_sync: timestamp(),
         clean_disconnect: false,
+        local_path: dir.join("Test.sav"),
     };
     for i in 0..6 {
         let data = vec![i; 512];
         meta.save_sha256 = hash(&data);
-        store(dir, &meta, &data, 2).unwrap();
+        store(dir, &meta, &data, 2, None).unwrap();
     }
     assert_eq!(backups(&dir.join("backups")).unwrap().len(), 2);
-    assert!(store(dir, &meta, &[7; 512], 2).is_err());
-    assert!(store(dir, &meta, &[], 2).is_err());
-    assert_eq!(fs::read(dir.join("save.sav")).unwrap(), vec![5; 512]);
+    assert!(store(dir, &meta, &[7; 512], 2, None).is_err());
+    assert!(store(dir, &meta, &[], 2, None).is_err());
+    assert_eq!(fs::read(dir.join("Test.sav")).unwrap(), vec![5; 512]);
 }
 
 // Run in a child so the instance resolver never sees the user's live directories.
@@ -102,6 +103,7 @@ fn remote_save_round_trip() {
                         assert_ne!(round, 1, "clean reconnect should use the previous save");
                         if round == 0 {
                             assert!(!trusted);
+                            write(&game.directory().join("save.sav"), &vec![0x11; len]).unwrap();
                             data = vec![0x35; len];
                             let file = root().join("original.sav");
                             write(&file, &data).unwrap();
@@ -147,6 +149,15 @@ fn remote_save_round_trip() {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(dir.exists(), round == 1);
+        if round == 0 {
+            let saves = LocalSaves::default().directory();
+            let mut local = crate::emu::Emu::boot_with(&rom, Some(&saves), None).unwrap();
+            assert_eq!(local.saves.path.parent(), Some(saves.as_path()));
+            assert!(local.nds.save_memory() == data);
+            // The next automatic remote import must pick up local progress.
+            data.fill(0x77);
+            local.import_save(&data).unwrap();
+        }
     }
     streamed_guest(&rom, key);
 }
@@ -251,7 +262,14 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
                 Event::Ready(game) if stage == Stage::Sharing => {
                     stage = Stage::Running;
                     assert_eq!(
-                        hash(&fs::read(game.directory().join("save.sav")).unwrap()),
+                        hash(
+                            &fs::read(
+                                LocalSaves::default()
+                                    .directory()
+                                    .join(format!("{}.sav", game.code))
+                            )
+                            .unwrap()
+                        ),
                         hash(&fs::read(root().join("original.sav")).unwrap())
                     );
                 }

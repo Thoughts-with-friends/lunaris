@@ -105,7 +105,35 @@ struct Metadata {
     host_key: String,
     last_sync: String,
     clean_disconnect: bool,
+    local_path: PathBuf,
 }
+impl Metadata {
+    fn bound_path(&self, dir: &Path, digest: &str) -> Option<PathBuf> {
+        let path = &self.local_path;
+        (self.game.rom_sha256 == digest
+            && path.parent() == Some(dir)
+            && path.extension()?.eq_ignore_ascii_case("sav")
+            && fs::symlink_metadata(path)
+                .is_ok_and(|m| m.is_file() && m.len() == self.game.size as u64))
+        .then(|| path.clone())
+    }
+}
+
+/// Reuse a save selected during remote play even when the ROM was renamed.
+pub(crate) fn shared_save(rom: &[u8], dir: &Path) -> Option<PathBuf> {
+    let code = std::str::from_utf8(rom.get(12..16)?).ok()?;
+    if !code.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) {
+        return None;
+    }
+    let games = root().join("saves").join(code);
+    if !games.is_dir() {
+        return None;
+    }
+    let digest = hash(rom);
+    let meta: Metadata = read(&games.join(&digest).join("metadata.json")).ok()?;
+    meta.bound_path(dir, &digest)
+}
+
 fn timestamp() -> String {
     let c = crate::emu::utc_clock();
     format!(
@@ -134,7 +162,10 @@ fn backups(dir: &Path) -> io::Result<Vec<PathBuf>> {
         for entry in fs::read_dir(dir)? {
             let p = entry?.path();
             if p.extension().is_some_and(|x| x == "sav")
-                && p.file_name().unwrap().to_string_lossy().starts_with("sync-")
+                && p.file_name().is_some_and(|n| {
+                    let name = n.to_string_lossy();
+                    name.starts_with("sync-")
+                })
             {
                 files.push(p);
             }
@@ -144,19 +175,30 @@ fn backups(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-fn store(dir: &Path, meta: &Metadata, bytes: &[u8], keep: usize) -> io::Result<()> {
+fn store(
+    dir: &Path,
+    meta: &Metadata,
+    bytes: &[u8],
+    keep: usize,
+    expected: Option<&str>,
+) -> io::Result<()> {
     meta.game.check(bytes)?;
     if hash(bytes) != meta.save_sha256 {
         return Err(io::Error::other("save checksum mismatch"));
     }
-    let path = dir.join("save.sav");
+    let path = &meta.local_path;
     let history = dir.join("backups");
-    let old = match fs::read(&path) {
+    let old = match fs::read(path) {
         Ok(data) => Some(data),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
     if old.as_deref() != Some(bytes) {
+        if let Some(expected) = expected
+            && !old.as_ref().is_some_and(|data| hash(data) == expected)
+        {
+            return Err(io::Error::other("local save changed during remote play"));
+        }
         if let Some(old) = old
             && keep > 0
         {
@@ -167,7 +209,7 @@ fn store(dir: &Path, meta: &Metadata, bytes: &[u8], keep: usize) -> io::Result<(
             let name = format!("sync-{}-{nanos:09}-{}.sav", timestamp(), &hash(&old)[..16]);
             write(&history.join(name), &old)?;
         }
-        write(&path, bytes)?;
+        write(path, bytes)?;
         if keep > 0 {
             for file in backups(&history)?.into_iter().rev().skip(keep) {
                 fs::remove_file(file)?;
