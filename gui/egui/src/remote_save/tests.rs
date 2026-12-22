@@ -7,7 +7,7 @@ use client::{Command, Event, Source};
 
 use super::*;
 
-fn demo() -> Game {
+pub(super) fn demo() -> Game {
     Game {
         code: "ABCD".into(),
         title: "Test".into(),
@@ -85,7 +85,7 @@ fn remote_save_round_trip() {
         let server = remote::control::ControlServer::start_with_key(addr, addr.ip(), key).unwrap();
         let mut host = HostSave::default();
         let mut client = Sync::default();
-        client.connect(addr, vec![]);
+        client.connect(addr, LocalSaves::default());
         let deadline = Instant::now() + Duration::from_secs(25);
         let mut ready = false;
         let mut done = false;
@@ -187,7 +187,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
     assert!(guest.follower().is_none());
     let mut client = Sync::default();
     client.options.auto_import = false;
-    client.connect(addr, vec![]);
+    client.connect(addr, LocalSaves::default());
     let deadline = Instant::now() + Duration::from_secs(45);
     #[derive(Debug, PartialEq, Eq)]
     enum Stage {
@@ -210,7 +210,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
         {
             use crate::guest::RomSwitch;
             let mut out = guest.output.lock().unwrap();
-            if matches!(out.switch, RomSwitch::SaveRequested) {
+            if matches!(out.switch, RomSwitch::SaveRequested(_)) {
                 assert_eq!(stage, Stage::Sharing);
                 out.switch = RomSwitch::SaveSelected(root().join("original.sav"));
             }

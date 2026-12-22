@@ -44,7 +44,8 @@ impl HostSave {
             match &pending.request {
                 Request::RequestSave if !self.started => {
                     if matches!(out.switch, RomSwitch::Idle | RomSwitch::Declined) {
-                        out.switch = RomSwitch::SaveRequested;
+                        out.switch =
+                            RomSwitch::SaveRequested(self.game.clone().expect("identified peer"));
                     }
                     pending.reply(Ok(vec![]));
                     return false;

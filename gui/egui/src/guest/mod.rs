@@ -56,7 +56,9 @@ pub(crate) enum RomSwitch {
     #[default]
     Idle,
     Requested,
-    SaveRequested,
+    SaveRequested(crate::remote_save::Game),
+    SaveSearching(std::sync::mpsc::Receiver<Vec<PathBuf>>),
+    SaveChoices(Vec<PathBuf>),
     SavePicking,
     SaveSelected(PathBuf),
     Picking,

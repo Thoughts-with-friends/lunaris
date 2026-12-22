@@ -26,7 +26,7 @@ pub(super) enum Source {
 pub(super) enum Event {
     Switching,
     Declined,
-    Choose(Game, String, bool, bool, Option<PathBuf>),
+    Choose(Game, String, bool, bool, Vec<PathBuf>),
     Ready(Game),
     Saved(String),
     Error(String),
@@ -37,7 +37,7 @@ pub(crate) struct Sync {
     pub(super) options: Options,
     pub(super) tx: Option<Sender<Command>>,
     pub(super) rx: Option<Receiver<Event>>,
-    pub(super) choose: Option<(Game, String, bool, bool, Option<PathBuf>)>,
+    pub(super) choose: Option<(Game, String, bool, bool, Vec<PathBuf>)>,
     pub(super) game: Option<Game>,
     pub(super) trust: bool,
     pub(super) status: String,
@@ -68,7 +68,7 @@ impl Default for Sync {
     }
 }
 impl Sync {
-    pub(crate) fn connect(&mut self, addr: SocketAddr, local: Vec<(PathBuf, PathBuf)>) {
+    pub(crate) fn connect(&mut self, addr: SocketAddr, local: LocalSaves) {
         self.reset();
         let (send, commands) = mpsc::channel();
         let (events, receive) = mpsc::channel();
@@ -115,7 +115,7 @@ fn run(
     options: Options,
     commands: Receiver<Command>,
     events: &Sender<Event>,
-    local: Vec<(PathBuf, PathBuf)>,
+    local: LocalSaves,
 ) -> io::Result<()> {
     let identity = identity()?;
     // The UDP welcome can precede the TCP listen call by a few milliseconds.
@@ -142,7 +142,7 @@ fn play(
     options: &mut Options,
     commands: &Receiver<Command>,
     events: &Sender<Event>,
-    local: &[(PathBuf, PathBuf)],
+    local: &LocalSaves,
 ) -> io::Result<bool> {
     let key = hash(&link.peer);
     let game: Game =
@@ -167,29 +167,7 @@ fn play(
     if auto {
         session.start(Source::File(path), false)?;
     } else {
-        let copy = local.iter().find_map(|(rom, save)| {
-            if !save.is_file() {
-                return None;
-            }
-            let mut f = fs::File::open(rom).ok()?;
-            let mut head = [0u8; 16];
-            io::Read::read_exact(&mut f, &mut head).ok()?;
-            if &head[12..] != session.game.code.as_bytes() {
-                return None;
-            }
-            // A modified ROM can have the very same game code.
-            let mut digest = Sha256::new();
-            digest.update(head);
-            let mut block = [0; 65536];
-            loop {
-                let n = io::Read::read(&mut f, &mut block).ok()?;
-                if n == 0 {
-                    break;
-                }
-                digest.update(&block[..n]);
-            }
-            (hex(&digest.finalize()) == session.game.rom_sha256).then(|| save.clone())
-        });
+        let copy = local.find(&session.game);
         let warning = session.game.recovery.is_some() || (path.exists() && !safe);
         let _ = events.send(Event::Choose(
             session.game.clone(),

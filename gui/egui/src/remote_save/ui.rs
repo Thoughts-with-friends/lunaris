@@ -55,14 +55,44 @@ impl MelonEgui {
         let Some(instance) = self.instance(id) else { return };
         let generation = instance.generation;
         let Some(guest) = &instance.guest else { return };
-        let save = match guest.output.lock().as_deref().map(|o| &o.switch) {
-            Ok(RomSwitch::Requested) => false,
-            Ok(RomSwitch::SaveRequested) => true,
-            _ => return,
+        let choices = {
+            let Ok(mut out) = guest.output.lock() else { return };
+            if let RomSwitch::SaveRequested(game) = &out.switch {
+                out.switch = self
+                    .find_host_saves(&guest.rom, game.clone())
+                    .map_or_else(|_| RomSwitch::SaveChoices(vec![]), RomSwitch::SaveSearching);
+            }
+            if let RomSwitch::SaveSearching(rx) = &out.switch {
+                match rx.try_recv() {
+                    Ok(paths) => out.switch = RomSwitch::SaveChoices(paths),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        out.switch = RomSwitch::SaveChoices(vec![])
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            match &out.switch {
+                RomSwitch::Requested => None,
+                RomSwitch::SaveChoices(paths) => Some(paths.clone()),
+                RomSwitch::SaveSearching(_) => Some(vec![]),
+                _ => return,
+            }
         };
+        let save = choices.is_some();
         egui::Panel::bottom("rom-request").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(self.i18n().t(if save { K::RemoteSaveShare } else { K::RomRequestHost }));
+                if let Some(paths) = choices {
+                    for path in paths {
+                        if ui
+                            .button(path.file_name().unwrap().to_string_lossy())
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            self.set_rom_switch(RomSwitch::SaveSelected(path));
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(
                         self.dialog.is_none(),
@@ -275,13 +305,15 @@ impl MelonEgui {
                         source = Some(Source::File(path));
                     }
                     if game.size > 0 {
-                        if let Some(local) = copy
-                            && ui
-                                .button(tr.t(K::RemoteSaveCopy))
+                        for local in copy {
+                            let name = local.file_name().unwrap().to_string_lossy();
+                            if ui
+                                .button(format!("{} ({name})", tr.t(K::RemoteSaveCopy)))
                                 .on_hover_text(local.display().to_string())
                                 .clicked()
-                        {
-                            source = Some(Source::File(local));
+                            {
+                                source = Some(Source::File(local));
+                            }
                         }
                         if ui.button(tr.t(K::RemoteSaveAsk)).clicked() {
                             self.save_sync.status = tr.s(K::RemoteSavePending);

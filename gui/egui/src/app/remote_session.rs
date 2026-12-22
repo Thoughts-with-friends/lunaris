@@ -23,6 +23,16 @@
 use super::*;
 
 impl MelonEgui {
+    pub(crate) fn find_host_saves(
+        &self,
+        rom: &Path,
+        game: crate::remote_save::Game,
+    ) -> std::io::Result<Receiver<Vec<PathBuf>>> {
+        let mut local = self.local_saves();
+        local.recent.insert(0, rom.to_owned());
+        worker::spawn("remote-save-lookup", move || local.find(&game))
+    }
+
     /// Whether a Remote Desktop session is up or being established.
     #[must_use]
     pub const fn remote_running(&self) -> bool {
@@ -187,11 +197,7 @@ impl MelonEgui {
         self.textures = None;
         let remote = client.remote_addr();
         let local = client.local_addr().map_or_else(|_| "?".to_owned(), |addr| addr.to_string());
-        let candidates = self
-            .recents
-            .iter()
-            .map(|rom| (rom.clone(), Settings::redirect(self.save_dir.as_ref(), rom, "sav")))
-            .collect();
+        let candidates = self.local_saves();
         self.save_sync.connect(remote, candidates);
         self.remote_client = Some(client);
         self.mode = Mode::RemoteClient;

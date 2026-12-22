@@ -13,6 +13,8 @@ use crate::file::settings::instance_data_dir;
 
 mod client;
 mod host;
+mod lookup;
+pub(crate) use lookup::LocalSaves;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -59,7 +61,7 @@ pub(crate) fn identity() -> io::Result<[u8; 32]> {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct Game {
+pub(crate) struct Game {
     code: String,
     title: String,
     revision: u8,

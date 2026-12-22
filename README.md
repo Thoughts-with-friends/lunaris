@@ -108,8 +108,11 @@ video, sound and controls still use UDP. Use a private network or VPN.
 1. On the host, open the ROM and select **Multiplayer → Remote Desktop → Host Remote Desktop game**.
 2. On the client, set the host address in **Settings → Network**, then select
    **Multiplayer → Remote Desktop → Join Remote Desktop game**.
-3. Choose an existing remote save, a matching local game from Recent, a file,
-   or a new game. If you have no save, select **Ask the host for a copy of a save**.
+3. Choose an existing remote save, a local copy, a file, or a new game.
+   Both PCs look for matching saves using Recent and the ROM folder. The
+   picker also suggests standalone `.sav` files by cartridge title or game
+   code and size. Check the edition before selecting a suggested file.
+   If you have no save, select **Ask the host for a copy of a save**.
    The host can decline or pick a matching file to share. The client receives
    a separate copy and the original stays on the host.
    Trust the host only if you want it to receive saves on future
