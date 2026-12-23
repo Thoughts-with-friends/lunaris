@@ -293,8 +293,6 @@ impl MelonEgui {
         let opened = guest.output.lock().ok().and_then(|mut out| out.opened.take());
         if let Some(rom) = opened {
             guest.rom.clone_from(&rom);
-            // A new cart is a new core, booted with the defaults.
-            instance.tuned = None;
             if !streamed {
                 instance.settings.push_recent(&rom);
                 instance.settings.save_for(id);

@@ -207,8 +207,11 @@ impl MelonEgui {
         let mic = ui.add(chip_button(text, color).min_size(egui::vec2(64.0, 0.0)));
         popup_above(&mic, |ui| self.mic_popup(ui));
 
-        // View > Show FPS; a click toggles the framerate limiter.
-        if self.is_loaded() && self.view.show_fps {
+        // View > Show FPS; a click toggles the framerate limiter. A Remote
+        // Desktop client has no console to limit: it shows the pictures received.
+        if self.mode == crate::app::Mode::RemoteClient && self.view.show_fps {
+            chip(ui, format!("{:.1} fps", self.fps), SUCCESS);
+        } else if self.is_loaded() && self.view.show_fps {
             let tr = self.translations.get(&self.language);
             let mut text = format!("{:.1} fps", self.fps);
             if !self.limit_framerate {

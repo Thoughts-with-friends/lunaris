@@ -51,7 +51,7 @@ impl MelonEgui {
         // The first console's game and cheats are set aside with the rest of
         // its state, so nothing drawn here reads or saves them.
         let host_settings = self.enter_instance(index);
-        self.tune_instance(index);
+        self.tune_instance(index, &host_settings);
         self.play_instance_audio();
         // Converted (and xBRZ-scaled) on the instance's screen worker, not
         // here: see `crate::ui::screen_worker` for what doing it here cost.

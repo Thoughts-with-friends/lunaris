@@ -151,6 +151,9 @@ impl HostSave {
             let _ = fs::remove_dir(dir);
         }
         next.nds.set_frame_count(emu.nds.frame_count());
+        if let Some(tuning) = emu.tuning {
+            next.tune(tuning);
+        }
         *emu = next;
         *self = Self::default();
         Ok(())
