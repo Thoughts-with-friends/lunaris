@@ -88,7 +88,7 @@ impl Game {
     fn check(&self, bytes: &[u8]) -> io::Result<()> {
         if self.size != bytes.len() || bytes.is_empty() {
             return Err(io::Error::other(format!(
-                "{}: expected {} bytes, received {}",
+                "wrong save size for {}: expected {} bytes, received {}",
                 self.code,
                 self.size,
                 bytes.len()

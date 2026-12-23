@@ -252,6 +252,8 @@ impl MelonEgui {
 
     /// Post an OSD message from a pane, at whatever severity it earned.
     pub fn post_message(&mut self, severity: Severity, message: impl Into<String>) {
+        // Some errors arrive as they were written, in English.
+        let message = self.i18n().message(&message.into());
         self.osd = Some((Notice::new(severity, message), Instant::now()));
     }
 

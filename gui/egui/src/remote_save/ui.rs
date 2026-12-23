@@ -234,7 +234,7 @@ impl MelonEgui {
                     self.save_sync.busy = false;
                 }
                 Event::Error(error) => {
-                    self.save_sync.status = error.clone();
+                    self.save_sync.status = self.i18n().message(&error);
                     self.save_sync.busy = false;
                     self.post_error(error);
                 }
@@ -286,7 +286,7 @@ impl MelonEgui {
             .default_width(390.0)
             .show(ctx, |ui| {
                 ui.heading(format!("{} ({})", game.title, game.code));
-                ui.monospace(format!("Host SHA-256: {}…", &key[..24])).on_hover_text(&key);
+                ui.monospace(tr.f(K::HostKey, &[&&key[..24]])).on_hover_text(&key);
                 ui.small(tr.t(K::RemoteSaveNoBackup));
                 if warning {
                     ui.colored_label(ui.visuals().warn_fg_color, tr.t(K::RemoteSaveWarning));

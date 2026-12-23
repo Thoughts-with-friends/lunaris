@@ -27,7 +27,7 @@ impl MelonEgui {
                 // A save carried over from another emulator has whatever name
                 // that emulator gave it, and one the dialog will not show is one
                 // that cannot be imported at all.
-                .any_file()
+                .any_file(self.i18n().t(K::AllFiles))
                 .directory(self.dialog_dir("saves")),
         );
     }

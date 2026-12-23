@@ -16,6 +16,10 @@
 //! { "language_name": "日本語", "file_label": "ファイル" }
 //! ```
 //!
+//! The translations in this repository are also built into the executable, so
+//! an old or missing file beside it cannot leave new strings in English. A
+//! file's own text still comes first.
+//!
 //! # When a file is wrong
 //!
 //! A key the file omits shows its English, and a key it does not know is read
@@ -41,7 +45,7 @@ mod map;
 
 pub use keys::I18nKey;
 pub use language::Language;
-pub use map::{I18nMap, Translations, fill};
+pub use map::{I18nMap, Translations};
 
 #[cfg(test)]
 mod tests {
@@ -90,6 +94,107 @@ mod tests {
         assert!(missing.is_empty(), "ja-JP.json lacks {missing:?}");
         assert_eq!(translations.get(&japanese).t(I18nKey::FileLabel), "ファイル");
         assert_eq!(translations.get(&Language::default()).t(I18nKey::FileLabel), "File");
+    }
+
+    /// An executable replaced without its `locales/`: the old file's text is
+    /// kept, and what it lacks comes from the built-in translation.
+    #[test]
+    fn an_old_locale_file_is_completed_by_the_built_in_text() {
+        let shipped =
+            [("ja-JP", r#"{"language_name": "日本語", "quit": "終了", "file_label": "ファイル"}"#)];
+        let ja = Language::from("ja-JP".to_owned());
+
+        let dir = Dir::new("shipped");
+        std::fs::write(dir.0.join("ja-JP.json"), r#"{"quit": "やめる"}"#).unwrap();
+        let (translations, errors) = Translations::scan_over(&dir.0, &shipped);
+        assert!(errors.is_empty());
+        assert_eq!(translations.locale(&ja).unwrap().name, "日本語");
+        assert_eq!(translations.get(&ja).t(I18nKey::Quit), "やめる", "the file comes first");
+        assert_eq!(translations.get(&ja).t(I18nKey::FileLabel), "ファイル");
+
+        // Broken: reported, and the built-in text is used. Missing: just used.
+        std::fs::write(dir.0.join("ja-JP.json"), "{").unwrap();
+        for (path, problems) in [(dir.0.clone(), 1), (dir.0.join("absent"), 0)] {
+            let (translations, errors) = Translations::scan_over(&path, &shipped);
+            assert_eq!(errors.len(), problems);
+            assert_eq!(translations.locales().len(), 2);
+            assert_eq!(translations.get(&ja).t(I18nKey::Quit), "終了");
+        }
+        // And the text really built in is complete.
+        let (translations, _) = Translations::scan_over(&dir.0.join("absent"), super::map::SHIPPED);
+        assert_eq!(translations.locale(&ja).unwrap().translated, I18nKey::ALL.len());
+    }
+
+    /// Errors arrive as English text and are shown in the UI's language, with
+    /// the errors inside them.
+    #[test]
+    fn errors_are_translated_where_they_are_shown() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        let (translations, _) = Translations::scan(&dir);
+        let ja = translations.get(&Language::from("ja-JP".to_owned()));
+        assert_eq!(ja.message("no ROM selected"), "ROM が選ばれていません");
+        assert_eq!(ja.message("UDP port 7064 is busy"), "UDP ポート 7064 は使用中です");
+        assert_eq!(
+            ja.message(r"cannot read save D:\a\b.sav: denied: 5"),
+            r"セーブデータ D:\a\b.sav を読み込めません: denied: 5"
+        );
+        assert_eq!(
+            ja.f(I18nKey::ExportFailed, &[&"this cart has no save memory"]),
+            ja.f(I18nKey::ExportFailed, &[&ja.t(I18nKey::ErrNoSaveMemory)]),
+        );
+        assert_eq!(
+            ja.message("Remote Desktop (TCP): host ended the session"),
+            "リモートデスクトップ (TCP): 親機が接続を終了しました"
+        );
+        assert_eq!(ja.message("something new"), "something new", "unknown text is kept");
+    }
+
+    /// Each error is found by its own text, not by a more general one, and
+    /// comes out unchanged in English.
+    #[test]
+    fn every_error_is_recognised() {
+        let english = I18nMap::english();
+        for key in super::keys::ERRORS {
+            let text = super::map::fill(key.eng(), &[&"a", &"b", &"c"]);
+            let found =
+                super::keys::ERRORS.iter().find(|k| super::map::unfill(k.eng(), &text).is_some());
+            assert_eq!(found, Some(key), "{text}");
+            assert_eq!(english.message(&text), text);
+        }
+    }
+
+    /// The text of an error lives where it happens and here. One changed there
+    /// alone would silently show in English.
+    #[test]
+    fn every_error_is_still_written_somewhere() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut sources = String::new();
+        let mut dirs = vec![
+            root.join("egui/src"),
+            root.join("audio/src"),
+            root.join("remote/src"),
+            root.join("melon_core_api/src"),
+        ];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    if path.file_name().unwrap() != "i18n" {
+                        dirs.push(path);
+                    }
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    sources.push_str(&std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        // The locale files' own errors.
+        sources.push_str(include_str!("map.rs"));
+        for key in super::keys::ERRORS {
+            // The longest stretch without a value in it.
+            let literal =
+                key.eng().split(['{', '}']).step_by(2).max_by_key(|part| part.len()).unwrap();
+            assert!(sources.contains(literal), "nothing says {literal:?} any more");
+        }
     }
 
     /// A missing locale draws in English; a broken file is reported and not
@@ -177,15 +282,19 @@ mod tests {
     /// Japanese moves the value; the template has to be able to follow it.
     #[test]
     fn placeholders_are_filled_by_position() {
-        assert_eq!(super::fill("{1} から {0}", &[&"a", &3]), "3 から a");
-        assert_eq!(super::fill("{0} and {0}", &[&"x"]), "x and x");
-        assert_eq!(super::fill("left {1}", &[&"x"]), "left {1}", "an unfilled slot stays visible");
+        assert_eq!(super::map::fill("{1} から {0}", &[&"a", &3]), "3 から a");
+        assert_eq!(super::map::fill("{0} and {0}", &[&"x"]), "x and x");
         assert_eq!(
-            super::fill("{0} then {1}", &[&"C:/a{1}b", &"z"]),
+            super::map::fill("left {1}", &[&"x"]),
+            "left {1}",
+            "an unfilled slot stays visible"
+        );
+        assert_eq!(
+            super::map::fill("{0} then {1}", &[&"C:/a{1}b", &"z"]),
             "C:/a{1}b then z",
             "a brace inside a value is the value's, not a placeholder"
         );
-        assert_eq!(super::fill("{x} {} {0", &[&"v"]), "{x} {} {0", "non-slots pass through");
+        assert_eq!(super::map::fill("{x} {} {0", &[&"v"]), "{x} {} {0", "non-slots pass through");
     }
 
     /// A file from another version must not stop the emulator starting, and an

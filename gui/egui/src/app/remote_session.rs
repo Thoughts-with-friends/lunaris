@@ -60,8 +60,6 @@ impl MelonEgui {
         let Ok(addr) = parse_remote_address(&address, tuning.port) else {
             return self.post_error(self.i18n().f(K::InvalidAddress, &[&address]));
         };
-        // Translated here and moved in: the worker has no access to the strings.
-        let failed = self.i18n().s(if host { K::RdHostFailed } else { K::RdClientFailed });
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = std::sync::Arc::clone(&cancel);
         let name = if host { "melon-egui-remote-host" } else { "melon-egui-remote-client" };
@@ -76,7 +74,7 @@ impl MelonEgui {
                 ::remote::RemoteClient::connect(local, addr, tuning, &flag)
                     .map(|client| RemoteSession::Client(Box::new(client)))
             };
-            session.map_err(|error| crate::i18n::fill(&failed, &[&error]))
+            session.map_err(|error| error.to_string())
         });
         match spawned {
             Ok(receiver) => {
@@ -122,6 +120,9 @@ impl MelonEgui {
             Some(Ok(RemoteSession::Host(host))) => self.become_remote_host(*host),
             Some(Ok(RemoteSession::Client(client))) => self.become_remote_client(*client),
             Some(Err(error)) => {
+                let failed =
+                    if self.remote_pending_host { K::RdHostFailed } else { K::RdClientFailed };
+                let error = self.i18n().f(failed, &[&error]);
                 self.lan_room = self.i18n().s(K::RdRoomOffline);
                 self.lan_status = Notice::quiet(Severity::Error, error.clone());
                 self.post_error(error);

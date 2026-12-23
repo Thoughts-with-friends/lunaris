@@ -56,7 +56,28 @@ impl I18nMap {
     /// prefix onto a value cannot express.
     #[must_use]
     pub fn f(&self, key: I18nKey, args: &[&dyn std::fmt::Display]) -> String {
-        fill(self.t(key), args)
+        let args: Vec<String> = args.iter().map(|arg| self.message(&arg.to_string())).collect();
+        let args: Vec<&dyn std::fmt::Display> = args.iter().map(|arg| arg as _).collect();
+        fill(self.t(key), &args)
+    }
+
+    /// `text` in this language, if it is one of the errors that are written in
+    /// English where they happen ([`keys::ERRORS`]); otherwise `text` itself.
+    ///
+    /// A worker thread, another crate and the other end of a Remote Desktop
+    /// session have no strings to translate with, so it is done where the
+    /// error is shown. Values inside it may be errors too, and go the same way.
+    #[must_use]
+    pub fn message(&self, text: &str) -> String {
+        let found = keys::ERRORS.iter().find_map(|key| Some((*key, unfill(key.eng(), text)?)));
+        match found {
+            Some((key, values)) => {
+                let values: Vec<&dyn std::fmt::Display> =
+                    values.iter().map(|value| value as _).collect();
+                self.f(key, &values)
+            }
+            None => text.to_owned(),
+        }
     }
 
     /// Load `path` as a locale file, exactly as written: keys it omits are
@@ -75,6 +96,27 @@ impl I18nMap {
         map.strings.shift_remove(&I18nKey::Invalid);
         Ok(map)
     }
+}
+
+/// The values that make [`fill`] turn `template` into `text`, if any do.
+///
+/// `template` names its placeholders in order, `{0}` first.
+pub(super) fn unfill<'a>(template: &str, text: &'a str) -> Option<Vec<&'a str>> {
+    let mut literals = template.split('{');
+    let mut rest = text.strip_prefix(literals.next()?)?;
+    let mut values = Vec::new();
+    let mut literals = literals.map(|part| part.split_once('}').map_or("", |(_, after)| after));
+    let Some(mut literal) = literals.next() else {
+        return rest.is_empty().then_some(values);
+    };
+    for next in literals {
+        let (value, after) = rest.split_once(literal)?;
+        values.push(value);
+        rest = after;
+        literal = next;
+    }
+    values.push(rest.strip_suffix(literal)?);
+    Some(values)
 }
 
 /// Replace each `{n}` in `template` with `args[n]`.
@@ -112,6 +154,14 @@ pub fn fill(template: &str, args: &[&dyn std::fmt::Display]) -> String {
     out
 }
 
+/// The translations this repository ships, by id, as they were at build time.
+///
+/// `locales/` is copied beside the executable by hand as often as not, and an
+/// executable replaced alone would show every string added since in English.
+/// The file still wins, key by key, so it can be edited.
+pub(super) const SHIPPED: &[(&str, &str)] =
+    &[("ja-JP", include_str!("../../../../locales/ja-JP.json"))];
+
 /// One language the picker offers.
 #[derive(Debug)]
 pub struct Locale {
@@ -121,7 +171,7 @@ pub struct Locale {
     pub name: String,
     /// The text, complete: the file over the English.
     pub map: I18nMap,
-    /// How many keys the file itself translates.
+    /// How many keys are translated, by the file or the built-in text.
     pub translated: usize,
 }
 
@@ -163,7 +213,7 @@ impl Translations {
     /// [`Self::take_problems`] to be reported.
     #[must_use]
     pub fn load() -> Self {
-        let (mut translations, problems) = Self::scan(&Self::dir());
+        let (mut translations, problems) = Self::scan_over(&Self::dir(), SHIPPED);
         translations.problems = problems;
         translations
     }
@@ -172,8 +222,23 @@ impl Translations {
     ///
     /// A file that cannot be read is returned as an error and left out; a
     /// directory that does not exist is no error, only no translations.
+    #[cfg(test)]
     #[must_use]
     pub fn scan(dir: &Path) -> (Self, Vec<Error>) {
+        Self::scan_over(dir, &[])
+    }
+
+    /// [`Self::scan`], with each file laid over the `shipped` text of the same
+    /// id, which also stands in for a file that is missing or broken.
+    pub(super) fn scan_over(dir: &Path, shipped: &[(&str, &str)]) -> (Self, Vec<Error>) {
+        let shipped_map = |id: &str| -> Option<I18nMap> {
+            let (_, text) = shipped.iter().find(|(shipped, _)| *shipped == id)?;
+            let mut map: I18nMap = serde_json::from_str(text)
+                .inspect_err(|error| log::error!("the built-in {id}: {error}"))
+                .ok()?;
+            map.strings.shift_remove(&I18nKey::Invalid);
+            Some(map)
+        };
         let english = Locale {
             id: Language::default(),
             name: "English".to_owned(),
@@ -203,7 +268,12 @@ impl Translations {
                 continue;
             }
             match I18nMap::load(&path) {
-                Ok(file) => {
+                Ok(mut file) => {
+                    if let Some(mut base) = shipped_map(stem) {
+                        base.strings.extend(file.strings);
+                        file.strings = base.strings;
+                        file.language_name = file.language_name.or(base.language_name);
+                    }
                     let translated = file.strings.len();
                     let name = file.language_name.clone().unwrap_or_else(|| stem.to_owned());
                     let mut map = I18nMap::english();
@@ -215,6 +285,18 @@ impl Translations {
                 }
                 Err(error) => problems.push(error),
             }
+        }
+        for (id, _) in shipped {
+            if locales.iter().any(|locale| locale.id.as_str() == *id) {
+                continue;
+            }
+            let Some(file) = shipped_map(id) else { continue };
+            let translated = file.strings.len();
+            let mut map = I18nMap::english();
+            map.strings.extend(file.strings);
+            let name = file.language_name.unwrap_or_else(|| (*id).to_owned());
+            map.language_name = Some(name.clone());
+            locales.push(Locale { id: Language::from((*id).to_owned()), name, map, translated });
         }
         let system = Self::best_match(&locales, sys_locale::get_locales());
         (Self { locales, system, problems: Vec::new() }, problems)
