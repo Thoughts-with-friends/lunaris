@@ -29,6 +29,9 @@ pub(crate) fn perform_commands(
                 emu.flush_save();
                 match cart.boot(mp) {
                     Ok(mut next) => {
+                        if let Some(tuning) = emu.tuning {
+                            next.tune(tuning);
+                        }
                         next.nds.set_frame_count(host_frame.load(Ordering::Relaxed));
                         *emu = next;
                         *undo = None;
@@ -108,11 +111,7 @@ pub(crate) fn perform_commands(
             Command::SetLid(closed) => emu.nds.set_lid_closed(closed),
             Command::SetBattery(okay) => emu.nds.set_battery_okay(okay),
             Command::Tune(tuning) => {
-                emu.nds.set_jit_with(tuning.jit, tuning.fast_memory);
-                emu.nds.set_render_settings(melon_core_api::RenderSettings {
-                    threaded: tuning.threaded_3d,
-                    ..melon_core_api::RenderSettings::default()
-                });
+                emu.tune(tuning);
             }
             Command::Stop => {
                 emu.flush_save();

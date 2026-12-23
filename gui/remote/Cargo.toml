@@ -14,9 +14,13 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+image = { workspace = true, features = ["jpeg"] }
 log.workspace = true
 serde.workspace = true
 snow.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints.clippy]
 all = "warn"

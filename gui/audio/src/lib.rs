@@ -135,6 +135,12 @@ impl Audio {
         self.ring.occupied_len() as f32 / self.capacity as f32
     }
 
+    /// How much sound is waiting to be played.
+    pub fn buffered(&self) -> std::time::Duration {
+        let frames = self.ring.occupied_len() as f64;
+        std::time::Duration::from_secs_f64(frames / f64::from(self.device_rate.max(1)))
+    }
+
     /// Resample a batch of DS samples (interleaved stereo `i16`) into the ring.
     ///
     /// Samples that do not fit are dropped: the alternative is blocking the UI

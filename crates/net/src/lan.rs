@@ -573,13 +573,16 @@ impl Lan {
             }
 
             if let (Some(peer), Some(host)) = (self.remote_peers[i as usize], &mut self.host) {
-                host.peer_mut(peer).disconnect(0);
+                host.peer_mut(peer).disconnect_now(0);
             }
 
             self.remote_peers[i as usize] = None;
         }
 
         self.host = None;
+        self.players.fill(Player::default());
+        self.peer_players.fill(None);
+        self.connected_bitmask = 0;
         self.is_host = false;
     }
 
@@ -722,11 +725,8 @@ impl Lan {
 
                 // client connected; assign player number
 
-                let mut id = 0;
+                let mut id: i32 = 0;
                 while id < 16 {
-                    if id >= self.num_players {
-                        break;
-                    }
                     if self.players[id as usize].status == PlayerStatus::None {
                         break;
                     }
@@ -757,7 +757,7 @@ impl Lan {
             }
 
             EventNoRef::Disconnect { peer, .. } => {
-                let Some(index) = self.peer_player(peer) else {
+                let Some(index) = self.peer_players[peer.0 & 15].take() else {
                     return;
                 };
                 let player = &mut self.players[index];
@@ -808,8 +808,11 @@ impl Lan {
                         player.address = self.peer_address(peer);
                         self.players[hostside] = player;
 
-                        // broadcast updated player list
+                        // A joining player missed our earlier wireless announcement.
                         self.host_update_player_list();
+                        if self.connected_bitmask & bit(self.my_player.id.cast_unsigned()) != 0 {
+                            self.send_cmd_to(peer, &[CMD_PLAYER_CONNECT]);
+                        }
                     }
 
                     // player connected
@@ -847,7 +850,7 @@ impl Lan {
             }
 
             EventNoRef::Disconnect { peer, .. } => {
-                let Some(index) = self.peer_player(peer) else {
+                let Some(index) = self.peer_players[peer.0 & 15].take() else {
                     return;
                 };
                 let player = &mut self.players[index];
@@ -1131,6 +1134,9 @@ impl MpInterface for Lan {
 
         self.connected_bitmask &= !bit(self.my_player.id.cast_unsigned());
 
+        self.rx_queue.clear();
+        self.last_host_id = -1;
+        self.last_host_peer = None;
         host.broadcast(CHAN_CMD, &Packet::reliable(&[CMD_PLAYER_DISCONNECT][..]));
     }
 
@@ -1310,6 +1316,21 @@ mod tests {
         assert_eq!(host.connected_bitmask, 0b11);
         assert_eq!(client.connected_bitmask, 0b11);
 
+        client.end(0);
+        for _ in 0..50 {
+            client.process();
+            host.process();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(host.connected_bitmask, 1);
+        assert_eq!(host.player_list().len(), 2);
+        client.begin(0);
+        for _ in 0..50 {
+            client.process();
+            host.process();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(host.connected_bitmask, 3);
         host.send_cmd(0, b"cmd", 1000);
         let mut frame = [0; 2048];
         let mut timestamp = 0;
@@ -1333,5 +1354,35 @@ mod tests {
         }
         assert_eq!(answered, 0b10);
         assert_eq!(&replies[..5], b"reply");
+
+        client.end_session();
+        for _ in 0..100 {
+            host.process();
+            if host.player_list().len() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(host.player_list().len(), 1);
+        assert_eq!(host.connected_bitmask, 1);
+        let joining = std::thread::spawn(move || {
+            assert!(client.start_client("returning", "127.0.0.1"));
+            client
+        });
+        while !joining.is_finished() {
+            host.process();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let mut client = joining.join().unwrap();
+        for _ in 0..100 {
+            client.process();
+            host.process();
+            if client.connected_bitmask == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(client.connected_bitmask, 1);
+        assert_eq!(host.player_list()[1].name(), "returning");
     }
 }

@@ -74,7 +74,7 @@ pub(crate) struct Instance {
     pub(crate) audio: Result<Audio, String>,
     pub(crate) audio_opened: Option<crate::file::settings::AudioOutput>,
     /// The binding its Controls page is waiting for a press to fill in.
-    pub(crate) listening: Option<(crate::bindings::DsInput, crate::bindings::Device)>,
+    pub(crate) listening: Option<(crate::bindings::DsInput, crate::bindings::Target)>,
     /// Its frames per second, for the status bar.
     pub(crate) fps: f64,
     /// Its cheat list and the cheat dialog's state.
@@ -271,12 +271,20 @@ impl MelonEgui {
     /// Hand instance `index`'s console the JIT and renderer settings its own
     /// settings (now in place) ask for, on a change only: turning the JIT on
     /// starts an empty block cache.
-    pub(crate) fn tune_instance(&mut self, index: usize) {
-        let wanted = crate::guest::Tuning {
+    ///
+    /// The console Remote Desktop streams must keep real time: on a link, one
+    /// slow console slows both, and nobody sits at its window to notice. So it
+    /// always draws 3D on a thread of its own, and has the JIT if the `first`
+    /// console has it, whatever its own settings (off by default) say.
+    pub(crate) fn tune_instance(&mut self, index: usize, first: &Settings) {
+        let mut wanted = crate::guest::Tuning {
             jit: self.jit,
             fast_memory: self.jit_fast_memory,
             threaded_3d: self.video.threaded_software,
         };
+        if self.remote_host.is_some() && self.active_instance == REMOTE_INSTANCE {
+            wanted = wanted.streamed(first.jit, first.jit_fast_memory);
+        }
         let Some(instance) = self.instances.get_mut(index) else { return };
         if instance.tuned == Some(wanted) {
             return;

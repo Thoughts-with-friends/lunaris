@@ -40,6 +40,21 @@ impl Method {
 pub const MIN_FACTOR: u8 = 1;
 pub const MAX_FACTOR: u8 = 6;
 
+/// The largest picture a Remote Desktop client scales to: 2K (2560x1440).
+///
+/// xBRZ's cost grows with the square of the factor. Past this it takes longer
+/// than a frame, and a stream that should move smoothly drops pictures.
+const CLIENT_MAX: [usize; 2] = [2560, 1440];
+
+/// The largest factor with which both screens, one above the other, fit in
+/// [`CLIENT_MAX`].
+pub const CLIENT_MAX_FACTOR: u8 = {
+    let across = CLIENT_MAX[0] / melon_core_api::SCREEN_WIDTH;
+    let down = CLIENT_MAX[1] / (melon_core_api::SCREEN_HEIGHT * 2);
+    let factor = if across < down { across } else { down };
+    if factor > MAX_FACTOR as usize { MAX_FACTOR } else { factor as u8 }
+};
+
 /// Hold a hand-edited settings file to the supported range.
 pub const fn clamp_factor(factor: u8) -> u8 {
     if factor < MIN_FACTOR {
@@ -83,7 +98,7 @@ pub fn upscale(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_FACTOR, MIN_FACTOR, Method, clamp_factor, upscale};
+    use super::{CLIENT_MAX_FACTOR, MAX_FACTOR, MIN_FACTOR, Method, clamp_factor, upscale};
 
     /// Every offered factor scales the picture by exactly that much.
     #[test]
@@ -94,6 +109,13 @@ mod tests {
             assert_eq!((w, h), (8 * f, 4 * f), "{factor}x");
             assert_eq!(out.len(), w * h * 4);
         }
+    }
+
+    #[test]
+    fn a_remote_picture_stays_within_2k() {
+        let height = |factor: u8| 192 * 2 * usize::from(factor);
+        assert!(height(CLIENT_MAX_FACTOR) <= 1440);
+        assert!(height(CLIENT_MAX_FACTOR + 1) > 1440, "no smaller than it has to be");
     }
 
     #[test]

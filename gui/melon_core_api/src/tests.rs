@@ -177,9 +177,13 @@ fn the_microphone_hears_noise_on_request() {
     let mut heard = [1; 64];
     assert_eq!(nds.core().platform.mic_read_input(&mut heard), 64);
     assert_eq!(heard, [0; 64]);
-    nds.set_mic_static(true);
+    nds.set_mic_level(100);
     nds.core().platform.mic_read_input(&mut heard);
     assert!(heard.iter().any(|&s| s > 0x2000) && heard.iter().any(|&s| s < -0x2000));
+    nds.set_mic_level(10);
+    nds.core().platform.mic_read_input(&mut heard);
+    assert!(heard.iter().all(|&s| s.unsigned_abs() <= 0x0CCD), "a tenth as loud");
+    assert!(heard.iter().any(|&s| s != 0));
 }
 
 /// The ROMs `test_roms.json` names (see `test_roms.example.json`), by key.

@@ -13,6 +13,33 @@ pub struct Tuning {
     pub threaded_3d: bool,
 }
 
+impl Tuning {
+    /// This, for a console streamed by Remote Desktop beside a first console
+    /// with these JIT settings.
+    #[must_use]
+    pub(crate) const fn streamed(self, first_jit: bool, first_fast_memory: bool) -> Self {
+        Self {
+            jit: self.jit || first_jit,
+            fast_memory: if self.jit { self.fast_memory } else { first_fast_memory },
+            threaded_3d: true,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tuning;
+
+    #[test]
+    fn a_streamed_console_takes_the_first_ones_jit() {
+        let own = Tuning { jit: false, fast_memory: true, threaded_3d: false };
+        let on = Tuning { jit: true, fast_memory: false, threaded_3d: true };
+        assert_eq!(own.streamed(true, false), on);
+        assert_eq!(on.streamed(false, true), on, "its own JIT setting stands");
+        assert!(!own.streamed(false, true).jit, "a first console without it is left so");
+    }
+}
+
 /// A one-off instruction for the second console, queued by its menu.
 ///
 /// Commands rather than direct calls because every core call for this

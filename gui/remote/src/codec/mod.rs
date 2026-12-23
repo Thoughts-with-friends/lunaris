@@ -5,4 +5,5 @@ pub mod audio;
 pub mod colour;
 pub mod decoder;
 pub mod encoder;
+mod jpeg;
 pub mod tile;

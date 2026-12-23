@@ -21,7 +21,7 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     section(ui, tr.t(K::ConsoleSection), |ui| {
         ui.label(tr.t(K::ConsoleKind));
         ui.label(tr.t(K::NoOtherBootMode));
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
             .on_hover_text(tr.t(K::MicWhiteNoiseHint));
         if melon_core_api::JIT_AVAILABLE {
             ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
@@ -491,7 +491,7 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::Microphone), |ui| {
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise));
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise));
     });
     ui.weak(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
 }
@@ -586,81 +586,152 @@ fn devices(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
 }
 
-/// The DS buttons and what each is bound to.
+/// The DS buttons and what each is bound to, and the presets.
+///
+/// One row per DS button, its chords in a line PPSSPP-style: click one to
+/// record over it, `×` (or a right-click) takes it off, `+` records another.
 fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    use crate::bindings::{Device, DsInput};
+    use crate::bindings::{DsInput, Target};
 
     // Collected first and applied after the grid: the closures below borrow
     // `app` for the whole of it.
-    let mut arm: Option<(DsInput, Device)> = None;
-    let mut clear: Option<(DsInput, Device)> = None;
-    let mut reset = false;
+    let mut arm: Option<(DsInput, Target)> = None;
+    let mut remove: Option<(DsInput, usize)> = None;
     let listening = app.listening;
     let tr = app.translations.get(&app.language);
+    let recording = if app.capture.parts().is_empty() {
+        tr.s(K::PressKey)
+    } else {
+        let labels: Vec<&str> = app.capture.parts().iter().map(|part| part.label()).collect();
+        labels.join(" + ")
+    };
 
     section(ui, tr.t(K::ButtonsSection), |ui| {
-        egui::Grid::new("bindings").striped(true).num_columns(4).show(ui, |ui| {
-            ui.label("");
-            ui.strong(tr.t(K::Keyboard));
-            ui.strong(tr.t(K::ControllerButton));
-            ui.strong(tr.t(K::Stick));
-            ui.end_row();
-
+        egui::Grid::new("bindings").striped(true).num_columns(2).show(ui, |ui| {
             for input in DsInput::ALL {
                 let binding = app.bindings.get(input);
                 ui.label(input.label(tr));
-                for (device, bound) in [
-                    (Device::Keyboard, binding.key.clone()),
-                    (Device::Pad, binding.button.clone()),
-                    (Device::Stick, binding.axis().map(|axis| axis.label().to_owned())),
-                ] {
-                    let armed = listening == Some((input, device));
-                    let text = if armed {
-                        tr.s(K::PressKey)
-                    } else {
-                        bound.unwrap_or_else(|| "—".to_owned())
-                    };
-                    let cell = ui
-                        .add(
-                            egui::Button::new(text)
-                                .selected(armed)
-                                .min_size(egui::vec2(120.0, 20.0)),
-                        )
-                        .on_hover_text(tr.t(K::RebindHint));
-                    if cell.clicked() {
-                        arm = Some((input, device));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for n in 0..binding.chords.len() {
+                        let armed = listening == Some((input, Target::Replace(n)));
+                        let text = if armed { recording.clone() } else { binding.label(n) };
+                        let chip = ui
+                            .add(
+                                egui::Button::new(text)
+                                    .selected(armed)
+                                    .min_size(egui::vec2(64.0, 20.0)),
+                            )
+                            .on_hover_text(tr.t(K::RebindHint));
+                        if chip.clicked() {
+                            arm = Some((input, Target::Replace(n)));
+                        }
+                        let cross = ui.small_button("×").on_hover_text(tr.t(K::RemoveBinding));
+                        if cross.clicked() || chip.secondary_clicked() {
+                            remove = Some((input, n));
+                        }
+                        ui.add_space(6.0);
                     }
-                    if cell.secondary_clicked() {
-                        clear = Some((input, device));
+                    if listening == Some((input, Target::Add)) {
+                        ui.add(egui::Button::new(recording.as_str()).selected(true));
+                    } else if ui.small_button("+").on_hover_text(tr.t(K::AddBinding)).clicked() {
+                        arm = Some((input, Target::Add));
                     }
-                }
+                });
                 ui.end_row();
             }
 
             ui.label(tr.t(K::Touch));
             ui.monospace(tr.t(K::TouchHow));
-            ui.monospace("—");
-            ui.monospace("—");
             ui.end_row();
         });
         if listening.is_some() {
             ui.label(tr.t(K::WaitingForPress));
         }
         ui.label(tr.t(K::StickExplained));
-        reset = ui.button(tr.t(K::ResetBindings)).clicked();
     });
 
     if let Some(armed) = arm {
         app.listening = Some(armed);
+        app.capture.reset();
     }
-    if let Some((input, device)) = clear {
-        app.bindings.clear(input, device);
+    if let Some((input, n)) = remove {
+        app.bindings.remove(input, n);
         app.listening = None;
         app.save_settings();
     }
-    if reset {
-        app.bindings = crate::bindings::Bindings::default();
+
+    presets(app, ui);
+}
+
+/// Swap in a whole map at once, or keep the current one under a name: one
+/// file each in the instance's `keybinding_presets` folder.
+fn presets(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let instance = app.active_instance;
+    if app.binding_presets_of != instance {
+        app.binding_presets = crate::bindings::load_presets(instance);
+        app.binding_presets_of = instance;
+    }
+    let tr = app.translations.get(&app.language);
+    let builtin = crate::bindings::builtin_presets();
+    let mut apply: Option<crate::bindings::Bindings> = None;
+    let mut delete: Option<String> = None;
+    let mut save = false;
+
+    section(ui, tr.t(K::Presets), |ui| {
+        egui::ComboBox::from_id_salt("binding-presets")
+            .selected_text(tr.t(K::PresetChoose))
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (key, bindings) in &builtin {
+                    let current = *bindings == app.bindings;
+                    if ui.selectable_label(current, tr.t(*key)).clicked() {
+                        apply = Some(bindings.clone());
+                    }
+                }
+                if !app.binding_presets.is_empty() {
+                    ui.separator();
+                }
+                for preset in &app.binding_presets {
+                    let current = preset.bindings == app.bindings;
+                    if ui.selectable_label(current, &preset.name).clicked() {
+                        apply = Some(preset.bindings.clone());
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::PresetName));
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut app.preset_name).desired_width(160.0));
+            let named = !app.preset_name.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            save = ui.add_enabled(named, egui::Button::new(tr.t(K::SavePreset))).clicked()
+                || (named && enter);
+        });
+        for preset in &app.binding_presets {
+            ui.horizontal(|ui| {
+                ui.label(&preset.name);
+                if ui.small_button(tr.t(K::DeletePreset)).clicked() {
+                    delete = Some(preset.name.clone());
+                }
+            });
+        }
+    });
+
+    if let Some(bindings) = apply {
+        app.bindings = bindings;
         app.listening = None;
         app.save_settings();
+    }
+    if save {
+        let name = app.preset_name.trim().to_owned();
+        let preset = crate::bindings::Preset { name, bindings: app.bindings.clone() };
+        crate::bindings::save_preset(instance, &preset);
+        app.preset_name.clear();
+        app.binding_presets = crate::bindings::load_presets(instance);
+    }
+    if let Some(name) = delete {
+        crate::bindings::delete_preset(instance, &name);
+        app.binding_presets = crate::bindings::load_presets(instance);
     }
 }

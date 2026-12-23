@@ -30,6 +30,8 @@ pub struct Emu {
     /// This console's airwaves seat and instance number, kept so a reboot
     /// (save import) rejoins the same seat.
     pub(crate) seat: Option<(u32, crate::mp::Client)>,
+    /// What [`Self::tune`] last applied.
+    pub(crate) tuning: Option<crate::guest::Tuning>,
 }
 
 impl Emu {
@@ -84,7 +86,12 @@ impl Emu {
         username: &str,
     ) -> Result<Self, String> {
         let rom = std::fs::read(rom_path).map_err(|e| format!("cannot read ROM: {e}"))?;
-        let save_path = crate::file::settings::Settings::redirect(save_dir, rom_path, "sav");
+        let save_path = if instance_id == 0 {
+            save_dir.and_then(|dir| crate::remote_save::shared_save(&rom, dir))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| crate::file::settings::Settings::redirect(save_dir, rom_path, "sav"));
         let save = read_save(&save_path)?;
 
         let saves = Arc::new(SaveSink { path: save_path, pending: Mutex::new(None) });
@@ -115,7 +122,20 @@ impl Emu {
             state_dir: state_dir.cloned(),
             stop,
             seat,
+            tuning: None,
         })
+    }
+
+    /// Run as an instance's settings ask: the JIT and the software renderer's
+    /// thread. Kept, because a reboot ([`Self::import_save`]) makes a new core
+    /// with the defaults.
+    pub(crate) fn tune(&mut self, tuning: crate::guest::Tuning) {
+        self.nds.set_jit_with(tuning.jit, tuning.fast_memory);
+        self.nds.set_render_settings(melon_core_api::RenderSettings {
+            threaded: tuning.threaded_3d,
+            ..melon_core_api::RenderSettings::default()
+        });
+        self.tuning = Some(tuning);
     }
 
     /// Run one frame, returning why the console stopped if it did.
@@ -235,6 +255,7 @@ impl Emu {
             Some((id, mp)) => (id, Some(mp)),
             None => (0, None),
         };
+        let tuning = self.tuning;
         *self = Self::boot_inner(
             &self.rom_path,
             save_dir.as_ref(),
@@ -244,6 +265,9 @@ impl Emu {
             None,
             &self.username,
         )?;
+        if let Some(tuning) = tuning {
+            self.tune(tuning);
+        }
         Ok(())
     }
 }
@@ -363,7 +387,10 @@ mod tests {
         let dir = scratch("import");
         let mut emu = Emu::boot_with(&rom, Some(&dir), None).unwrap();
         let save = marked_save(len);
+        let tuning = crate::guest::Tuning { jit: true, fast_memory: true, threaded_3d: true };
+        emu.tune(tuning);
         emu.import_save(&save).unwrap();
+        assert_eq!(emu.tuning, Some(tuning), "the reboot keeps the JIT and the 3D thread");
 
         assert_eq!(emu.nds.save_memory(), save, "the import did not reach the cart");
         let path = crate::file::settings::Settings::redirect(Some(&dir), &rom, "sav");

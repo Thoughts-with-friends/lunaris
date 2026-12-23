@@ -143,6 +143,11 @@ impl<D: Disk> FatFs<D> {
         self.disk
     }
 
+    /// The disk, to look at while the volume is mounted.
+    pub const fn disk(&self) -> &D {
+        &self.disk
+    }
+
     /// Sectors per cluster.
     pub const fn cluster_sectors(&self) -> u32 {
         self.csize

@@ -51,7 +51,7 @@ impl MelonEgui {
         // The first console's game and cheats are set aside with the rest of
         // its state, so nothing drawn here reads or saves them.
         let host_settings = self.enter_instance(index);
-        self.tune_instance(index);
+        self.tune_instance(index, &host_settings);
         self.play_instance_audio();
         // Converted (and xBRZ-scaled) on the instance's screen worker, not
         // here: see `crate::ui::screen_worker` for what doing it here cost.
@@ -78,7 +78,10 @@ impl MelonEgui {
         // Settings belong to the viewport that opened them. Dispatch while
         // this instance's runtime settings are still installed.
         if let Some((action, _)) = &mut shown
-            && matches!(action, Some(Action::OpenSettings | Action::TogglePane(_)))
+            && matches!(
+                action,
+                Some(Action::OpenSettings | Action::OpenPage(_) | Action::TogglePane(_))
+            )
             && let Some(action) = action.take()
         {
             self.apply_to_guest(id, action);

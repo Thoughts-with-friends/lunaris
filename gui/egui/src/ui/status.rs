@@ -64,6 +64,11 @@ fn settled(slider: &egui::Response) -> bool {
     slider.drag_stopped() || slider.changed() && !slider.dragged()
 }
 
+/// The mic's white noise loudness, 0 to 100 percent (also in the settings).
+pub(crate) fn mic_level_slider(ui: &mut Ui, level: &mut u8, label: &str) -> egui::Response {
+    ui.add(egui::Slider::new(level, 0..=100).suffix("%").text(label))
+}
+
 /// A tinted, rounded button.
 fn chip(ui: &mut Ui, text: impl Into<String>, color: Color32) -> egui::Response {
     ui.add(chip_button(text, color))
@@ -164,7 +169,7 @@ impl MelonEgui {
         // xBRZ (off, 2x .. 6x): the 2D under either renderer.
         let video = self.video;
         let (text, color) = match video.upscale {
-            upscale::Method::Xbrz => (format!("xBRZ {}x", video.upscale_factor()), ACCENT_2),
+            upscale::Method::Xbrz => (format!("xBRZ {}x", self.xbrz_factor()), ACCENT_2),
             upscale::Method::None => (self.i18n().s(K::StatusXbrzOff), FAINT),
         };
         let xbrz = chip(ui, text, color);
@@ -194,8 +199,19 @@ impl MelonEgui {
         let volume = ui.add(chip_button(text, color).min_size(egui::vec2(68.0, 0.0)));
         changed |= popup_above(&volume, |ui| self.volume_popup(ui)).unwrap_or(false);
 
-        // View > Show FPS; a click toggles the framerate limiter.
-        if self.is_loaded() && self.view.show_fps {
+        // White noise on the mic, for carts that want a breath; not saved.
+        let (text, color) = match self.mic_level {
+            0 => (self.i18n().s(K::StatusMicOff), FAINT),
+            level => (self.i18n().f(K::StatusMicLevel, &[&level]), WARNING),
+        };
+        let mic = ui.add(chip_button(text, color).min_size(egui::vec2(64.0, 0.0)));
+        popup_above(&mic, |ui| self.mic_popup(ui));
+
+        // View > Show FPS; a click toggles the framerate limiter. A Remote
+        // Desktop client has no console to limit: it shows the pictures received.
+        if self.mode == crate::app::Mode::RemoteClient && self.view.show_fps {
+            chip(ui, format!("{:.1} fps", self.fps), SUCCESS);
+        } else if self.is_loaded() && self.view.show_fps {
             let tr = self.translations.get(&self.language);
             let mut text = format!("{:.1} fps", self.fps);
             if !self.limit_framerate {
@@ -263,6 +279,19 @@ impl MelonEgui {
             }
         });
         changed
+    }
+
+    /// The mic's white noise: a slider, and a way to switch it off.
+    fn mic_popup(&mut self, ui: &mut Ui) {
+        ui.set_width(240.0);
+        let tr = self.i18n();
+        let [label, off] = [K::MicWhiteNoise, K::StatusMicOff].map(|key| tr.s(key));
+        ui.spacing_mut().slider_width = 180.0;
+        mic_level_slider(ui, &mut self.mic_level, "");
+        ui.label(RichText::new(label).small());
+        if ui.add_enabled(self.mic_level > 0, egui::Button::new(off)).clicked() {
+            self.mic_level = 0;
+        }
     }
 
     /// Emulation speed: a slider, the pad's steps, and the limiter.
@@ -355,12 +384,19 @@ impl MelonEgui {
 
     /// xBRZ for the 2D layers: off, or 2x .. 6x.
     fn xbrz_popup(&mut self, ui: &mut Ui) -> bool {
+        let (method, factor) = (self.video.upscale, self.xbrz_factor());
         let tr = self.translations.get(&self.language);
         let mut changed = false;
         ui.strong(tr.t(K::Upscaling2d));
+        // A Remote Desktop client offers what it can draw smoothly.
+        let largest = if self.mode == crate::app::Mode::RemoteClient {
+            ui.small(tr.t(K::RdUpscaleLimit));
+            upscale::CLIENT_MAX_FACTOR
+        } else {
+            upscale::MAX_FACTOR
+        };
         ui.horizontal(|ui| {
-            let (method, factor) = (self.video.upscale, self.video.upscale_factor());
-            for (choice, f) in xbrz_choices() {
+            for (choice, f) in xbrz_choices().filter(|(_, f)| *f <= largest) {
                 let selected = method == choice && (choice == upscale::Method::None || factor == f);
                 let label = if choice == upscale::Method::None {
                     tr.s(K::StatusXbrzOff)

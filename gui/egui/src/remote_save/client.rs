@@ -10,6 +10,7 @@ use super::*;
 
 pub(super) enum Command {
     RequestRom,
+    RequestSave(bool),
     Start(Source, bool),
     Export(PathBuf),
     Sync,
@@ -18,13 +19,15 @@ pub(super) enum Command {
 }
 pub(super) enum Source {
     Fresh,
+    Host,
+    Local(PathBuf),
     File(PathBuf),
     Recover,
 }
 pub(super) enum Event {
     Switching,
     Declined,
-    Choose(Game, String, bool, bool, Option<PathBuf>),
+    Choose(Game, String, bool, bool, Vec<PathBuf>),
     Ready(Game),
     Saved(String),
     Error(String),
@@ -35,7 +38,7 @@ pub(crate) struct Sync {
     pub(super) options: Options,
     pub(super) tx: Option<Sender<Command>>,
     pub(super) rx: Option<Receiver<Event>>,
-    pub(super) choose: Option<(Game, String, bool, bool, Option<PathBuf>)>,
+    pub(super) choose: Option<(Game, String, bool, bool, Vec<PathBuf>)>,
     pub(super) game: Option<Game>,
     pub(super) trust: bool,
     pub(super) status: String,
@@ -66,7 +69,7 @@ impl Default for Sync {
     }
 }
 impl Sync {
-    pub(crate) fn connect(&mut self, addr: SocketAddr, local: Vec<(PathBuf, PathBuf)>) {
+    pub(crate) fn connect(&mut self, addr: SocketAddr, local: LocalSaves) {
         self.reset();
         let (send, commands) = mpsc::channel();
         let (events, receive) = mpsc::channel();
@@ -113,7 +116,7 @@ fn run(
     options: Options,
     commands: Receiver<Command>,
     events: &Sender<Event>,
-    local: Vec<(PathBuf, PathBuf)>,
+    local: LocalSaves,
 ) -> io::Result<()> {
     let identity = identity()?;
     // The UDP welcome can precede the TCP listen call by a few milliseconds.
@@ -140,7 +143,7 @@ fn play(
     options: &mut Options,
     commands: &Receiver<Command>,
     events: &Sender<Event>,
-    local: &[(PathBuf, PathBuf)],
+    local: &LocalSaves,
 ) -> io::Result<bool> {
     let key = hash(&link.peer);
     let game: Game =
@@ -148,55 +151,32 @@ fn play(
     game.validate()?;
     let dir = game.directory();
     let previous = read::<Metadata>(&dir.join("metadata.json")).ok();
-    let path = dir.join("save.sav");
-    let verified = previous.as_ref().is_some_and(|m| {
-        m.game.rom_sha256 == game.rom_sha256
-            && m.game.code == game.code
-            && fs::read(&path)
-                .is_ok_and(|data| data.len() == game.size && hash(&data) == m.save_sha256)
-    });
+    let candidates = local.find(&game);
+    let target = match candidates.as_slice() {
+        [only] => only.clone(),
+        _ => local.new_path(&game)?,
+    };
     let trusted =
         read::<Vec<String>>(&root().join("hosts.json")).unwrap_or_default().contains(&key);
+    let warning = game.recovery.is_some() || previous.as_ref().is_some_and(|m| !m.clean_disconnect);
     let mut session =
-        Session { link, game, dir, key, options: *options, events, digest: String::new() };
-    let safe =
-        verified && previous.is_some_and(|m| m.clean_disconnect) && session.game.recovery.is_none();
-    let auto = options.auto_import && trusted && safe;
-    if auto {
-        session.start(Source::File(path), false)?;
+        Session { link, game, dir, target, key, options: *options, events, digest: String::new() };
+    if options.auto_import
+        && trusted
+        && !warning
+        && let [only] = candidates.as_slice()
+    {
+        session.start(Source::Local(only.clone()), false)?;
     } else {
-        let copy = local.iter().find_map(|(rom, save)| {
-            if !save.is_file() {
-                return None;
-            }
-            let mut f = fs::File::open(rom).ok()?;
-            let mut head = [0u8; 16];
-            io::Read::read_exact(&mut f, &mut head).ok()?;
-            if &head[12..] != session.game.code.as_bytes() {
-                return None;
-            }
-            // A modified ROM can have the very same game code.
-            let mut digest = Sha256::new();
-            digest.update(head);
-            let mut block = [0; 65536];
-            loop {
-                let n = io::Read::read(&mut f, &mut block).ok()?;
-                if n == 0 {
-                    break;
-                }
-                digest.update(&block[..n]);
-            }
-            (hex(&digest.finalize()) == session.game.rom_sha256).then(|| save.clone())
-        });
-        let warning = session.game.recovery.is_some() || (path.exists() && !safe);
         let _ = events.send(Event::Choose(
             session.game.clone(),
             session.key.clone(),
             trusted,
             warning,
-            copy,
+            candidates,
         ));
     }
+    let mut waiting_save = None;
     loop {
         let cmd = match commands.recv_timeout(Duration::from_secs(2)) {
             Ok(cmd) => cmd,
@@ -228,7 +208,16 @@ fn play(
                     let _ = events.send(Event::Declined);
                     continue;
                 }
+                if data == [4] {
+                    if let Some(trust) = waiting_save.take()
+                        && let Err(e) = session.start(Source::Host, trust)
+                    {
+                        let _ = events.send(Event::Error(e.to_string()));
+                    }
+                    continue;
+                }
                 if data == [3] {
+                    waiting_save = None;
                     let _ = events.send(Event::Declined);
                     continue;
                 }
@@ -239,6 +228,10 @@ fn play(
             }
         };
         match cmd {
+            Command::RequestSave(trust) => {
+                session.request(Request::RequestSave)?;
+                waiting_save = Some(trust);
+            }
             Command::RequestRom => {
                 session.request(Request::RequestRom)?;
             }
@@ -273,6 +266,7 @@ struct Session<'a> {
     link: &'a mut Channel,
     game: Game,
     dir: PathBuf,
+    target: PathBuf,
     key: String,
     options: Options,
     events: &'a Sender<Event>,
@@ -283,8 +277,9 @@ impl Session<'_> {
         self.link.request(&cmd)?.map_err(io::Error::other)
     }
     fn start(&mut self, source: Source, trust: bool) -> io::Result<()> {
+        let local = if let Source::Local(path) = &source { Some(path.clone()) } else { None };
         let data = match source {
-            Source::File(path) => {
+            Source::Local(path) | Source::File(path) => {
                 if fs::metadata(&path)?.len() > 33 * 1024 * 1024 {
                     return Err(io::Error::other("save too large"));
                 }
@@ -305,8 +300,13 @@ impl Session<'_> {
                 }
                 data
             }
+            Source::Host => self.request(Request::TakeSave)?,
             Source::Fresh => self.request(Request::StartFresh)?,
         };
+        if let Some(path) = local {
+            self.target = path;
+            self.digest = hash(&data);
+        }
         if self.game.size == 0 {
             self.digest = hash(&[]);
         } else {
@@ -330,13 +330,24 @@ impl Session<'_> {
             host_key: self.key.clone(),
             last_sync: timestamp(),
             clean_disconnect: clean,
+            local_path: self.target.clone(),
         };
-        store(&self.dir, &meta, data, self.options.backups)?;
+        store(
+            &self.dir,
+            &meta,
+            data,
+            self.options.backups,
+            (!self.digest.is_empty()).then_some(self.digest.as_str()),
+        )?;
         self.digest = meta.save_sha256;
         let _ = self.events.send(Event::Saved(meta.last_sync));
         Ok(())
     }
     fn finish(&mut self) -> io::Result<()> {
+        if self.digest.is_empty() {
+            // The host stopped while the save picker was still open.
+            return Ok(());
+        }
         let data = self.request(Request::Finish)?;
         if self.game.size != 0 {
             if !self.options.final_sync && hash(&data) != self.digest {

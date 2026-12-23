@@ -51,24 +51,72 @@ impl MelonEgui {
     /// The stream can request a picker, but only a local click opens it.
     pub(crate) fn rom_request_bar(&mut self, ui: &mut egui::Ui) {
         use crate::guest::RomSwitch;
-        if self.remote_host.is_none()
-            || !self.guest_of(crate::app::REMOTE_INSTANCE).is_some_and(|guest| {
-                guest.output.lock().is_ok_and(|o| matches!(o.switch, RomSwitch::Requested))
-            })
-        {
-            return;
-        }
+        let id = crate::app::REMOTE_INSTANCE;
+        let Some(instance) = self.instance(id) else { return };
+        let generation = instance.generation;
+        let Some(guest) = &instance.guest else { return };
+        let choices = {
+            let Ok(mut out) = guest.output.lock() else { return };
+            if let RomSwitch::SaveRequested(game) = &out.switch {
+                out.switch = self
+                    .find_host_saves(&guest.rom, game.clone())
+                    .map_or_else(|_| RomSwitch::SaveChoices(vec![]), RomSwitch::SaveSearching);
+            }
+            if let RomSwitch::SaveSearching(rx) = &out.switch {
+                match rx.try_recv() {
+                    Ok(paths) => out.switch = RomSwitch::SaveChoices(paths),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        out.switch = RomSwitch::SaveChoices(vec![])
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+            match &out.switch {
+                RomSwitch::Requested => None,
+                RomSwitch::SaveChoices(paths) => Some(paths.clone()),
+                RomSwitch::SaveSearching(_) => Some(vec![]),
+                _ => return,
+            }
+        };
+        let save = choices.is_some();
         egui::Panel::bottom("rom-request").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(self.i18n().t(K::RomRequestHost));
+                ui.strong(self.i18n().t(if save { K::RemoteSaveShare } else { K::RomRequestHost }));
+                if let Some(paths) = choices {
+                    for path in paths {
+                        if ui
+                            .button(path.file_name().unwrap().to_string_lossy())
+                            .on_hover_text(path.display().to_string())
+                            .clicked()
+                        {
+                            self.set_rom_switch(RomSwitch::SaveSelected(path));
+                        }
+                    }
+                }
                 if ui
                     .add_enabled(
                         self.dialog.is_none(),
-                        egui::Button::new(self.i18n().t(K::PickOpenRom)),
+                        egui::Button::new(self.i18n().t(if save {
+                            K::PickImportSave
+                        } else {
+                            K::PickOpenRom
+                        })),
                     )
                     .clicked()
                 {
-                    self.pick_guest_rom(crate::app::REMOTE_INSTANCE);
+                    if save {
+                        self.ask(
+                            DialogPurpose::ShareSave(generation),
+                            Request::open(self.i18n().s(K::RemoteSaveShare))
+                                .filter(self.i18n().t(K::FilterSaveFile), &["sav", "dsv"])
+                                .directory(self.dialog_dir("saves")),
+                        );
+                        if self.dialog.is_some() {
+                            self.set_rom_switch(RomSwitch::SavePicking);
+                        }
+                    } else {
+                        self.pick_guest_rom(id);
+                    }
                 }
                 if ui.button(self.i18n().t(K::DeclineRom)).clicked() {
                     self.set_rom_switch(RomSwitch::Declined);
@@ -135,7 +183,11 @@ impl MelonEgui {
 
     pub(crate) fn poll_save_sync(&mut self) {
         if self.remote_host.as_ref().is_some_and(|host| host.control_ended()) {
+            let listen = !self.save_sync.ending && !self.save_sync.close_window && self.is_loaded();
             self.end_remote();
+            if listen {
+                self.start_remote(true);
+            }
             return;
         }
         while let Some(rx) = &self.save_sync.rx {
@@ -156,7 +208,12 @@ impl MelonEgui {
                 }
                 Event::Declined => {
                     self.save_sync.requesting = false;
-                    self.save_sync.status = self.i18n().s(K::RomRequestDeclined);
+                    self.save_sync.status = self.i18n().s(if self.save_sync.busy {
+                        K::RemoteSaveDeclined
+                    } else {
+                        K::RomRequestDeclined
+                    });
+                    self.save_sync.busy = false;
                     self.post_warn(self.save_sync.status.clone());
                 }
                 Event::Choose(game, key, trusted, warning, copy) => {
@@ -177,7 +234,7 @@ impl MelonEgui {
                     self.save_sync.busy = false;
                 }
                 Event::Error(error) => {
-                    self.save_sync.status = error.clone();
+                    self.save_sync.status = self.i18n().message(&error);
                     self.save_sync.busy = false;
                     self.post_error(error);
                 }
@@ -219,8 +276,6 @@ impl MelonEgui {
         let Some((game, key, trusted, warning, copy)) = self.save_sync.choose.clone() else {
             return;
         };
-        let dir = game.directory();
-        let path = dir.join("save.sav");
         let mut source = None;
         let mut pick = false;
         let mut cancel = false;
@@ -231,7 +286,7 @@ impl MelonEgui {
             .default_width(390.0)
             .show(ctx, |ui| {
                 ui.heading(format!("{} ({})", game.title, game.code));
-                ui.monospace(format!("Host SHA-256: {}…", &key[..24])).on_hover_text(&key);
+                ui.monospace(tr.f(K::HostKey, &[&&key[..24]])).on_hover_text(&key);
                 ui.small(tr.t(K::RemoteSaveNoBackup));
                 if warning {
                     ui.colored_label(ui.visuals().warn_fg_color, tr.t(K::RemoteSaveWarning));
@@ -244,17 +299,20 @@ impl MelonEgui {
                     if game.recovery.is_some() && ui.button(tr.t(K::RemoteSaveRecover)).clicked() {
                         source = Some(Source::Recover);
                     }
-                    if path.exists() && ui.button(tr.t(K::RemoteSaveResume)).clicked() {
-                        source = Some(Source::File(path));
-                    }
                     if game.size > 0 {
-                        if let Some(local) = copy
-                            && ui
-                                .button(tr.t(K::RemoteSaveCopy))
+                        for local in copy {
+                            let name = local.file_name().unwrap().to_string_lossy();
+                            if ui
+                                .button(format!("{} ({name})", tr.t(K::RemoteSaveCopy)))
                                 .on_hover_text(local.display().to_string())
                                 .clicked()
-                        {
-                            source = Some(Source::File(local));
+                            {
+                                source = Some(Source::Local(local));
+                            }
+                        }
+                        if ui.button(tr.t(K::RemoteSaveAsk)).clicked() {
+                            self.save_sync.status = tr.s(K::RemoteSavePending);
+                            self.save_sync.send(Command::RequestSave(self.save_sync.trust));
                         }
                         if ui.button(tr.t(K::ImportSavefile)).clicked() {
                             pick = true;
@@ -344,7 +402,7 @@ impl MelonEgui {
             }
         });
         if reveal {
-            self.reveal(&root().join("saves"));
+            self.reveal(&self.local_saves().directory());
         }
         if let Some(e) = error {
             self.post_error(e.to_string());

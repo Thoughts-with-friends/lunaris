@@ -183,6 +183,12 @@ impl MelonEgui {
 
     /// Finish a session the worker established, and boot the cart on it.
     pub(crate) fn poll_lan(&mut self) {
+        // Keep ENet alive while the DS radio is off or emulation is paused.
+        if let Some(session) = &self.lan
+            && let Ok(mut lan) = session.try_lock()
+        {
+            lan.process();
+        }
         if let Some(discovery) = &mut self.lan_discovery {
             discovery.process();
         }

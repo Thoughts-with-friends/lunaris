@@ -84,6 +84,7 @@ impl MelonEgui {
             Action::JoinRemoteDesktop => self.start_remote(false),
             Action::StopRemoteDesktop => self.stop_remote(),
             Action::TogglePane(pane) => self.toggle_pane(pane),
+            Action::OpenPage(page) => self.show_settings_page(page),
             Action::OpenSettings => self.toggle_settings(),
         }
     }
@@ -170,6 +171,7 @@ impl MelonEgui {
             }
             Action::NewWindow => self.second_window = !self.second_window,
             Action::TogglePane(pane) => self.toggle_pane(pane),
+            Action::OpenPage(page) => self.show_settings_page(page),
             Action::OpenSettings => self.toggle_settings(),
             // These belong to the console that owns the window and the airwaves.
             Action::LaunchInstance
@@ -195,6 +197,7 @@ impl MelonEgui {
             Action::ScreenSize(scale) => self.resize_for_scale(ctx, scale),
             Action::NewWindow => self.second_window = !self.second_window,
             Action::TogglePane(pane) => self.toggle_pane(pane),
+            Action::OpenPage(page) => self.show_settings_page(page),
             Action::OpenSettings => self.toggle_settings(),
             Action::ClearRecent => self.clear_recent(),
             Action::OpenRecent(_)

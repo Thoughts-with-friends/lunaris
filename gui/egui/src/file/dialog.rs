@@ -50,11 +50,22 @@ impl MelonEgui {
             }
             return;
         }
+        if let DialogPurpose::ShareSave(generation) = purpose {
+            use crate::guest::RomSwitch;
+            if self.instance(REMOTE_INSTANCE).is_some_and(|it| it.generation == generation)
+                && let Some(guest) = self.guest_of(REMOTE_INSTANCE)
+                && let Ok(mut out) = guest.output.lock()
+                && matches!(out.switch, RomSwitch::SavePicking)
+            {
+                out.switch = path.map_or(RomSwitch::Declined, RomSwitch::SaveSelected);
+            }
+            return;
+        }
         // Cancelled. Not worth an OSD message: the user knows they cancelled.
         let Some(path) = path else { return };
         match purpose {
             DialogPurpose::OpenRom => self.load(&path),
-            DialogPurpose::GuestOpenRom(..) => unreachable!(),
+            DialogPurpose::GuestOpenRom(..) | DialogPurpose::ShareSave(_) => unreachable!(),
             DialogPurpose::ImportSave => self.import_savefile_from(&path),
             DialogPurpose::ExportSave => self.export_savefile_to(&path),
             DialogPurpose::RemoteImport(id) => self.remote_file(id, path, false),
