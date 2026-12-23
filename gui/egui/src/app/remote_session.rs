@@ -14,8 +14,9 @@
 //!  every frame (guest thread):                 every repaint:
 //!   send_frame / send_audio ── video+audio ──→  service_remote_client:
 //!   input()  ←───────────────── buttons ─────── 1. send input FIRST
-//!                                                2. decode → textures
-//!                                                3. audio → speakers
+//!                                                2. audio → speakers
+//!                                                3. the picture of the moment
+//!                                                   being heard → textures
 //! ```
 //!
 //! Why this beats LAN mode over a VPN is explained in [`::remote`].
@@ -98,6 +99,13 @@ impl MelonEgui {
     /// established, and refresh the readiness line.
     pub(crate) fn poll_remote(&mut self) {
         self.poll_save_sync();
+        // Changed settings reach a running session at once.
+        if let Some(host) = &self.remote_host {
+            host.set_tuning(self.remote_tuning);
+        }
+        if let Some(client) = &self.remote_client {
+            client.set_tuning(self.remote_tuning);
+        }
         // Every repaint, so the pane and the menu read one consistent set.
         self.remote_stats = match (&self.remote_host, &self.remote_client) {
             (Some(host), _) => Some(host.stats()),
@@ -256,27 +264,58 @@ impl MelonEgui {
         let pad_keys = self.pad_sample().keys;
         client.send_input(self.held_keys(ctx, pad_keys), self.sample_touch(ctx));
 
-        // 2. The newest picture, if any tile changed.
-        if let Some([top, bottom]) = client.take_screens() {
-            let (video, view) = (self.video, self.view);
-            upload_screens(
-                ctx,
-                &mut self.textures,
-                ["remote-top", "remote-bottom"],
-                [&top, &bottom],
-                &video,
-                &view,
-            );
+        // 2. Sound arrives decimated; `push_at` resamples it for the device.
+        //    What is still unplayed says which moment is being heard.
+        let (samples, rate) = client.take_audio();
+        let unplayed = self.audio.as_mut().ok().map(|audio| {
+            if !samples.is_empty() {
+                audio.push_at(&samples, rate);
+            }
+            audio.buffered()
+        });
+
+        // 3. The picture that belongs to that moment; the newest one without
+        //    a sound device.
+        let screens = match unplayed {
+            Some(unplayed) => client.take_screens_with_sound(unplayed),
+            None => client.take_screens(),
+        };
+        if screens.is_some() {
             self.screens_live = [true, true];
             self.frames_run += 1;
             self.fps_frames += 1;
         }
+        self.show_remote_screens(ctx, screens);
+    }
 
-        // 3. Sound arrives decimated; `push_at` resamples it for the device.
-        let Some(client) = &self.remote_client else { return };
-        let (samples, rate) = client.take_audio();
-        if let (Ok(audio), false) = (&mut self.audio, samples.is_empty()) {
-            audio.push_at(&samples, rate);
+    /// Put a streamed picture on the textures.
+    ///
+    /// xBRZ runs on the screen worker, as for a local console: on this thread
+    /// it would hold up the repaint, and with it the sound and the controls.
+    fn show_remote_screens(&mut self, ctx: &egui::Context, screens: Option<[Vec<u32>; 2]>) {
+        let names = ["remote-top", "remote-bottom"];
+        if self.video.upscale == crate::upscale::Method::None {
+            if let Some([top, bottom]) = &screens {
+                let slot = &mut self.textures;
+                upload_screens(ctx, slot, names, [top, bottom], &self.video, &self.view);
+            }
+            return;
+        }
+        if let Some(screens) = screens {
+            self.screen_worker.submit(screens, self.video.upscale, self.xbrz_factor());
+        }
+        if let Some(images) = self.screen_worker.take() {
+            crate::ui::layout::upload_images(ctx, &mut self.textures, names, images, &self.view);
+        }
+    }
+
+    /// The xBRZ factor in use: the setting, held to 2K on a client.
+    pub(crate) fn xbrz_factor(&self) -> u8 {
+        let factor = self.video.upscale_factor();
+        if self.mode == Mode::RemoteClient {
+            factor.min(crate::upscale::CLIENT_MAX_FACTOR)
+        } else {
+            factor
         }
     }
 }

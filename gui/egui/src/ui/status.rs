@@ -169,7 +169,7 @@ impl MelonEgui {
         // xBRZ (off, 2x .. 6x): the 2D under either renderer.
         let video = self.video;
         let (text, color) = match video.upscale {
-            upscale::Method::Xbrz => (format!("xBRZ {}x", video.upscale_factor()), ACCENT_2),
+            upscale::Method::Xbrz => (format!("xBRZ {}x", self.xbrz_factor()), ACCENT_2),
             upscale::Method::None => (self.i18n().s(K::StatusXbrzOff), FAINT),
         };
         let xbrz = chip(ui, text, color);
@@ -381,12 +381,19 @@ impl MelonEgui {
 
     /// xBRZ for the 2D layers: off, or 2x .. 6x.
     fn xbrz_popup(&mut self, ui: &mut Ui) -> bool {
+        let (method, factor) = (self.video.upscale, self.xbrz_factor());
         let tr = self.translations.get(&self.language);
         let mut changed = false;
         ui.strong(tr.t(K::Upscaling2d));
+        // A Remote Desktop client offers what it can draw smoothly.
+        let largest = if self.mode == crate::app::Mode::RemoteClient {
+            ui.small(tr.t(K::RdUpscaleLimit));
+            upscale::CLIENT_MAX_FACTOR
+        } else {
+            upscale::MAX_FACTOR
+        };
         ui.horizontal(|ui| {
-            let (method, factor) = (self.video.upscale, self.video.upscale_factor());
-            for (choice, f) in xbrz_choices() {
+            for (choice, f) in xbrz_choices().filter(|(_, f)| *f <= largest) {
                 let selected = method == choice && (choice == upscale::Method::None || factor == f);
                 let label = if choice == upscale::Method::None {
                     tr.s(K::StatusXbrzOff)

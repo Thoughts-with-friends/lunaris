@@ -71,6 +71,19 @@ pub fn kind_of(bytes: &[u8]) -> Option<Kind> {
     (bytes.len() >= PREFIX && &bytes[..4] == MAGIC).then(|| Kind::from_wire(bytes[4])).flatten()
 }
 
+// -- the media clock ---------------------------------------------------------
+
+/// `elapsed` in units of the host's media clock: 0.1 ms.
+///
+/// Every picture and every run of sound is stamped with it in its sequence
+/// field, so the client can play the two together. The unit is coarse enough
+/// that the wrapping comparisons hold across a pause of two days, and the
+/// result is never zero, which means "nothing yet" to the decoder.
+#[must_use]
+pub fn media_ticks(elapsed: std::time::Duration) -> u32 {
+    ((elapsed.as_micros() / 100) as u32).max(1)
+}
+
 // -- video -------------------------------------------------------------------
 
 /// A video datagram's header: the prefix, the frame sequence, the tile count.
@@ -111,7 +124,8 @@ pub fn read_video_header(bytes: &[u8]) -> Option<(u32, u16)> {
 /// mid-session without a renegotiation.
 pub const AUDIO_HEADER: usize = PREFIX + 4 + 4;
 
-/// Build an audio datagram from interleaved stereo `i16` at `rate` Hz.
+/// Build an audio datagram from interleaved stereo `i16` at `rate` Hz. `seq`
+/// is when its last sample ends on the media clock ([`media_ticks`]).
 #[must_use]
 pub fn encode_audio(seq: u32, rate: u32, samples: &[i16]) -> Vec<u8> {
     let mut bytes = header(Kind::Audio);
@@ -123,16 +137,17 @@ pub fn encode_audio(seq: u32, rate: u32, samples: &[i16]) -> Vec<u8> {
     bytes
 }
 
-/// Read an audio datagram, returning its rate and its samples.
+/// Read an audio datagram, returning its sequence, rate and samples.
 #[must_use]
-pub fn decode_audio(bytes: &[u8]) -> Option<(u32, Vec<i16>)> {
+pub fn decode_audio(bytes: &[u8]) -> Option<(u32, u32, Vec<i16>)> {
     if bytes.len() < AUDIO_HEADER || kind_of(bytes) != Some(Kind::Audio) {
         return None;
     }
+    let seq = u32::from_le_bytes(bytes[5..9].try_into().ok()?);
     let rate = u32::from_le_bytes(bytes[9..13].try_into().ok()?);
     let samples =
         bytes[AUDIO_HEADER..].as_chunks::<2>().0.iter().map(|pair| i16::from_le_bytes(*pair));
-    Some((rate, samples.collect()))
+    Some((seq, rate, samples.collect()))
 }
 
 // -- input -------------------------------------------------------------------
@@ -304,7 +319,9 @@ mod tests {
     #[test]
     fn audio_round_trips_with_its_rate() {
         let samples: Vec<i16> = (0..64).map(|i| i * 100 - 3_200).collect();
-        let (rate, back) = decode_audio(&encode_audio(7, 24_000, &samples)).expect("valid audio");
+        let (seq, rate, back) =
+            decode_audio(&encode_audio(7, 24_000, &samples)).expect("valid audio");
+        assert_eq!(seq, 7);
         assert_eq!(rate, 24_000);
         assert_eq!(back, samples);
     }

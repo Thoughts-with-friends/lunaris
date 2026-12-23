@@ -177,6 +177,15 @@ i18n_keys! {
     AudioLagLimit => "Audio lag limit (ms)",
     Port => "Port",
     RemoteDesktopSettings => "Remote Desktop settings",
+    RdNetworkSettings => "Network settings...",
+    RdMaxFps => "Video frames per second, at most",
+    RdMaxFpsHint =>
+        "Used when hosting. 60 is smoothest. 30 takes about half the bandwidth.",
+    RdMaxBitrate => "Video bit rate limit (kbit/s)",
+    RdMaxBitrateHint =>
+        "Used when hosting. Above this the host sends fewer frames a second. Raise it if motion \
+        is choppy; lower it if the connection cannot keep up.",
+    RdUpscaleLimit => "Limited to 2K while playing over Remote Desktop",
 
     // -- View menu -----------------------------------------------------------
     ScreenSize => "Screen size",
@@ -277,7 +286,7 @@ i18n_keys! {
     RdAudioDelivered => "Audio delivered",
     RdAudioDeliveredValue => "{0} pairs, {1} dropped to stay in step",
     RdInputSamples => "Input samples",
-    RdAppliesNext => "Applies to the next Remote Desktop session.",
+    RdAppliesNext => "Changes apply at once. The port applies to the next session.",
     RdRefreshPeriodHint =>
         "Every tile is repainted at least this often, which is the whole of the loss \
         recovery: a dropped datagram costs a few stale tiles for this many frames and \

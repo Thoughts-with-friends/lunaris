@@ -19,5 +19,8 @@ log.workspace = true
 serde.workspace = true
 snow.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+
 [lints.clippy]
 all = "warn"

@@ -1,14 +1,16 @@
 //! Independent JPEG pictures for fast motion. Each screen has one bounded
 //! assembly buffer. Missing fragments expire when a newer picture arrives.
-use crate::{
-    MAX_DATAGRAM, SCREEN_HEIGHT, SCREEN_WIDTH, colour,
-    wire::{self, Kind},
-};
+use std::io::Cursor;
+
 use image::{
     ExtendedColorType, ImageDecoder,
     codecs::jpeg::{JpegDecoder, JpegEncoder},
 };
-use std::io::Cursor;
+
+use crate::{
+    MAX_DATAGRAM, SCREEN_HEIGHT, SCREEN_WIDTH, colour,
+    wire::{self, Kind},
+};
 
 const PIXELS: usize = SCREEN_WIDTH * SCREEN_HEIGHT;
 const SIZE: (u32, u32) = (SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32);

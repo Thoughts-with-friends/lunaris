@@ -611,8 +611,9 @@ pub struct Preset {
 /// The maps every build offers, by their i18n key.
 #[must_use]
 pub fn builtin_presets() -> Vec<(crate::i18n::I18nKey, Bindings)> {
-    use crate::i18n::I18nKey as K;
     use egui::Key;
+
+    use crate::i18n::I18nKey as K;
 
     let replace = |bindings: &mut Bindings, input: DsInput, part: Part| {
         let names = vec![part.name().to_owned()];

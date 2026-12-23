@@ -110,16 +110,29 @@ fn session_stats(app: &MelonEgui, ui: &mut egui::Ui, stats: &::remote::RemoteSta
     ui.small(tr.t(K::RemoteClientOwnsNothing));
 }
 
-/// The knobs for the *next* session.
+/// The stream's knobs. All but the port reach a running session at once.
 fn session_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     // The one field, so `app.remote_tuning` can be borrowed mutably beside it.
     let tr = app.translations.get(&app.language);
     egui::CollapsingHeader::new(tr.t(K::RemoteDesktopSettings))
         .id_salt("remote-desktop-settings")
-        .default_open(false)
+        .default_open(true)
         .show(ui, |ui| {
             ui.label(tr.t(K::RdAppliesNext));
             let tuning = &mut app.remote_tuning;
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut tuning.max_video_fps).range(10..=60));
+                ui.label(tr.t(K::RdMaxFps));
+            })
+            .response
+            .on_hover_text(tr.t(K::RdMaxFpsHint));
+            ui.horizontal(|ui| {
+                let kbps = egui::DragValue::new(&mut tuning.max_bitrate_kbps);
+                ui.add(kbps.range(200..=100_000).speed(100));
+                ui.label(tr.t(K::RdMaxBitrate));
+            })
+            .response
+            .on_hover_text(tr.t(K::RdMaxBitrateHint));
             ui.horizontal(|ui| {
                 ui.add(egui::DragValue::new(&mut tuning.refresh_period).range(1..=60));
                 ui.label(tr.t(K::RefreshPeriod));

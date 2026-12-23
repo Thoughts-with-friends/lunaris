@@ -133,6 +133,13 @@ The DS wireless connection can end and restart while the room stays open.
 During fast motion the host sends JPEG pictures for the affected screen.
 Static areas return to RGB565 detail as the tile refresh runs.
 
+The host stamps pictures and sound with one clock, and the client shows each
+picture when its sound is heard. The client scales the picture (xBRZ) to 2K at
+most, so that it stays smooth. **Multiplayer → Remote Desktop → Network
+settings** opens the addresses, frame rate and bit rate limit. The host's frame
+rate and bit rate are the ones used. Changes apply during the session, except
+the port.
+
 ### Remote saves
 
 The client reads and writes the same `.sav` as local play in the configured

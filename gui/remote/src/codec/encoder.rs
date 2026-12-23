@@ -56,25 +56,35 @@ impl Encoder {
         }
     }
 
+    /// Change how many sent frames a rolling refresh takes, mid-session.
+    pub fn set_refresh_period(&mut self, period: u8) {
+        self.refresh_period = u32::from(period).max(1);
+        self.refresh_phase %= self.refresh_period;
+    }
+
     /// Encode one frame into `out`, which is cleared first.
     ///
     /// Every element of `out` is a complete datagram the client can apply on
     /// its own.
     pub fn encode(&mut self, top: &[u32], bottom: &[u32], out: &mut Vec<Vec<u8>>) -> FrameCost {
-        self.encode_stream(top, bottom, out, false)
+        self.encode_stream(top, bottom, self.frame_seq.wrapping_add(1), out, false)
     }
 
+    /// [`Self::encode`] for a live stream: `seq` is the frame's stamp on the
+    /// host's media clock ([`wire::media_ticks`]), which orders frames and lets
+    /// the client show each one together with its sound.
     pub(crate) fn encode_stream(
         &mut self,
         top: &[u32],
         bottom: &[u32],
+        seq: u32,
         out: &mut Vec<Vec<u8>>,
         jpeg: bool,
     ) -> FrameCost {
         out.clear();
         self.quantise(top, bottom);
 
-        self.frame_seq = self.frame_seq.wrapping_add(1);
+        self.frame_seq = seq;
         let phase = self.refresh_phase;
         self.refresh_phase = (self.refresh_phase + 1) % self.refresh_period;
 

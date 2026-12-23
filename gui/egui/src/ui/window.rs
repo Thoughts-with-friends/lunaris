@@ -78,7 +78,10 @@ impl MelonEgui {
         // Settings belong to the viewport that opened them. Dispatch while
         // this instance's runtime settings are still installed.
         if let Some((action, _)) = &mut shown
-            && matches!(action, Some(Action::OpenSettings | Action::TogglePane(_)))
+            && matches!(
+                action,
+                Some(Action::OpenSettings | Action::OpenPage(_) | Action::TogglePane(_))
+            )
             && let Some(action) = action.take()
         {
             self.apply_to_guest(id, action);

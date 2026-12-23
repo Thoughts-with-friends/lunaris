@@ -1377,7 +1377,9 @@ mod tests {
         for _ in 0..100 {
             client.process();
             host.process();
-            if client.connected_bitmask == 1 { break; }
+            if client.connected_bitmask == 1 {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(client.connected_bitmask, 1);

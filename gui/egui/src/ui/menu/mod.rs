@@ -97,6 +97,8 @@ pub enum Action {
     StopRemoteDesktop,
     /// Show or hide one of the auxiliary windows.
     TogglePane(Pane),
+    /// Show the settings dialog on this page, whether or not it is open.
+    OpenPage(Pane),
     /// Show or hide the settings dialog, on the page it last showed.
     OpenSettings,
 }

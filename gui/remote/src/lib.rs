@@ -90,6 +90,13 @@
 //!   does not add latency: a datagram is put on the wire the moment it is
 //!   encoded, so a *skipped* frame delays nothing. Only smoothness is traded,
 //!   never immediacy. See [`encoder::Pacer`].
+//!
+//! # Keeping the sound with the picture
+//!
+//! The host is the one clock. It stamps every picture and every run of sound
+//! with when it was made ([`wire::media_ticks`]). The client plays the sound
+//! evenly and shows each picture when the sound of that moment is heard
+//! ([`RemoteClient::take_screens_with_sound`]).
 
 pub mod codec;
 pub mod net;
