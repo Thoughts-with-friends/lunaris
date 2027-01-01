@@ -33,10 +33,10 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
             });
         }
     });
+    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
     if let Some(file) = asked {
         app.ask_for_system_file(file);
     }
-    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
 }
 
 /// melonDS's devtools page: the GDB stubs, which the JIT keeps off.
