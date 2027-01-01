@@ -36,6 +36,35 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     if let Some(file) = asked {
         app.ask_for_system_file(file);
     }
+    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
+}
+
+/// melonDS's devtools page: the GDB stubs, which the JIT keeps off.
+fn gdb_stub(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    gdb: &mut config::GdbSettings,
+    jit: bool,
+) {
+    ui.add_enabled_ui(!jit || !melon_core_api::JIT_AVAILABLE, |ui| {
+        ui.checkbox(&mut gdb.enabled, tr.t(K::EnableGdbStub))
+            .on_hover_text(tr.t(K::EnableGdbStubHint));
+        ui.add_enabled_ui(gdb.enabled, |ui| {
+            egui::Grid::new("gdb-ports").num_columns(3).show(ui, |ui| {
+                let cpus = [
+                    (K::GdbPortArm9, &mut gdb.port_arm9, &mut gdb.arm9_break_on_startup),
+                    (K::GdbPortArm7, &mut gdb.port_arm7, &mut gdb.arm7_break_on_startup),
+                ];
+                for (label, port, break_on_startup) in cpus {
+                    ui.label(tr.t(label));
+                    ui.add(egui::DragValue::new(port).range(1..=65535));
+                    ui.checkbox(break_on_startup, tr.t(K::GdbBreakOnStartup))
+                        .on_hover_text(tr.t(K::GdbBreakOnStartupHint));
+                    ui.end_row();
+                }
+            });
+        });
+    });
 }
 
 /// One of the files the console starts from, as a file dialog was opened for

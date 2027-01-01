@@ -489,6 +489,15 @@ i18n_keys! {
     DldiSdHint =>
         "melonDS's DLDI card: homebrew carts, and the R4, read and write it. Retail carts \
         never see it.",
+    GdbSection => "GDB stub",
+    EnableGdbStub => "Enable GDB stub",
+    EnableGdbStubHint =>
+        "Each CPU listens on its port for a GDB client, as melonDS's devtools option does. \
+        Takes effect when the next cart boots, and never while the JIT is on.",
+    GdbPortArm9 => "ARM9 port:",
+    GdbPortArm7 => "ARM7 port:",
+    GdbBreakOnStartup => "Break on startup",
+    GdbBreakOnStartupHint => "The CPU waits for a client before it runs its first frame.",
     DsiFileUnset => "(not set)",
     DsiChooseFile => "Choose...",
     PickDsiFile => "Choose a console file",

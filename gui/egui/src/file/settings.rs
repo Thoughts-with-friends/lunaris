@@ -111,6 +111,8 @@ pub struct SystemSettings {
     pub dsi_sd: SdCardSettings,
     /// `DLDI`: the SD card of a homebrew cart, on either console.
     pub dldi: SdCardSettings,
+    /// `Gdb`: the CPUs' GDB stubs.
+    pub gdb: GdbSettings,
 }
 
 impl Default for SystemSettings {
@@ -125,7 +127,42 @@ impl Default for SystemSettings {
             dsi_dsp_hle: true,
             dsi_sd: SdCardSettings::default(),
             dldi: SdCardSettings::default(),
+            gdb: GdbSettings::default(),
         }
+    }
+}
+
+/// melonDS's `Gdb` table, with its default ports.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct GdbSettings {
+    pub enabled: bool,
+    pub port_arm9: u16,
+    pub port_arm7: u16,
+    pub arm9_break_on_startup: bool,
+    pub arm7_break_on_startup: bool,
+}
+
+impl Default for GdbSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port_arm9: 3333,
+            port_arm7: 3334,
+            arm9_break_on_startup: false,
+            arm7_break_on_startup: false,
+        }
+    }
+}
+
+impl GdbSettings {
+    fn args(&self) -> Option<melon_core_api::GdbArgs> {
+        self.enabled.then_some(melon_core_api::GdbArgs {
+            port_arm7: self.port_arm7,
+            port_arm9: self.port_arm9,
+            arm7_break_on_startup: self.arm7_break_on_startup,
+            arm9_break_on_startup: self.arm9_break_on_startup,
+        })
     }
 }
 
@@ -163,8 +200,9 @@ impl SystemSettings {
     /// empty path, so the boot reports it as missing.
     pub fn system(&self) -> melon_core_api::System {
         let dldi = self.dldi.card();
+        let gdb = self.gdb.args();
         if !self.dsi {
-            return melon_core_api::System { dldi, ..melon_core_api::System::DS };
+            return melon_core_api::System { dldi, gdb, ..melon_core_api::System::DS };
         }
         let path = |path: &Option<PathBuf>| path.clone().unwrap_or_default();
         let external = self.dsi_external_bios.then(|| melon_core_api::DsiDumps {
@@ -178,7 +216,7 @@ impl SystemSettings {
             sd_card: self.dsi_sd.card(),
             dsp_hle: self.dsi_dsp_hle,
         };
-        melon_core_api::System { dldi, ..melon_core_api::System::dsi(setup) }
+        melon_core_api::System { dldi, gdb, ..melon_core_api::System::dsi(setup) }
     }
 }
 

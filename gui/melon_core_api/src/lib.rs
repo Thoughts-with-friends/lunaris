@@ -41,7 +41,10 @@ mod clock;
 mod system;
 use bridge::Bridge;
 pub use clock::utc_now;
-pub use melon_core::spi_firmware::{DEFAULT_USERNAME, nickname_prefix};
+pub use melon_core::{
+    debug::GdbArgs,
+    spi_firmware::{DEFAULT_USERNAME, nickname_prefix},
+};
 pub use system::{DsiDumps, DsiSetup, SdCard, System};
 
 /// Which back end this is.
@@ -328,6 +331,7 @@ impl Nds {
         if let Some(setup) = &system.dsi {
             system::install_dsi(&mut core, setup)?;
         }
+        core.set_gdb_args(system.gdb);
 
         let firmware = &mut core.spi.firmware_mem.firmware;
         let mac = instance_mac(firmware.mac_address(), instance_id);

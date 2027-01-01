@@ -8,6 +8,7 @@ use std::{
 };
 
 use melon_core::{
+    debug::GdbArgs,
     dsi::DSI_BIOS_SIZE,
     dsi_nand::{DsiFirmwareSystemSettings, DsiKey, NandImage, NandMount},
     fat_storage::{FatStorage, FatStorageArgs, utc_fat_time},
@@ -26,15 +27,17 @@ pub struct System {
     pub dsi: Option<Box<DsiSetup>>,
     /// melonDS's `DLDI` settings: the SD card a homebrew cart gets, or an R4.
     pub dldi: Option<SdCard>,
+    /// melonDS's `GDBArgs`: the CPUs' GDB stubs, which the JIT turns off.
+    pub gdb: Option<GdbArgs>,
 }
 
 impl System {
     /// A DS, with no SD card for homebrew.
-    pub const DS: Self = Self { dsi: None, dldi: None };
+    pub const DS: Self = Self { dsi: None, dldi: None, gdb: None };
 
     /// A DSi set up so.
     pub fn dsi(setup: DsiSetup) -> Self {
-        Self { dsi: Some(Box::new(setup)), dldi: None }
+        Self { dsi: Some(Box::new(setup)), dldi: None, gdb: None }
     }
 
     /// melonDS's `ConsoleType`: 0 for a DS, 1 for a DSi.
