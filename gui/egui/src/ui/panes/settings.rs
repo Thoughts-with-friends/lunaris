@@ -39,12 +39,14 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 }
 
 /// One of the files a DSi starts from, as a file dialog was opened for it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DsiFile {
     Bios9,
     Bios7,
     Firmware,
     Nand,
+    SdImage,
+    SdFolder,
 }
 
 impl DsiFile {
@@ -58,6 +60,8 @@ impl DsiFile {
             Self::Bios7 => &mut system.dsi_bios7,
             Self::Firmware => &mut system.dsi_firmware,
             Self::Nand => &mut system.dsi_nand,
+            Self::SdImage => &mut system.dsi_sd_image,
+            Self::SdFolder => &mut system.dsi_sd_folder,
         }
     }
 
@@ -67,6 +71,8 @@ impl DsiFile {
             Self::Bios7 => K::DsiBios7,
             Self::Firmware => K::DsiFirmware,
             Self::Nand => K::DsiNand,
+            Self::SdImage => K::DsiSdImage,
+            Self::SdFolder => K::DsiSdFolder,
         }
     }
 }
@@ -97,8 +103,54 @@ fn console_type(
         if system.dsi_external_bios {
             files.splice(0..0, [DsiFile::Bios9, DsiFile::Bios7, DsiFile::Firmware]);
         }
-        egui::Grid::new("dsi-files").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
-            for file in files {
+        asked = asked.or(dsi_files(ui, tr, system, &files));
+        ui.checkbox(&mut system.dsi_sd, tr.t(K::DsiSd)).on_hover_text(tr.t(K::DsiSdHint));
+        if system.dsi_sd {
+            ui.indent("dsi-sd", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(tr.t(K::DsiSdSize));
+                    let size_name = |index: usize| match config::SD_SIZES.get(index) {
+                        Some(0) | None => tr.s(K::DsiSdSizeAuto),
+                        Some(bytes) => format!("{} MB", bytes >> 20),
+                    };
+                    egui::ComboBox::from_id_salt("dsi-sd-size")
+                        .selected_text(size_name(system.dsi_sd_size))
+                        .show_ui(ui, |ui| {
+                            for index in 0..config::SD_SIZES.len() {
+                                ui.selectable_value(
+                                    &mut system.dsi_sd_size,
+                                    index,
+                                    size_name(index),
+                                );
+                            }
+                        });
+                    ui.checkbox(&mut system.dsi_sd_read_only, tr.t(K::DsiSdReadOnly));
+                });
+                ui.checkbox(&mut system.dsi_sd_folder_sync, tr.t(K::DsiSdFolderSync))
+                    .on_hover_text(tr.t(K::DsiSdFolderSyncHint));
+                let mut files = vec![DsiFile::SdImage];
+                if system.dsi_sd_folder_sync {
+                    files.push(DsiFile::SdFolder);
+                }
+                asked = asked.or(dsi_files(ui, tr, system, &files));
+            });
+        }
+    });
+    asked
+}
+
+/// A row per file: its name, a button for its dialog and one to forget it.
+fn dsi_files(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+    files: &[DsiFile],
+) -> Option<DsiFile> {
+    let mut asked = None;
+    egui::Grid::new(("dsi-files", files.first())).num_columns(3).spacing([8.0, 4.0]).show(
+        ui,
+        |ui| {
+            for &file in files {
                 let label = ui.label(tr.t(file.label()));
                 if file == DsiFile::Nand {
                     label.on_hover_text(tr.t(K::DsiNandHint));
@@ -128,8 +180,8 @@ fn console_type(
                 });
                 ui.end_row();
             }
-        });
-    });
+        },
+    );
     asked
 }
 

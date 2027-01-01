@@ -474,6 +474,17 @@ i18n_keys! {
     DsiNandHint =>
         "Optional. Its key is in the dumped ARM7i BIOS. Without a NAND, what a cart reads \
         from it (DSiWare, system settings) is missing.",
+    DsiSd => "SD card",
+    DsiSdHint => "An image file, made and formatted if it is not there.",
+    DsiSdImage => "SD image",
+    DsiSdSize => "Size:",
+    DsiSdSizeAuto => "Auto",
+    DsiSdReadOnly => "Read-only",
+    DsiSdFolderSync => "Sync with a folder",
+    DsiSdFolderSyncHint =>
+        "Copies the folder's files onto the card at boot, and the card's back when the \
+        console goes.",
+    DsiSdFolder => "Folder",
     DsiFileUnset => "(not set)",
     DsiChooseFile => "Choose...",
     PickDsiFile => "Choose a DSi file",

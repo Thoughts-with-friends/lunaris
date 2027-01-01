@@ -107,7 +107,18 @@ pub struct SystemSettings {
     pub dsi_nand: Option<PathBuf>,
     /// `DSi.DSP.HLE`, on by default as in melonDS.
     pub dsi_dsp_hle: bool,
+    /// `DSi.SD.Enable` and the card's settings.
+    pub dsi_sd: bool,
+    pub dsi_sd_image: Option<PathBuf>,
+    /// Which of [`SD_SIZES`].
+    pub dsi_sd_size: usize,
+    pub dsi_sd_read_only: bool,
+    pub dsi_sd_folder_sync: bool,
+    pub dsi_sd_folder: Option<PathBuf>,
 }
+
+/// melonDS's SD card sizes, in bytes: 0 goes by the image or the folder.
+pub const SD_SIZES: [u64; 6] = [0, 256 << 20, 512 << 20, 1024 << 20, 2048 << 20, 4096 << 20];
 
 impl Default for SystemSettings {
     fn default() -> Self {
@@ -119,6 +130,12 @@ impl Default for SystemSettings {
             dsi_firmware: None,
             dsi_nand: None,
             dsi_dsp_hle: true,
+            dsi_sd: false,
+            dsi_sd_image: None,
+            dsi_sd_size: 0,
+            dsi_sd_read_only: false,
+            dsi_sd_folder_sync: false,
+            dsi_sd_folder: None,
         }
     }
 }
@@ -136,11 +153,18 @@ impl SystemSettings {
             arm7i_bios: path(&self.dsi_bios7),
             firmware: path(&self.dsi_firmware),
         });
-        melon_core_api::System::Dsi(melon_core_api::DsiSetup {
+        let sd_card = self.dsi_sd.then(|| melon_core_api::SdCard {
+            image: path(&self.dsi_sd_image),
+            size: SD_SIZES.get(self.dsi_sd_size).copied().unwrap_or(0),
+            read_only: self.dsi_sd_read_only,
+            folder: self.dsi_sd_folder.clone().filter(|_| self.dsi_sd_folder_sync),
+        });
+        melon_core_api::System::Dsi(Box::new(melon_core_api::DsiSetup {
             external,
             nand: self.dsi_nand.clone(),
+            sd_card,
             dsp_hle: self.dsi_dsp_hle,
-        })
+        }))
     }
 }
 
@@ -589,7 +613,10 @@ mod tests {
         system.dsi = true;
         system.dsi_bios9 = Some(PathBuf::from("bios9i.bin"));
         // The dumps only count once they are switched on; HLE is on by default.
-        assert_eq!(system.system(), System::Dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() }));
+        assert_eq!(
+            system.system(),
+            System::Dsi(Box::new(DsiSetup { dsp_hle: true, ..DsiSetup::default() }))
+        );
         system.dsi_external_bios = true;
         let System::Dsi(setup) = system.system() else { panic!("a DSi") };
         let dumps = setup.external.unwrap();

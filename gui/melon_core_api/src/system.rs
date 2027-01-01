@@ -10,6 +10,7 @@ use std::{
 use melon_core::{
     dsi::DSI_BIOS_SIZE,
     dsi_nand::{DsiFirmwareSystemSettings, DsiKey, NandImage, NandMount},
+    fat_storage::{FatStorage, FatStorageArgs, utc_fat_time},
     free_bios,
     nds::Nds as Core,
     spi_firmware::Firmware,
@@ -22,7 +23,7 @@ use crate::Error;
 pub enum System {
     #[default]
     Ds,
-    Dsi(DsiSetup),
+    Dsi(Box<DsiSetup>),
 }
 
 impl System {
@@ -45,6 +46,8 @@ pub struct DsiSetup {
     /// `DSi.NANDPath`. Its key is in the ARM7i BIOS, so it only opens with a
     /// dumped one.
     pub nand: Option<PathBuf>,
+    /// `DSi.SD`, when enabled.
+    pub sd_card: Option<SdCard>,
     /// `DSi.DSP.HLE`: stand-ins for the SDK's DSP microcodes, in place of the
     /// emulated DSP.
     pub dsp_hle: bool,
@@ -56,6 +59,19 @@ pub struct DsiDumps {
     pub arm9i_bios: PathBuf,
     pub arm7i_bios: PathBuf,
     pub firmware: PathBuf,
+}
+
+/// An SD card image, melonDS's `FATStorageArgs`.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct SdCard {
+    /// Made, and formatted, if it is not there.
+    pub image: PathBuf,
+    /// In bytes, or 0 to go by the image, or by the folder for a new one.
+    pub size: u64,
+    pub read_only: bool,
+    /// A directory whose files are copied in at boot and back out when the
+    /// console goes.
+    pub folder: Option<PathBuf>,
 }
 
 /// Where the ARM7i BIOS keeps the key of the NAND's encryption.
@@ -94,8 +110,25 @@ pub(crate) fn install_dsi(core: &mut Core, setup: &DsiSetup) -> Result<(), Error
         None => None,
     };
     core.sdmmc.set_nand(nand);
+    let sd_card = match &setup.sd_card {
+        Some(card) => Some(open_sd_card(card)?),
+        None => None,
+    };
+    core.sdmmc.set_sd_card(sd_card);
     core.set_dsp_hle(setup.dsp_hle);
     Ok(())
+}
+
+/// `EmuInstance::loadSDCard`.
+fn open_sd_card(card: &SdCard) -> Result<FatStorage, Error> {
+    FatStorage::new(FatStorageArgs {
+        filename: card.image.clone(),
+        size: card.size,
+        read_only: card.read_only,
+        source_dir: card.folder.clone(),
+        clock: utc_fat_time,
+    })
+    .map_err(|e| Error::System(format!("DSi SD card {}: {e}", card.image.display())))
 }
 
 /// `EmuInstance::loadNAND`, with the touch screen calibrated the way the

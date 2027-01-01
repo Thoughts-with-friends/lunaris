@@ -42,7 +42,7 @@ mod system;
 use bridge::Bridge;
 pub use clock::utc_now;
 pub use melon_core::spi_firmware::{DEFAULT_USERNAME, nickname_prefix};
-pub use system::{DsiDumps, DsiSetup, System};
+pub use system::{DsiDumps, DsiSetup, SdCard, System};
 
 /// Which back end this is.
 pub const BACKEND: &str = "melon_core";

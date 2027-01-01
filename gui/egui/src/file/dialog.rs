@@ -130,14 +130,20 @@ impl MelonEgui {
 
     /// Ask for one of the files a DSi starts from.
     pub fn ask_for_dsi_file(&mut self, file: crate::ui::panes::DsiFile) {
+        use crate::{file::picker::Request, ui::panes::DsiFile};
         let current = file.slot(&mut self.system).clone();
         let directory = current.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        self.ask(
-            DialogPurpose::DsiFile(file),
-            crate::file::picker::Request::open(self.i18n().s(K::PickDsiFile))
+        let title = self.i18n().s(K::PickDsiFile);
+        let request = match file {
+            DsiFile::SdFolder => Request::folder(title).directory(current),
+            // A new image is made where the user names it.
+            DsiFile::SdImage => Request::save(title)
                 .any_file(&self.i18n().s(K::AllFiles))
+                .file_name("dsisd.bin")
                 .directory(directory),
-        );
+            _ => Request::open(title).any_file(&self.i18n().s(K::AllFiles)).directory(directory),
+        };
+        self.ask(DialogPurpose::DsiFile(file), request);
     }
 
     /// Ask for a directory for one of the Path settings.

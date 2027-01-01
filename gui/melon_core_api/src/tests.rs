@@ -72,7 +72,7 @@ fn rejects_what_is_not_a_rom() {
 
 #[test]
 fn a_dsi_boots_the_cart_on_the_free_bios() {
-    let system = System::Dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() });
+    let system = System::Dsi(Box::new(DsiSetup { dsp_hle: true, ..DsiSetup::default() }));
     let Ok(mut nds) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
         panic!("a DSi needs no files");
     };
@@ -85,11 +85,27 @@ fn a_dsi_boots_the_cart_on_the_free_bios() {
 }
 
 #[test]
+fn a_dsi_makes_its_sd_card() {
+    let dir = std::env::temp_dir().join(format!("melon_core_api-sd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let image = dir.join("sd.bin");
+    let card = SdCard { image: image.clone(), size: 16 << 20, ..SdCard::default() };
+    let system = System::Dsi(Box::new(DsiSetup { sd_card: Some(card), ..DsiSetup::default() }));
+    let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(made.is_ok(), "{:?}", made.as_ref().err());
+    drop(made);
+    let len = std::fs::metadata(&image).map_or(0, |meta| meta.len());
+    let _ = std::fs::remove_dir_all(&dir);
+    // Formatted, though not grown to its size: only what is written is there.
+    assert!(len > 0);
+}
+
+#[test]
 fn a_dsi_reports_missing_dumps() {
     let missing = std::path::PathBuf::from("no such bios.bin");
     let dumps =
         DsiDumps { arm9i_bios: missing.clone(), arm7i_bios: missing.clone(), firmware: missing };
-    let system = System::Dsi(DsiSetup { external: Some(dumps), ..DsiSetup::default() });
+    let system = System::Dsi(Box::new(DsiSetup { external: Some(dumps), ..DsiSetup::default() }));
     let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
     assert!(matches!(made, Err(Error::System(_))));
 }
