@@ -60,7 +60,7 @@ pub struct Ahbm {
 
 impl Ahbm {
     pub(crate) fn new() -> Self {
-        Self { tk: TeakraPtr::null(), busy_flag: 0, channels: Default::default() }
+        Self { tk: TeakraPtr::unset(), busy_flag: 0, channels: Default::default() }
     }
 
     pub fn reset(&mut self) {

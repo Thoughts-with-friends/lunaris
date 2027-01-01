@@ -35,7 +35,7 @@ pub struct Btdmp {
 impl Btdmp {
     pub(crate) fn new(num: u32) -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             num,
             transmit_clock_config: 0,
             transmit_period: 4096,

@@ -57,7 +57,7 @@ pub struct Dma {
 impl Dma {
     pub(crate) fn new() -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             enable_channel: 0,
             active_channel: 0,
             channels: [Channel::default(); 8],

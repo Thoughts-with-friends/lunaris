@@ -20,7 +20,7 @@ pub struct Icu {
 impl Icu {
     pub(crate) const fn new() -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             vector_low: [0; 16],
             vector_high: [0; 16],
             vector_context_switch: [0; 16],

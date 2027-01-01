@@ -442,7 +442,7 @@ impl Nds {
     /// `DSi::SetupDirectBoot`, in place of `NDS::SetupDirectBoot`.
     pub(crate) fn dsi_setup_direct_boot(&mut self) {
         // melonDS reads the cart in the slot while changing the rest.
-        let this = NdsPtr(self);
+        let this = NdsPtr::new(self);
         let Some(cart) = this.nds_cart_slot.cart() else { return };
         let common = cart.common();
         let (header, rom, cart_id) = (&common.header, &common.rom, common.chip_id);

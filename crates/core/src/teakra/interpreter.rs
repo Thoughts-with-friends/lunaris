@@ -64,7 +64,7 @@ pub struct Interpreter {
 impl Interpreter {
     pub(crate) fn new() -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             regs: RegisterState::default(),
             interrupt_pending: [false; 3],
             vinterrupt_pending: false,

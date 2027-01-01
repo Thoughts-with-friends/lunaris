@@ -101,7 +101,7 @@ pub struct MemoryInterface {
 
 impl MemoryInterface {
     pub(crate) const fn new() -> Self {
-        Self { tk: TeakraPtr::null() }
+        Self { tk: TeakraPtr::unset() }
     }
 
     #[must_use]

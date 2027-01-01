@@ -12,6 +12,7 @@
 use std::{
     marker::PhantomPinned,
     ops::{Deref, DerefMut},
+    ptr::NonNull,
 };
 
 use crate::{
@@ -209,9 +210,28 @@ pub struct Timer {
 /// A component's way back to the console that owns it.
 ///
 /// `Nds` is boxed and never moves, and drops its components with itself, so
-/// the pointer is valid while any component is.
+/// the pointer is valid while any component is. It cannot be null.
+///
+/// There is no lifetime (`PhantomData<&'a mut Nds>`): the pointer leads to
+/// the struct that holds it, a borrow of itself that no lifetime can name.
+/// What keeps it valid is that [`Nds::new`] only hands out the box. Nor does
+/// it own the `Nds`, so no `PhantomData<Nds>` for the drop check either.
 #[derive(Clone, Copy)]
-pub struct NdsPtr(pub(crate) *mut Nds);
+pub struct NdsPtr(pub(crate) NonNull<Nds>);
+
+impl NdsPtr {
+    /// The console `nds`.
+    #[inline(always)]
+    pub(crate) fn new(nds: &mut Nds) -> Self {
+        Self(NonNull::from(nds))
+    }
+
+    /// A pointer to no console, for tests of a part that never reaches it.
+    #[cfg(test)]
+    pub(crate) const fn dangling() -> Self {
+        Self(NonNull::dangling())
+    }
+}
 
 /// `ARMJIT_Memory::memregion_*`, for the writes that check for code.
 pub(crate) const JIT_MAIN_RAM: u32 = 4;
@@ -224,14 +244,16 @@ impl Deref for NdsPtr {
     type Target = Nds;
     #[inline(always)]
     fn deref(&self) -> &Nds {
-        unsafe { &*self.0 }
+        // SAFETY: see the type; the box outlives every component.
+        unsafe { self.0.as_ref() }
     }
 }
 
 impl DerefMut for NdsPtr {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Nds {
-        unsafe { &mut *self.0 }
+        // SAFETY: as for `deref`.
+        unsafe { self.0.as_mut() }
     }
 }
 
@@ -411,7 +433,7 @@ impl Nds {
         let mut place = Box::<Self>::new_uninit();
         // The components only store this; nothing reads through it until the
         // box is filled.
-        let ptr = NdsPtr(place.as_mut_ptr());
+        let ptr = NdsPtr(NonNull::from(&mut *place).cast());
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         let jit_memory = crate::armjit_memory::ArmJitMemory::new(ptr);
         // `JIT.Memory.GetMainRAM()` and so on: the RAM lives in the JIT's block
@@ -565,8 +587,8 @@ impl Nds {
 
     /// What the components have.
     #[cfg(test)]
-    pub(crate) const fn test_ptr(&mut self) -> NdsPtr {
-        NdsPtr(self)
+    pub(crate) fn test_ptr(&mut self) -> NdsPtr {
+        NdsPtr::new(self)
     }
 
     #[cfg(test)]
@@ -1132,7 +1154,7 @@ impl Nds {
     /// a cartridge; call it after [`Self::reset`].
     pub fn setup_direct_boot(&mut self, rom_name: &str) {
         // melonDS reads the cart in the slot while changing the rest.
-        let this = NdsPtr(self);
+        let this = NdsPtr::new(self);
         let Some(cart) = this.nds_cart_slot.cart() else { return };
         if self.console_type == 1 {
             self.dsi_setup_direct_boot();
@@ -2376,7 +2398,7 @@ impl Nds {
             // If we want to turn the JIT on...
             (Some(args), Some(jit)) => jit.set_jit_args(args),
             (Some(args), None) => {
-                let nds = NdsPtr(self);
+                let nds = NdsPtr::new(self);
                 self.jit = Some(crate::armjit::ArmJit::new(nds, args));
             }
             // Else if we want to turn the JIT off, and it wasn't already off...

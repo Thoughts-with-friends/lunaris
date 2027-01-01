@@ -24,7 +24,10 @@ pub mod processor;
 pub mod register;
 pub mod timer;
 
-use std::ops::{Deref, DerefMut};
+use std::{
+    ops::{Deref, DerefMut},
+    ptr::NonNull,
+};
 
 use self::{
     ahbm::Ahbm,
@@ -46,28 +49,48 @@ pub const ID: u32 = 0x7EAC_0000;
 ///
 /// `Teakra` is boxed and never moves, and drops its components with itself,
 /// so the pointer is valid while any component is.
+///
+/// `None` until [`Teakra::new`] has placed the component; following it then
+/// panics rather than reading through a bad pointer. No lifetime, for the
+/// reason [`NdsPtr`] has none.
 #[derive(Clone, Copy)]
-pub struct TeakraPtr(*mut Teakra);
+pub struct TeakraPtr(Option<NonNull<Teakra>>);
 
 impl TeakraPtr {
     /// A pointer for a component not yet placed in its `Teakra`.
-    pub(crate) const fn null() -> Self {
-        Self(std::ptr::null_mut())
+    pub(crate) const fn unset() -> Self {
+        Self(None)
     }
+
+    #[inline(always)]
+    fn get(self) -> NonNull<Teakra> {
+        match self.0 {
+            Some(tk) => tk,
+            None => unplaced(),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn unplaced() -> ! {
+    panic!("a Teakra part was used before it was placed in its Teakra");
 }
 
 impl Deref for TeakraPtr {
     type Target = Teakra;
     #[inline(always)]
     fn deref(&self) -> &Teakra {
-        unsafe { &*self.0 }
+        // SAFETY: see the type.
+        unsafe { self.get().as_ref() }
     }
 }
 
 impl DerefMut for TeakraPtr {
     #[inline(always)]
     fn deref_mut(&mut self) -> &mut Teakra {
-        unsafe { &mut *self.0 }
+        // SAFETY: see the type.
+        unsafe { self.get().as_mut() }
     }
 }
 
@@ -107,7 +130,7 @@ impl Teakra {
             memory_interface: MemoryInterface::new(),
             processor: Processor::new(),
         });
-        let ptr = TeakraPtr(&raw mut *tk);
+        let ptr = TeakraPtr(Some(NonNull::from(&mut *tk)));
         tk.icu.tk = ptr;
         tk.apbp_from_cpu.tk = ptr;
         tk.apbp_from_dsp.tk = ptr;
@@ -314,7 +337,7 @@ mod tests {
 
     #[test]
     fn the_cpu_side_of_the_mailboxes() {
-        let mut tk = Teakra::new(NdsPtr(std::ptr::null_mut()));
+        let mut tk = Teakra::new(NdsPtr::dangling());
         tk.reset();
         assert!(tk.send_data_is_empty(1));
         tk.send_data(1, 0xBEEF);

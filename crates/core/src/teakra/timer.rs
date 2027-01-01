@@ -32,7 +32,7 @@ pub struct Timer {
 impl Timer {
     pub(crate) const fn new(num: u32) -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             num,
             update_mmio: 0,
             pause: 0,

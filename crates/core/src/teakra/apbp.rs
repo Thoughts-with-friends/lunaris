@@ -50,7 +50,7 @@ pub struct Apbp {
 impl Apbp {
     pub(crate) fn new(num: u32) -> Self {
         Self {
-            tk: TeakraPtr::null(),
+            tk: TeakraPtr::unset(),
             num,
             data_channels: Default::default(),
             semaphore: 0,
