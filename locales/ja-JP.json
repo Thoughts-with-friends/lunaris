@@ -441,6 +441,8 @@
   "battery_level": "バッテリー残量",
   "battery_okay": "十分",
   "battery_low": "少ない",
+  "battery_charging": "充電中",
+  "dsi_battery_explained": "DSi の電源管理チップが報告する値です。ほぼ空にすると、実機の DSi と同じように警告が出ます。",
   "battery_explained": "電源管理チップが報告する値です。「少ない」にすると、ソフトのバッテリー残量警告が反応します。",
   "nothing_stopped": "このセッションでは何も停止していません。",
   "copy": "コピー",

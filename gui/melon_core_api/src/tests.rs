@@ -85,6 +85,20 @@ fn a_dsi_boots_the_cart_on_the_free_bios() {
 }
 
 #[test]
+fn only_a_dsi_has_its_battery() {
+    let (mut ds, _) = console(0);
+    assert_eq!(ds.dsi_battery(), None);
+    let system = System::Dsi(Box::default());
+    let Ok(mut dsi) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
+        panic!("a DSi needs no files");
+    };
+    dsi.boot();
+    let half = DsiBattery { level: DSI_BATTERY_LEVELS[2], charging: true };
+    dsi.set_dsi_battery(half);
+    assert_eq!(dsi.dsi_battery(), Some(half));
+}
+
+#[test]
 fn a_dsi_makes_its_sd_card() {
     let dir = std::env::temp_dir().join(format!("melon_core_api-sd-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));

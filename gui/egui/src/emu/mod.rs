@@ -28,6 +28,32 @@ pub use cart::{CartInfo, StopReason};
 pub use clock::{Clock, FRAME_RATE, use_deterministic_rtc, utc_clock};
 pub(crate) use clock::{FIXED_RTC, deterministic_rtc};
 pub use console::{Emu, has_picture};
+
+/// What the Power management dialog shows: the core's answer each frame.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Power {
+    pub lid_closed: bool,
+    /// The DS power chip's "battery okay".
+    pub battery_okay: bool,
+    /// `None` on a DS.
+    pub dsi_battery: Option<melon_core_api::DsiBattery>,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self { lid_closed: false, battery_okay: true, dsi_battery: None }
+    }
+}
+
+impl Power {
+    pub fn of(nds: &mut Nds) -> Self {
+        Self {
+            lid_closed: nds.lid_closed(),
+            battery_okay: nds.battery_okay(),
+            dsi_battery: nds.dsi_battery(),
+        }
+    }
+}
 pub(crate) use melon_core_api::utc_now;
 
 #[cfg(test)]

@@ -107,6 +107,17 @@ pub struct Cheat {
     pub enabled: bool,
 }
 
+/// The DSi's battery, as its power chip (BPTWL) reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DsiBattery {
+    /// 0 to 15; melonDS's dialog offers [`DSI_BATTERY_LEVELS`].
+    pub level: u8,
+    pub charging: bool,
+}
+
+/// `DSi_BPTWL`'s almost empty, low, half, three quarters and full.
+pub const DSI_BATTERY_LEVELS: [u8; 5] = [0x1, 0x3, 0x7, 0xB, 0xF];
+
 /// Rasteriser choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Renderer {
@@ -423,6 +434,27 @@ impl Nds {
 
     pub const fn battery_okay(&mut self) -> bool {
         self.core.spi.power_man.battery_level_okay()
+    }
+
+    /// The DSi's battery; `None` on a DS.
+    pub const fn dsi_battery(&mut self) -> Option<DsiBattery> {
+        if !self.is_dsi() {
+            return None;
+        }
+        let bptwl = &self.core.i2c.bptwl;
+        Some(DsiBattery { level: bptwl.battery_level(), charging: bptwl.battery_charging() })
+    }
+
+    /// Sets the DSi's battery, as melonDS's Power management dialog does; a
+    /// level at or below "almost empty" raises the chip's interrupt, so it is
+    /// only written when it changes. Nothing on a DS.
+    pub fn set_dsi_battery(&mut self, battery: DsiBattery) {
+        let Some(now) = self.dsi_battery() else { return };
+        let bptwl = &mut self.core.i2c.bptwl;
+        if now.level != battery.level {
+            bptwl.set_battery_level(battery.level);
+        }
+        bptwl.set_battery_charging(battery.charging);
     }
 
     /// Sets the RTC to this date/time; it keeps running from there.

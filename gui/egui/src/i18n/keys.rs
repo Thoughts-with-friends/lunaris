@@ -648,6 +648,9 @@ i18n_keys! {
     BatteryLevel => "Battery level",
     BatteryOkay => "Okay",
     BatteryLow => "Low",
+    BatteryCharging => "Charging",
+    DsiBatteryExplained =>
+        "What the DSi's power chip reports. Almost empty warns the way a real DSi does.",
     BatteryExplained =>
         "What SPI's power-management chip reports; \"Low\" is what a cart's low-battery \
         warning reads.",

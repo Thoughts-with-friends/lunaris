@@ -110,6 +110,7 @@ pub(crate) fn perform_commands(
             Command::SetClock(clock) => emu.set_clock(clock),
             Command::SetLid(closed) => emu.nds.set_lid_closed(closed),
             Command::SetBattery(okay) => emu.nds.set_battery_okay(okay),
+            Command::SetDsiBattery(battery) => emu.nds.set_dsi_battery(battery),
             Command::Tune(tuning) => {
                 emu.tune(tuning);
             }

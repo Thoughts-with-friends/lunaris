@@ -261,7 +261,7 @@ fn after_frames(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     // Drained even without a stream: the core buffers its output until read,
     // so leaving it would be a backlog that only grows.
     let samples = emu.drain_audio(AUDIO_DRAIN_PAIRS);
-    let power = (emu.nds.lid_closed(), emu.nds.battery_okay());
+    let power = crate::emu::Power::of(&mut emu.nds);
     match stream {
         Some(stream) if !samples.is_empty() => stream.send_audio(&samples),
         Some(_) => {}

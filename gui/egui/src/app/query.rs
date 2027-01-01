@@ -108,11 +108,11 @@ impl MelonEgui {
 
     /// `(lid closed, battery okay)` read from the core, or `None` without a
     /// cart. Read rather than mirrored, so a cart's own changes show.
-    pub fn power_state(&mut self) -> Option<(bool, bool)> {
+    pub fn power_state(&mut self) -> Option<crate::emu::Power> {
         if self.drives_guest() {
             return self.current_guest().map(crate::guest::Guest::power);
         }
-        self.with_emu(|emu| (emu.nds.lid_closed(), emu.nds.battery_okay()))
+        self.with_emu(|emu| crate::emu::Power::of(&mut emu.nds))
     }
 
     pub fn set_lid_closed(&mut self, closed: bool) {
@@ -128,6 +128,14 @@ impl MelonEgui {
                 .command_guest(self.active_instance, crate::guest::Command::SetBattery(okay));
         }
         self.with_emu(|emu| emu.nds.set_battery_okay(okay));
+    }
+
+    pub fn set_dsi_battery(&mut self, battery: melon_core_api::DsiBattery) {
+        if self.drives_guest() {
+            let command = crate::guest::Command::SetDsiBattery(battery);
+            return self.command_guest(self.active_instance, command);
+        }
+        self.with_emu(|emu| emu.nds.set_dsi_battery(battery));
     }
 
     /// The ROM info pane's rows: what each is called, and its value.

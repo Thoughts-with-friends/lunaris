@@ -60,6 +60,8 @@ pub enum Command {
     SetLid(bool),
     /// Say the battery is fine (`true`) or low.
     SetBattery(bool),
+    /// Set the DSi's battery level and whether it charges.
+    SetDsiBattery(melon_core_api::DsiBattery),
     /// The CPU and renderer settings its window's Emu and Video settings ask
     /// for. The renderer is always software: the OpenGL context is the UI
     /// thread's.

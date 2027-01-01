@@ -112,9 +112,9 @@ impl Guest {
         self.output.lock().is_ok_and(|out| out.finished)
     }
 
-    /// `(lid closed, battery okay)`, as of the last frame.
-    pub fn power(&self) -> (bool, bool) {
-        self.output.lock().map_or((false, true), |out| out.power)
+    /// The lid and the battery, as of the last frame.
+    pub fn power(&self) -> crate::emu::Power {
+        self.output.lock().map_or_else(|_| crate::emu::Power::default(), |out| out.power)
     }
 
     /// The running cart, once it has booted.
@@ -174,9 +174,9 @@ pub(crate) struct Output {
     pub(crate) note: Option<Note>,
     /// Set once the console has stopped for good.
     pub(crate) finished: bool,
-    /// `(lid closed, battery okay)` as the core last said, for the Power
+    /// The lid and the battery as the core last said, for the Power
     /// management dialog.
-    pub(crate) power: (bool, bool),
+    pub(crate) power: crate::emu::Power,
     /// The running cart, for the ROM info and Properties dialogs.
     pub(crate) cart: Option<CartStatus>,
     /// Sound not yet played, interleaved stereo at the SPU's rate. The UI
