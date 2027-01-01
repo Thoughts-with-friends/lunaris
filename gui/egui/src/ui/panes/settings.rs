@@ -18,9 +18,9 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     section(ui, &title, |ui| emulation_speed(app, ui));
 
     let tr = app.translations.get(&app.language);
+    let mut asked = None;
     section(ui, tr.t(K::ConsoleSection), |ui| {
-        ui.label(tr.t(K::ConsoleKind));
-        ui.label(tr.t(K::NoOtherBootMode));
+        asked = console_type(ui, tr, &mut app.system);
         crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
             .on_hover_text(tr.t(K::MicWhiteNoiseHint));
         if melon_core_api::JIT_AVAILABLE {
@@ -33,6 +33,104 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
             });
         }
     });
+    if let Some(file) = asked {
+        app.ask_for_dsi_file(file);
+    }
+}
+
+/// One of the files a DSi starts from, as a file dialog was opened for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DsiFile {
+    Bios9,
+    Bios7,
+    Firmware,
+    Nand,
+}
+
+impl DsiFile {
+    /// Where the setting keeps it.
+    pub const fn slot(
+        self,
+        system: &mut config::SystemSettings,
+    ) -> &mut Option<std::path::PathBuf> {
+        match self {
+            Self::Bios9 => &mut system.dsi_bios9,
+            Self::Bios7 => &mut system.dsi_bios7,
+            Self::Firmware => &mut system.dsi_firmware,
+            Self::Nand => &mut system.dsi_nand,
+        }
+    }
+
+    const fn label(self) -> K {
+        match self {
+            Self::Bios9 => K::DsiBios9,
+            Self::Bios7 => K::DsiBios7,
+            Self::Firmware => K::DsiFirmware,
+            Self::Nand => K::DsiNand,
+        }
+    }
+}
+
+/// melonDS's console type and its DSi settings; returns the file whose
+/// dialog was asked for.
+fn console_type(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+) -> Option<DsiFile> {
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        ui.label(tr.t(K::ConsoleType));
+        ui.radio_value(&mut system.dsi, false, tr.t(K::ConsoleDs));
+        ui.radio_value(&mut system.dsi, true, tr.t(K::ConsoleDsi));
+    });
+    ui.small(tr.t(K::ConsoleNextBoot));
+    if !system.dsi {
+        return None;
+    }
+    ui.indent("dsi-options", |ui| {
+        ui.checkbox(&mut system.dsi_dsp_hle, tr.t(K::DsiDspHle))
+            .on_hover_text(tr.t(K::DsiDspHleHint));
+        ui.checkbox(&mut system.dsi_external_bios, tr.t(K::DsiExternalBios))
+            .on_hover_text(tr.t(K::DsiExternalBiosHint));
+        let mut files = vec![DsiFile::Nand];
+        if system.dsi_external_bios {
+            files.splice(0..0, [DsiFile::Bios9, DsiFile::Bios7, DsiFile::Firmware]);
+        }
+        egui::Grid::new("dsi-files").num_columns(3).spacing([8.0, 4.0]).show(ui, |ui| {
+            for file in files {
+                let label = ui.label(tr.t(file.label()));
+                if file == DsiFile::Nand {
+                    label.on_hover_text(tr.t(K::DsiNandHint));
+                }
+                let slot = file.slot(system);
+                let shown = slot.as_ref().map_or_else(
+                    || tr.s(K::DsiFileUnset),
+                    |path| {
+                        path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+                    },
+                );
+                let text = egui::RichText::new(shown).monospace();
+                let name = ui.add(egui::Label::new(text).truncate());
+                if let Some(path) = slot.as_ref() {
+                    name.on_hover_text(path.display().to_string());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(tr.t(K::DsiChooseFile)).clicked() {
+                        asked = Some(file);
+                    }
+                    if ui
+                        .add_enabled(slot.is_some(), egui::Button::new(tr.t(K::PathReset)))
+                        .clicked()
+                    {
+                        *slot = None;
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+    asked
 }
 
 /// The Emu settings pane's speed control.

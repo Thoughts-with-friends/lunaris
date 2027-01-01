@@ -73,6 +73,8 @@ pub struct Cart {
     pub save_dir: PathBuf,
     pub state_dir: PathBuf,
     pub username: String,
+    /// The console it boots on.
+    pub system: melon_core_api::System,
     pub cheats_enabled: bool,
     /// Which instance it is: names its cheat directory and its console number
     /// on the airwaves (`instance - 1`; the first console is 0).
@@ -88,6 +90,7 @@ impl Cart {
             self.instance.saturating_sub(1),
             mp,
             &self.username,
+            &self.system,
         )?;
         if self.cheats_enabled {
             run_loop::load_cheats(&mut emu, &self.rom, self.instance);
@@ -98,6 +101,8 @@ impl Cart {
 
 #[cfg(test)]
 mod tests {
+    use melon_core_api::System;
+
     use super::*;
 
     #[test]
@@ -115,7 +120,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let air = crate::mp::Airwaves::new();
         let mut host =
-            Emu::boot_mp(&first, Some(&host_dir), None, 0, air.client(0), "First").unwrap();
+            Emu::boot_mp(&first, Some(&host_dir), None, 0, air.client(0), "First", &System::Ds)
+                .unwrap();
         let original = vec![0x31; host.nds.save_memory().len()];
         host.import_save(&original).unwrap();
         let cart = Cart {
@@ -123,6 +129,7 @@ mod tests {
             save_dir: dir.clone(),
             state_dir: dir.clone(),
             username: "Second".to_owned(),
+            system: System::Ds,
             cheats_enabled: false,
             instance: 2,
         };
@@ -135,7 +142,7 @@ mod tests {
         let data = vec![0x42; probe.nds.save_memory().len()];
         probe.import_save(&data).unwrap();
         drop(probe);
-        guest.send(Command::OpenRom(Cart { rom: second.clone(), ..cart }));
+        guest.send(Command::OpenRom(Box::new(Cart { rom: second.clone(), ..cart })));
         guest.send(Command::ExportSave(after.clone()));
         let deadline = Instant::now() + Duration::from_secs(20);
         while !after.is_file() {

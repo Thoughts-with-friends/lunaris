@@ -186,6 +186,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
             save_dir: dir.clone(),
             state_dir: dir.clone(),
             username: "Test".into(),
+            system: melon_core_api::System::Ds,
             cheats_enabled: false,
             instance: 2,
         },
@@ -235,6 +236,7 @@ fn streamed_guest(rom: &Path, key: [u8; 32]) {
                         save_dir: second_dir.clone(),
                         state_dir: second_dir.clone(),
                         username: "Guest".into(),
+                        system: melon_core_api::System::Ds,
                         cheats_enabled: false,
                         instance: 2,
                     });

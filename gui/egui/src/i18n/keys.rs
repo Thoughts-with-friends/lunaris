@@ -455,8 +455,28 @@ i18n_keys! {
         "Only takes effect at 1.00x: any other speed deliberately outruns the sound card, so \
         pacing against it would cancel the speed setting out.",
     AudioSyncHint => "Pace emulation against the sound card instead of the clock.",
-    ConsoleKind => "Console: DS, direct boot, FreeBIOS + generated firmware.",
-    NoOtherBootMode => "There is no other boot mode yet, so there is nothing else to pick.",
+    ConsoleType => "Console:",
+    ConsoleDs => "DS",
+    ConsoleDsi => "DSi",
+    ConsoleNextBoot => "Takes effect when the next cart boots; carts always boot directly.",
+    DsiDspHle => "DSP HLE",
+    DsiDspHleHint =>
+        "Stands in for the SDK's DSP microcodes (AAC, G.711, graphics) instead of emulating \
+        the DSP, as melonDS's option does: much faster. AAC sound is silent in this build.",
+    DsiExternalBios => "Use dumped DSi BIOS and firmware",
+    DsiExternalBiosHint =>
+        "Off, the DSi runs on the free TWL BIOS and generated firmware, which boot carts \
+        directly but cannot open a NAND.",
+    DsiBios9 => "ARM9i BIOS",
+    DsiBios7 => "ARM7i BIOS",
+    DsiFirmware => "DSi firmware",
+    DsiNand => "DSi NAND",
+    DsiNandHint =>
+        "Optional. Its key is in the dumped ARM7i BIOS. Without a NAND, what a cart reads \
+        from it (DSiWare, system settings) is missing.",
+    DsiFileUnset => "(not set)",
+    DsiChooseFile => "Choose...",
+    PickDsiFile => "Choose a DSi file",
     MicWhiteNoise => "Microphone: white noise",
     MicWhiteNoiseHint => "The only mic input this build has; carts wanting a breath hear static.",
     EnableJit => "JIT recompiler",

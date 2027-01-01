@@ -34,7 +34,7 @@ impl Tuning {
 pub enum Command {
     /// Reboot the cart, as `Emulation ▸ Reset` does.
     Reset(String),
-    OpenRom(Cart),
+    OpenRom(Box<Cart>),
     /// Advance exactly one frame while paused.
     FrameStep,
     /// Write a savestate: a numbered slot, or an explicit path.

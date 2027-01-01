@@ -28,6 +28,7 @@ impl MelonEgui {
             0,
             self.airwaves.client(0),
             &self.username,
+            &self.system.system(),
         );
         match booted {
             Ok(emu) => {

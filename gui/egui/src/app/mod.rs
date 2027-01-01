@@ -160,6 +160,8 @@ pub enum DialogPurpose {
     GuestLoadState(u32),
     /// A directory for one of the Path settings.
     Directory(u32, crate::ui::panes::PathSetting),
+    /// One of the files a DSi starts from.
+    DsiFile(crate::ui::panes::DsiFile),
 }
 
 /// The DS video frame rate. See [`crate::emu::FRAME_RATE`].
@@ -275,6 +277,8 @@ pub struct MelonEgui {
     pub(crate) applied_jit: Option<(bool, bool)>,
     /// melonDS's "JIT ▸ Fast memory".
     pub jit_fast_memory: bool,
+    /// Which console the next cart boots on.
+    pub system: crate::file::settings::SystemSettings,
     /// The Cheat codes dialog's right-hand editor, kept here so the pane itself
     /// stays a function of the app rather than owning state of its own.
     pub cheat_editor: CheatEditor,

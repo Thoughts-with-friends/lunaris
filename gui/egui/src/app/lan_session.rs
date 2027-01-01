@@ -208,6 +208,7 @@ impl MelonEgui {
                 self.state_dir.as_ref(),
                 link,
                 &self.username,
+                &self.system.system(),
             )
             .map(|emu| (emu, session))
         });

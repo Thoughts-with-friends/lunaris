@@ -15,7 +15,7 @@
 
 use std::path::Path;
 
-use melon_core_api::{SCREEN_HEIGHT, SCREEN_WIDTH};
+use melon_core_api::{SCREEN_HEIGHT, SCREEN_WIDTH, System};
 
 use crate::{
     emu::{Emu, has_picture},
@@ -199,14 +199,14 @@ fn check_render_settings(emu: &mut Emu) -> bool {
 /// consoles run together without disturbing each other.
 fn check_two_instances(rom: &Path) -> bool {
     let air = Airwaves::new();
-    let mut host = match Emu::boot_mp(rom, None, None, 0, air.client(0), "") {
+    let mut host = match Emu::boot_mp(rom, None, None, 0, air.client(0), "", &System::Ds) {
         Ok(emu) => emu,
         Err(e) => {
             log::error!("selftest: cannot boot console 0: {e}");
             return false;
         }
     };
-    let mut guest = match Emu::boot_mp(rom, None, None, 1, air.client(1), "") {
+    let mut guest = match Emu::boot_mp(rom, None, None, 1, air.client(1), "", &System::Ds) {
         Ok(emu) => emu,
         Err(e) => {
             log::error!("selftest: cannot boot console 1: {e}");

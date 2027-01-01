@@ -605,13 +605,15 @@ mod tests {
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
         let air = crate::mp::Airwaves::new();
-        let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One").unwrap();
+        const DS: melon_core_api::System = melon_core_api::System::Ds;
+        let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One", &DS).unwrap();
         let console = Console::spawn(emu, None);
         let cart = crate::guest::Cart {
             rom,
             save_dir: two.clone(),
             state_dir: two,
             username: "Two".to_owned(),
+            system: DS,
             cheats_enabled: false,
             instance: 2,
         };

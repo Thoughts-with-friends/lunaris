@@ -16,7 +16,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use melon_core_api::Nds;
+use melon_core_api::{Nds, System};
 
 mod bridge;
 mod cart;

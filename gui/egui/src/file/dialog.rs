@@ -97,6 +97,10 @@ impl MelonEgui {
             DialogPurpose::GuestLoadState(instance) => {
                 self.command_guest(instance, crate::guest::Command::LoadState(None, Some(path)));
             }
+            DialogPurpose::DsiFile(file) => {
+                *file.slot(&mut self.system) = Some(path);
+                self.persist();
+            }
             DialogPurpose::Directory(1, setting) => {
                 setting.set(self, path);
                 self.persist();
@@ -122,6 +126,18 @@ impl MelonEgui {
             "states" => self.state_dir.clone(),
             _ => Some(crate::file::settings::instance_data_dir(self.active_instance, kind)),
         }
+    }
+
+    /// Ask for one of the files a DSi starts from.
+    pub fn ask_for_dsi_file(&mut self, file: crate::ui::panes::DsiFile) {
+        let current = file.slot(&mut self.system).clone();
+        let directory = current.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        self.ask(
+            DialogPurpose::DsiFile(file),
+            crate::file::picker::Request::open(self.i18n().s(K::PickDsiFile))
+                .any_file(&self.i18n().s(K::AllFiles))
+                .directory(directory),
+        );
     }
 
     /// Ask for a directory for one of the Path settings.

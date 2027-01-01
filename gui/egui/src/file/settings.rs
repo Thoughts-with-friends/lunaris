@@ -43,6 +43,8 @@ pub struct Settings {
     pub jit: bool,
     /// melonDS's "JIT ▸ Fast memory"; only acted on with the JIT on.
     pub jit_fast_memory: bool,
+    /// Which console the next cart boots on, and what a DSi starts from.
+    pub system: SystemSettings,
     /// Output volume, 0.0 to 1.0.
     pub volume: f32,
     /// Where savestates go. Empty means "beside the ROM", melonDS's default.
@@ -89,6 +91,59 @@ pub struct Settings {
     pub window: crate::app::WindowConfig,
 }
 
+/// melonDS's `Emu.ConsoleType` and `DSi.*` settings.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SystemSettings {
+    /// A DSi rather than a DS.
+    pub dsi: bool,
+    /// `DSi.ExternalBIOSEnable`: the three dumps below in place of the free
+    /// BIOS and the generated firmware.
+    pub dsi_external_bios: bool,
+    pub dsi_bios9: Option<PathBuf>,
+    pub dsi_bios7: Option<PathBuf>,
+    pub dsi_firmware: Option<PathBuf>,
+    /// `DSi.NANDPath`; without one the cart boots directly.
+    pub dsi_nand: Option<PathBuf>,
+    /// `DSi.DSP.HLE`, on by default as in melonDS.
+    pub dsi_dsp_hle: bool,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            dsi: false,
+            dsi_external_bios: false,
+            dsi_bios9: None,
+            dsi_bios7: None,
+            dsi_firmware: None,
+            dsi_nand: None,
+            dsi_dsp_hle: true,
+        }
+    }
+}
+
+impl SystemSettings {
+    /// The console these settings make. A dump left unset is read from an
+    /// empty path, so the boot reports it as missing.
+    pub fn system(&self) -> melon_core_api::System {
+        if !self.dsi {
+            return melon_core_api::System::Ds;
+        }
+        let path = |path: &Option<PathBuf>| path.clone().unwrap_or_default();
+        let external = self.dsi_external_bios.then(|| melon_core_api::DsiDumps {
+            arm9i_bios: path(&self.dsi_bios9),
+            arm7i_bios: path(&self.dsi_bios7),
+            firmware: path(&self.dsi_firmware),
+        });
+        melon_core_api::System::Dsi(melon_core_api::DsiSetup {
+            external,
+            nand: self.dsi_nand.clone(),
+            dsp_hle: self.dsi_dsp_hle,
+        })
+    }
+}
+
 /// Where an instance's sound goes.
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +180,7 @@ impl Default for Settings {
             cheats_enabled: false,
             jit: false,
             jit_fast_memory: true,
+            system: SystemSettings::default(),
             volume: 0.2,
             state_dir: None,
             save_dir: None,
@@ -407,7 +463,7 @@ fn settings_path(instance: u32) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Pane, RECENT_LIMIT, Settings, app_root_for};
+    use super::{Pane, RECENT_LIMIT, Settings, SystemSettings, app_root_for};
 
     #[test]
     fn startup_restores_tools_but_closes_settings() {
@@ -523,5 +579,21 @@ mod tests {
         // Everything absent keeps its default.
         assert!(settings.dark_theme);
         assert!(settings.recents.is_empty());
+    }
+
+    #[test]
+    fn the_console_follows_the_dsi_settings() {
+        use melon_core_api::{DsiSetup, System};
+        let mut system = SystemSettings::default();
+        assert_eq!(system.system(), System::Ds);
+        system.dsi = true;
+        system.dsi_bios9 = Some(PathBuf::from("bios9i.bin"));
+        // The dumps only count once they are switched on; HLE is on by default.
+        assert_eq!(system.system(), System::Dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() }));
+        system.dsi_external_bios = true;
+        let System::Dsi(setup) = system.system() else { panic!("a DSi") };
+        let dumps = setup.external.unwrap();
+        assert_eq!(dumps.arm9i_bios, Path::new("bios9i.bin"));
+        assert_eq!(dumps.arm7i_bios, Path::new(""), "unset, so the boot says it is missing");
     }
 }
