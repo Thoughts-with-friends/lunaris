@@ -299,19 +299,23 @@ fn test_roms() -> Vec<(String, std::path::PathBuf)> {
 fn real_roms_run_under_the_jit() {
     const FRAMES: u32 = 900;
     for (key, path) in test_roms() {
-        let rom = std::fs::read(&path).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let Ok(rom) = std::fs::read(&path) else {
+            println!("{key}: skipped, not on this machine");
+            continue;
+        };
         if Nds::new(&rom, None, 0, Box::new(Log::default())).is_err() {
             println!("{key}: skipped, the core refuses it as melonDS does");
             continue;
         }
         let mut frames = Vec::new();
-        for jit in [false, true] {
+        // The interpreter, the JIT without fast memory, and with it.
+        for (jit, fast_memory) in [(false, false), (true, false), (true, true)] {
             let log = Log::default();
             let Ok(mut nds) = Nds::new(&rom, None, 0, Box::new(log)) else {
                 panic!("{key}: not a ROM");
             };
             nds.boot();
-            assert_eq!(nds.set_jit(jit), jit);
+            assert_eq!(nds.set_jit_with(jit, fast_memory), jit);
             let start = std::time::Instant::now();
             let mut last = Vec::new();
             for _ in 0..FRAMES {
@@ -322,7 +326,7 @@ fn real_roms_run_under_the_jit() {
             }
             let elapsed = start.elapsed();
             println!(
-                "{key}: jit {jit}: {:.2} ms/frame",
+                "{key}: jit {jit}, fast memory {fast_memory}: {:.2} ms/frame",
                 elapsed.as_secs_f64() * 1000.0 / f64::from(FRAMES)
             );
             assert!(
@@ -331,7 +335,10 @@ fn real_roms_run_under_the_jit() {
             );
             frames.push(last);
         }
-        let differing = frames[0].iter().zip(&frames[1]).filter(|(a, b)| a != b).count();
-        println!("{key}: last frame: {differing} pixels differ");
+        let differing = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        println!("{key}: last frame: {} pixels differ", differing(&frames[0], &frames[1]));
+        // Fast memory changes how loads and stores are compiled, not their
+        // timing, so it has to draw the same.
+        assert_eq!(differing(&frames[1], &frames[2]), 0, "{key}: fast memory changed the picture");
     }
 }
