@@ -15,6 +15,7 @@ use crate::{
     arm::ArmCpu,
     crc32::crc32,
     dsi_aes::{DsiAes, bswap128},
+    dsi_dsp::DsiDsp,
     dsi_nand::{DsiFirmwareSystemSettings, DsiHardwareInfoN, DsiSerialData, NandImage, NandMount},
     logging::{debug, error, info, warn},
     mem::{BusWord, HeapMem, MemRegion},
@@ -188,6 +189,7 @@ impl Nds {
     pub(crate) fn dsi_register_events(&mut self) {
         self.register_event_funcs(EVENT_DSI_CART1_POWER, &[Self::cart_power_off_event]);
         self.register_event_funcs(EVENT_DSI_CART2_POWER, &[Self::cart_power_off_event]);
+        DsiDsp::register_events(self);
     }
 
     // ---- Reset -------------------------------
@@ -224,7 +226,7 @@ impl Nds {
         self.i2c.reset();
         self.i2s.reset();
         self.cam_module.reset();
-        // TODO(port): DSP.Reset(), the DSP
+        self.dsp.reset();
 
         self.load_nand();
 
@@ -249,7 +251,7 @@ impl Nds {
         self.dsi.scfg_cart_power_off_delay = 0xFFFF;
         self.dsi.scfg_rst = 0;
 
-        // TODO(port): DSP.SetRstLine(false), the DSP
+        self.dsp.set_rst_line(false);
 
         self.dsi.gpio_data = 0xFF; // these actually initialize to high after reset
         self.dsi.gpio_dir = 0x80; // enable sound out, all others input
@@ -304,7 +306,7 @@ impl Nds {
         }
 
         self.aes.do_savestate(file);
-        // TODO(port): DSP.DoSavestate(file), the DSP
+        self.dsp.do_savestate(file);
         self.i2c.do_savestate(file);
         self.i2s.do_savestate(file);
         self.cam_module.do_savestate(file);
@@ -705,7 +707,7 @@ impl Nds {
         // TODO: does the DSP get reset? NWRAM doesn't, so I'm assuming no
         // *HOWEVER*, the bootrom (which does get rerun) does remap NWRAM, and thus
         // the DSP most likely gets reset
-        // TODO(port): DSP.Reset(), the DSP
+        self.dsp.reset();
 
         self.load_nand();
 
@@ -722,7 +724,7 @@ impl Nds {
         self.dsi.scfg_mc = 0x0010 | u16::from(self.nds_cart_slot.cart().is_none());
         // TODO: is this actually reset?
         self.dsi.scfg_rst = 0;
-        // TODO(port): DSP.SetRstLine(false), the DSP
+        self.dsp.set_rst_line(false);
 
         // LCD init flag
         self.gpu.disp_stat[0] |= 1 << 6;
@@ -1036,6 +1038,20 @@ impl Nds {
         self.dsi.nwram_start[cpu][num] = start;
         self.dsi.nwram_end[cpu][num] = end;
         self.dsi.nwram_mask[cpu][num] = mask;
+    }
+
+    /// `NWRAMMap_B[2]`, `NWRAMMap_C[2]`: the part of bank `bank` (1 or 2)
+    /// the DSP sees in its slot `slot`, if one is mapped there.
+    #[must_use]
+    pub fn nwram_dsp_slot(&self, bank: usize, slot: usize) -> Option<&[u8]> {
+        let part = self.dsi.nwram_map[bank][2][slot]?;
+        Some(&self.dsi.nwram[bank].bytes()[usize::from(part) << 15..][..0x8000])
+    }
+
+    /// [`Self::nwram_dsp_slot`], to write to.
+    pub fn nwram_dsp_slot_mut(&mut self, bank: usize, slot: usize) -> Option<&mut [u8]> {
+        let part = self.dsi.nwram_map[bank][2][slot]?;
+        Some(&mut self.dsi.nwram[bank].bytes_mut()[usize::from(part) << 15..][..0x8000])
     }
 
     /// The window of bank `bank` the CPU `cpu` sees: `NWRAMStart`, `NWRAMEnd`.
@@ -1513,8 +1529,7 @@ impl Nds {
             0x0400_21A4..=0x0400_21A7 => byte_at(self.cart_slot(1).read_rom_cnt(0), addr),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.read8(addr),
-            // TODO(port): DSP.Read8(addr), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => 0,
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.read8(addr),
 
             _ => return None,
         })
@@ -1542,8 +1557,7 @@ impl Nds {
             0x0400_21A6 => high(self.cart_slot(1).read_rom_cnt(0)),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.read16(addr),
-            // TODO(port): DSP.Read16(addr), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => 0,
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.read16(addr),
 
             _ => return None,
         })
@@ -1574,8 +1588,7 @@ impl Nds {
             0x0410_2010 => self.cart_slot(1).read_rom_data(0),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.read32(addr),
-            // TODO(port): DSP.Read32(addr), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => 0,
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.read32(addr),
 
             _ => return None,
         })
@@ -1600,7 +1613,7 @@ impl Nds {
 
             0x0400_4006 => {
                 self.dsi.scfg_rst = (self.dsi.scfg_rst & 0xFF00) | wide;
-                // TODO(port): DSP.SetRstLine(val & 1), the DSP
+                self.dsp.set_rst_line(val & 1 != 0);
             }
 
             0x0400_4040..=0x0400_4043 => self.map_nwram_a(addr & 3, val),
@@ -1620,8 +1633,7 @@ impl Nds {
             0x0400_21A8..=0x0400_21AF => self.write_cart2_rom_command(0, addr, &[val]),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.write8(addr, val),
-            // TODO(port): DSP.Write8(addr, val), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => {}
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.write8(addr, val),
 
             _ => return false,
         }
@@ -1639,7 +1651,7 @@ impl Nds {
 
             0x0400_4006 => {
                 self.dsi.scfg_rst = val;
-                // TODO(port): DSP.SetRstLine(val & 1), the DSP
+                self.dsp.set_rst_line(val & 1 != 0);
             }
 
             0x0400_4040 | 0x0400_4042 => {
@@ -1669,8 +1681,7 @@ impl Nds {
             0x0400_21BA => self.cart_slot(1).write_key2_seed1(0, u64::from(val) << 32, 0x7F << 32),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.write16(addr, val),
-            // TODO(port): DSP.Write16(addr, val), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => {}
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.write16(addr, val),
 
             _ => return false,
         }
@@ -1686,7 +1697,7 @@ impl Nds {
             0x0400_4004 => {
                 self.set_scfg_clock9(low(val));
                 self.dsi.scfg_rst = high(val);
-                // TODO(port): DSP.SetRstLine((val >> 16) & 1), the DSP
+                self.dsp.set_rst_line((val >> 16) & 1 != 0);
                 // melonDS goes on to the DS ports from here
                 return false;
             }
@@ -1786,8 +1797,7 @@ impl Nds {
             0x0410_2010 => self.cart_slot(1).write_rom_data(0, val, 0xFFFF_FFFF),
 
             _ if addr & 0xFFFF_FF00 == 0x0400_4200 => self.cam_module.write32(addr, val),
-            // TODO(port): DSP.Write32(addr, val), the DSP
-            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => {}
+            _ if addr & 0xFFFF_FF00 == 0x0400_4300 => self.dsp.write32(addr, val),
 
             _ => return false,
         }
@@ -2184,8 +2194,7 @@ impl Nds {
                 self.sdio.write(addr.wrapping_add(2), high(val));
             }
 
-            // TODO(port): DSP.Write32(addr, val), the DSP
-            0x0400_4300..=0x0400_4400 => {}
+            0x0400_4300..=0x0400_4400 => self.dsp.write32(addr, val),
 
             _ => return false,
         }

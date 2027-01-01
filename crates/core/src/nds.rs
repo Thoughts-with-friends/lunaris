@@ -24,6 +24,7 @@ use crate::{
     dsi::{Dsi, NWRAM_SIZE},
     dsi_aes::DsiAes,
     dsi_camera::DsiCamModule,
+    dsi_dsp::DsiDsp,
     dsi_i2c::DsiI2cHost,
     dsi_i2s::DsiI2s,
     dsi_ndma::DsiNdma,
@@ -279,6 +280,7 @@ pub struct Nds {
     /// DSi: the new DMA, `DSi::NDMAs`; idle on a DS.
     pub ndmas: [DsiNdma; 8],
     /// DSi: `DSi::I2S`; idle on a DS.
+    pub dsp: DsiDsp,
     pub i2s: DsiI2s,
     /// DSi: `DSi::I2C`; idle on a DS.
     pub i2c: DsiI2cHost,
@@ -466,6 +468,7 @@ impl Nds {
                 timer_timestamp: [0; 2],
                 dmas: std::array::from_fn(|i| Dma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
                 ndmas: std::array::from_fn(|i| DsiNdma::new((i >> 2) as u32, (i & 3) as u32, ptr)),
+                dsp: DsiDsp::new(ptr),
                 i2s: DsiI2s::new(ptr),
                 i2c: DsiI2cHost::new(ptr),
                 cam_module: DsiCamModule::new(ptr),
@@ -547,6 +550,10 @@ impl Nds {
         nds.register_event_funcs(EVENT_RTC, &[|nds, param| nds.rtc.clock_timer(param)]);
         nds.set_arm9_bios(&free_bios::NTR_ARM9);
         nds.set_arm7_bios(&free_bios::NTR_ARM7);
+        if console_type == 1 {
+            // `DSi::DSi`: `SetDSPHLE(args.DSPHLE)`, off by default
+            nds.dsp.set_dsp_hle(false);
+        }
         nds
     }
 

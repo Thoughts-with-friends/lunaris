@@ -152,8 +152,8 @@ impl DsiI2s {
         let output_nitro = *output;
         let mic_input = self.nds.mic.read_sample();
 
-        // TODO(port): DSi.DSP.SampleClock(output_dsp, mic_input)
-        let output_dsp = [0_i16; 2];
+        let mut output_dsp = [0_i16; 2];
+        self.nds.dsp.sample_clock(&mut output_dsp, mic_input);
 
         self.write_mic_data(mic_input);
 

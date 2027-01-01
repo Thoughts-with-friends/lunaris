@@ -39,6 +39,7 @@ mod dma_timings;
 pub mod dsi;
 pub mod dsi_aes;
 pub mod dsi_camera;
+pub mod dsi_dsp;
 pub mod dsi_i2c;
 pub mod dsi_i2s;
 pub mod dsi_nand;
@@ -91,6 +92,7 @@ pub mod spi_firmware;
 pub mod spu;
 #[cfg(test)]
 mod spu_reference_tests;
+pub mod teakra;
 pub mod tiny_aes;
 pub mod utils;
 pub mod wifi;
