@@ -71,6 +71,30 @@ fn rejects_what_is_not_a_rom() {
 }
 
 #[test]
+fn a_dsi_boots_the_cart_on_the_free_bios() {
+    let system = System::Dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() });
+    let Ok(mut nds) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
+        panic!("a DSi needs no files");
+    };
+    assert!(nds.is_dsi());
+    nds.boot();
+    for _ in 0..2 {
+        assert_eq!(nds.run_frame(), 263);
+    }
+    assert!(nds.is_running());
+}
+
+#[test]
+fn a_dsi_reports_missing_dumps() {
+    let missing = std::path::PathBuf::from("no such bios.bin");
+    let dumps =
+        DsiDumps { arm9i_bios: missing.clone(), arm7i_bios: missing.clone(), firmware: missing };
+    let system = System::Dsi(DsiSetup { external: Some(dumps), ..DsiSetup::default() });
+    let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(matches!(made, Err(Error::System(_))));
+}
+
+#[test]
 fn runs_frames_on_another_thread() {
     let (mut nds, log) = console(0);
     assert!(nds.framebuffers().is_none());

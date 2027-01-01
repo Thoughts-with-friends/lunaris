@@ -37,9 +37,11 @@ use melon_core::{
 
 mod bridge;
 mod clock;
+mod system;
 use bridge::Bridge;
 pub use clock::utc_now;
 pub use melon_core::spi_firmware::{DEFAULT_USERNAME, nickname_prefix};
+pub use system::{DsiDumps, DsiSetup, System};
 
 /// Which back end this is.
 pub const BACKEND: &str = "melon_core";
@@ -199,6 +201,10 @@ pub fn gl_info() -> Option<String> {
 pub enum Error {
     BadRom,
     Savestate,
+    /// A file a DSi starts from could not be read.
+    System(String),
+    /// The DSi NAND could not be opened with the ARM7i BIOS's key.
+    Nand,
 }
 
 impl std::fmt::Display for Error {
@@ -206,6 +212,8 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::BadRom => "cart rejected (not a parseable NDS ROM)",
             Self::Savestate => "savestate failed",
+            Self::System(reason) => reason.as_str(),
+            Self::Nand => "the DSi NAND cannot be read (it needs the dumped ARM7i BIOS)",
         })
     }
 }
@@ -268,26 +276,52 @@ impl Nds {
         instance_id: u32,
         host: Box<dyn Host>,
     ) -> Result<Self, Error> {
+        Self::with_system(rom, save, instance_id, host, &System::Ds)
+    }
+
+    /// [`Self::new`] as the console `system` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRom`] when `rom` is not a cartridge's; [`Error::System`] or
+    /// [`Error::Nand`] when a file the DSi starts from is missing or wrong.
+    pub fn with_system(
+        rom: &[u8],
+        save: Option<&[u8]>,
+        instance_id: u32,
+        host: Box<dyn Host>,
+        system: &System,
+    ) -> Result<Self, Error> {
         let cart = parse_rom(rom.to_vec(), NdsCartArgs::default()).map_err(|_| Error::BadRom)?;
-        let mut nds = Self::without_cart(instance_id, host);
+        let mut nds = Self::console(instance_id, host, system)?;
         nds.core.set_nds_cart(Some(cart));
         nds.core.set_nds_save(save.unwrap_or_default());
         Ok(nds)
     }
 
-    /// A console with nothing in the slot.
+    /// A DS with nothing in the slot.
     pub fn without_cart(instance_id: u32, host: Box<dyn Host>) -> Self {
+        match Self::console(instance_id, host, &System::Ds) {
+            Ok(nds) => nds,
+            Err(_) => unreachable!("a DS needs no files"),
+        }
+    }
+
+    fn console(instance_id: u32, host: Box<dyn Host>, system: &System) -> Result<Self, Error> {
         let host = Arc::new(Mutex::new(host));
         let mic_level = Arc::new(AtomicU8::new(0));
         let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_level));
-        let mut core = Core::new(0, Box::new(bridge));
+        let mut core = Core::new(system.console_type(), Box::new(bridge));
+        if let System::Dsi(setup) = system {
+            system::install_dsi(&mut core, setup)?;
+        }
 
         let firmware = &mut core.spi.firmware_mem.firmware;
         let mac = instance_mac(firmware.mac_address(), instance_id);
         firmware.header_mut()[header::MAC_ADDRESS..][..6].copy_from_slice(&mac);
         firmware.update_checksums();
 
-        Self {
+        Ok(Self {
             core,
             host,
             mic_level,
@@ -297,7 +331,12 @@ impl Nds {
             render: true,
             screens: 3,
             renderer: Renderer::Software,
-        }
+        })
+    }
+
+    /// Whether this is a DSi.
+    pub const fn is_dsi(&self) -> bool {
+        self.core.console_type == 1
     }
 
     /// The core itself, for what the melonds API does not cover.
@@ -305,9 +344,17 @@ impl Nds {
         &mut self.core
     }
 
-    /// Set the DS profile name before the next direct boot.
+    /// Set the DS profile name before the next direct boot; on a DSi with a
+    /// NAND, also its own settings' nickname, as melonDS's
+    /// `Firmware.OverrideSettings` does.
     pub fn set_username(&mut self, name: &str) {
         self.core.spi.firmware_mem.firmware.set_username(name);
+        if let Some(image) = self.core.sdmmc.nand_mut() {
+            let name = if name.trim().is_empty() { DEFAULT_USERNAME } else { name };
+            let nickname: String = name.chars().take(10).collect();
+            // A NAND that mounted once mounts again; if not, it keeps its name.
+            let _ = system::edit_user_data(image, |settings| settings.set_nickname(&nickname));
+        }
     }
 
     /// Reset and direct-boot into the cart (keeping the save memory).
