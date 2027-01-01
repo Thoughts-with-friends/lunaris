@@ -1379,7 +1379,7 @@ mod tests {
             if jit.is_some() {
                 nds.arm9.execute_jit();
             } else {
-                nds.arm9.execute();
+                nds.arm9.execute::<false>();
             }
         }
         if let Some(jit) = nds.jit.as_ref() {

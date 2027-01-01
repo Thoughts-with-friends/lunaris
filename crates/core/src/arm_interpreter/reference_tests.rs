@@ -194,9 +194,9 @@ impl Runner {
 
         for i in 0..CASES {
             if cpu == 0 {
-                self.case(&mut nds.arm9, &mut rng, i, |cpu| cpu.execute());
+                self.case(&mut nds.arm9, &mut rng, i, |cpu| cpu.execute::<false>());
             } else {
-                self.case(&mut nds.arm7, &mut rng, i, |cpu| cpu.execute());
+                self.case(&mut nds.arm7, &mut rng, i, |cpu| cpu.execute::<false>());
             }
         }
 

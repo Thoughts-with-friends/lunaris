@@ -18,6 +18,7 @@ use crate::{
     ar_engine::ArEngine,
     arm::{ArmCpu, Armv4, Armv5},
     crc32::crc32,
+    debug::GdbArgs,
     dma::Dma,
     dsi::{Dsi, NWRAM_SIZE},
     dsi_aes::DsiAes,
@@ -361,6 +362,8 @@ pub struct Nds {
     /// `JIT`, while it is enabled (`EnableJIT`).
     #[cfg(all(feature = "jit", target_arch = "x86_64"))]
     pub jit: Option<Box<crate::armjit::ArmJit>>,
+    /// The CPUs run their GDB interpreter.
+    pub enable_gdb_stub: bool,
     /// `JIT.Memory`: the block main RAM, the shared WRAM, the ARM7's WRAM
     /// and the DTCM live in, which fast memory maps into the address
     /// spaces; it exists with or without the JIT running, as in melonDS.
@@ -529,6 +532,7 @@ impl Nds {
                 ar_engine: ArEngine::new(ptr),
                 #[cfg(all(feature = "jit", target_arch = "x86_64"))]
                 jit: None,
+                enable_gdb_stub: false,
                 #[cfg(all(feature = "jit", target_arch = "x86_64"))]
                 jit_memory,
                 _pin: PhantomPinned,
@@ -1307,6 +1311,19 @@ impl Nds {
     /// Runs until the GPU finishes a frame, or the console stops. Returns the
     /// number of scanlines.
     pub fn run_frame(&mut self) -> u32 {
+        #[cfg(all(feature = "jit", target_arch = "x86_64"))]
+        if self.jit.is_some() {
+            return self.run_frame_mode::<false>();
+        }
+        if self.enable_gdb_stub {
+            self.run_frame_mode::<true>()
+        } else {
+            self.run_frame_mode::<false>()
+        }
+    }
+
+    /// `RunFrame<mode>`; `GDB` is `InterpreterGDB`.
+    fn run_frame_mode<const GDB: bool>(&mut self) -> u32 {
         self.frame_start_timestamp = self.sys_timestamp;
 
         self.gpu.total_scanlines = 0;
@@ -1316,13 +1333,18 @@ impl Nds {
             if self.cpu_stop & CPU_STOP_SLEEP != 0 {
                 self.run_sleep();
             } else {
+                if GDB {
+                    crate::arm::gdb_check_a(&mut self.arm9);
+                    crate::arm::gdb_check_a(&mut self.arm7);
+                }
+
                 if self.cpu_stop & CPU_STOP_WAKEUP == 0 {
                     self.gpu.start_frame();
                 }
                 self.cpu_stop &= !CPU_STOP_WAKEUP;
 
                 while self.running && self.gpu.total_scanlines == 0 {
-                    self.run_iteration();
+                    self.run_iteration::<GDB>();
                     if self.cpu_stop & CPU_STOP_SLEEP != 0 {
                         break;
                     }
@@ -1371,7 +1393,7 @@ impl Nds {
     }
 
     /// Both CPUs up to the next event.
-    fn run_iteration(&mut self) {
+    fn run_iteration<const GDB: bool>(&mut self) {
         let target = self.next_target();
         self.arm9_target = target.wrapping_shl(self.arm9_clock_shift);
         self.cur_cpu = 0;
@@ -1393,7 +1415,7 @@ impl Nds {
                 self.run_ndmas(0);
             }
         } else {
-            self.arm9_execute();
+            self.arm9_execute::<GDB>();
         }
 
         self.run_timers(0);
@@ -1413,7 +1435,7 @@ impl Nds {
                     self.run_ndmas(1);
                 }
             } else {
-                self.arm7_execute();
+                self.arm7_execute::<GDB>();
             }
 
             self.run_timers(1);
@@ -2316,23 +2338,35 @@ impl Nds {
     }
 
     /// `ARM9.Execute<mode>()`, with the JIT when it is on.
-    fn arm9_execute(&mut self) {
+    fn arm9_execute<const GDB: bool>(&mut self) {
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         if self.jit.is_some() {
             self.arm9.execute_jit();
             return;
         }
-        self.arm9.execute();
+        self.arm9.execute::<GDB>();
     }
 
     /// `ARM7.Execute<mode>()`, with the JIT when it is on.
-    fn arm7_execute(&mut self) {
+    fn arm7_execute<const GDB: bool>(&mut self) {
         #[cfg(all(feature = "jit", target_arch = "x86_64"))]
         if self.jit.is_some() {
             self.arm7.execute_jit();
             return;
         }
-        self.arm7.execute();
+        self.arm7.execute::<GDB>();
+    }
+
+    /// `NDS::SetGdbArgs`: `None` closes both CPUs' stubs.
+    pub fn set_gdb_args(&mut self, args: Option<GdbArgs>) {
+        self.arm9.set_gdb_args(args);
+        self.arm7.set_gdb_args(args);
+        self.enable_gdb_stub = args.is_some();
+    }
+
+    #[must_use]
+    pub const fn is_gdb_stub_enabled(&self) -> bool {
+        self.enable_gdb_stub
     }
 
     /// `NDS::SetJITArgs`: `None` turns the JIT off.
@@ -2537,12 +2571,12 @@ mod tests {
         nds.arm9.halt(1);
         nds.arm9.cpsr = 0x1F;
         nds.arm9_target = 100;
-        nds.arm9.execute();
+        nds.arm9.execute::<false>();
         assert_eq!(nds.arm9_timestamp, 100, "slept through");
 
         nds.set_irq(0, IRQ_RTC);
         nds.arm9_target = 101;
-        nds.arm9.execute();
+        nds.arm9.execute::<false>();
         assert_eq!((nds.arm9.cpsr & 0xFF, nds.arm9.r_irq[2]), (0xD2, 0x1F));
         assert_eq!(nds.arm9.halted, 0);
     }

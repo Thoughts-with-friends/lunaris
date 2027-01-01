@@ -34,6 +34,7 @@ pub mod bitfield;
 mod bus_script;
 mod cp15;
 pub mod crc32;
+pub mod debug;
 pub mod dma;
 mod dma_timings;
 pub mod dsi;
