@@ -111,6 +111,10 @@ pub const IRQ_SPI: u32 = 23;
 pub const IRQ_WIFI: u32 = 24;
 // DSi, sharing the numbers the DS leaves unused
 pub const IRQ_DSI_DSP: u32 = 24;
+
+/// The savestate config word's bits (`SC_*`).
+pub const SC_CONSOLE_DSI: u32 = 1 << 0;
+pub const SC_DSI_DSPHLE: u32 = 1 << 16;
 pub const IRQ_DSI_CAMERA: u32 = 25;
 pub const IRQ_DSI_CART2_XFER_DONE: u32 = 26;
 pub const IRQ_DSI_CART2_IREQMC: u32 = 27;
@@ -803,10 +807,32 @@ impl Nds {
     }
 
     /// Saves or loads everything, returning whether that worked.
+    /// `GetSavestateConfig`, and `DSi::GetSavestateConfig` for a DSi: what a
+    /// savestate must have been made with to load.
+    #[must_use]
+    pub fn get_savestate_config(&self) -> u32 {
+        let mut ret = 0;
+
+        if self.console_type == 1 {
+            ret |= SC_CONSOLE_DSI;
+
+            if self.dsp.get_dsp_hle() {
+                ret |= SC_DSI_DSPHLE;
+            }
+        }
+
+        ret
+    }
+
+    /// `DSi::SetDSPHLE`
+    pub fn set_dsp_hle(&mut self, hle: bool) {
+        self.dsp.set_dsp_hle(hle);
+    }
+
     pub fn do_savestate(&mut self, file: &mut Savestate) -> bool {
         file.section(b"NDSG");
 
-        let config = u32::from(self.console_type == 1);
+        let config = self.get_savestate_config();
         let mut found = config;
         file.var(&mut found);
         if found != config {

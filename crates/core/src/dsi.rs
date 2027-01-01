@@ -1048,6 +1048,12 @@ impl Nds {
         Some(&self.dsi.nwram[bank].bytes()[usize::from(part) << 15..][..0x8000])
     }
 
+    /// Which part of bank `bank` the DSP sees in its slot `slot`.
+    #[must_use]
+    pub const fn nwram_dsp_part(&self, bank: usize, slot: usize) -> Option<u8> {
+        self.dsi.nwram_map[bank][2][slot]
+    }
+
     /// [`Self::nwram_dsp_slot`], to write to.
     pub fn nwram_dsp_slot_mut(&mut self, bank: usize, slot: usize) -> Option<&mut [u8]> {
         let part = self.dsi.nwram_map[bank][2][slot]?;

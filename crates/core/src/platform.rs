@@ -40,6 +40,17 @@ pub enum MotionQuery {
     RotationZ,
 }
 
+/// `Platform::AACDecoder`: an AAC decoder context, for the DSi DSP HLE.
+/// Dropping it is `AAC_DeInit`.
+pub trait AacDecoder {
+    /// `AAC_Configure`: new parameters (sampling frequency, channels).
+    fn configure(&mut self, frequency: i32, channels: i32) -> bool;
+
+    /// `AAC_DecodeFrame`: one raw AAC frame, without any ADIF or ADTS
+    /// headers, into interleaved 16-bit samples.
+    fn decode_frame(&mut self, input: &[u8], output: &mut [i16]) -> bool;
+}
+
 /// The frontend's callbacks; every method defaults to doing nothing.
 #[allow(unused_variables)]
 pub trait Platform {
@@ -121,6 +132,11 @@ pub trait Platform {
         height: u32,
         yuv: bool,
     ) {
+    }
+
+    /// `AAC_Init`: a decoder context, or `None` if there is none.
+    fn aac_init(&mut self) -> Option<Box<dyn AacDecoder>> {
+        None
     }
 }
 

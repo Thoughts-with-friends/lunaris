@@ -5,9 +5,10 @@
 
 use crate::{
     crc32::crc32,
+    dsp_hle::{aac_ucode::AacUcode, g711_ucode::G711Ucode, graphics_ucode::GraphicsUcode},
     fifo::Fifo,
     logging::info,
-    nds::{EVENT_DSI_DSP, IRQ_DSI_DSP, NdsPtr},
+    nds::{EVENT_DSI_DSP, EVENT_DSI_DSP_HLE, IRQ_DSI_DSP, NdsPtr},
     savestate::Savestate,
     teakra::{self, Teakra},
 };
@@ -58,6 +59,11 @@ pub trait DspInterface {
     fn run(&mut self, _cycle: u32) {}
 
     fn sample_clock(&mut self, output: &mut [i16; 2], input: i16);
+
+    /// The microcodes' `FinishCmd`, which each registers for
+    /// `Event_DSi_DSPHLE`; here the event calls it on whichever core there
+    /// is.
+    fn finish_cmd(&mut self, _param: u32) {}
 }
 
 /// `DSi_DSP::DataMemoryOffset`, from Teakra's `memory_interface.h`.
@@ -118,6 +124,14 @@ impl DsiDsp {
 
     pub(crate) fn register_events(nds: &mut crate::nds::Nds) {
         nds.register_event_funcs(EVENT_DSI_DSP, &[|nds, param| nds.dsp.dsp_catch_up_u32(param)]);
+        nds.register_event_funcs(
+            EVENT_DSI_DSP_HLE,
+            &[|nds, param| {
+                if let Some(core) = &mut nds.dsp.dsp_core {
+                    core.finish_cmd(param);
+                }
+            }],
+        );
     }
 
     pub fn reset(&mut self) {
@@ -207,9 +221,12 @@ impl DsiDsp {
 
     /// The `DSP_HLE` stand-in of class `uclass`, version `uver`.
     fn new_hle_ucode(&self, uclass: u32, uver: i32) -> Option<Box<dyn DspInterface>> {
-        // TODO(port): DSP_HLE::AACUcode, G711Ucode and GraphicsUcode
-        let _ = (self.nds, uclass, uver);
-        None
+        Some(match uclass {
+            UCODE_CLASS_AAC => Box::new(AacUcode::new(self.nds, uver)),
+            UCODE_CLASS_G711 => Box::new(G711Ucode::new(self.nds, uver)),
+            UCODE_CLASS_GRAPHICS => Box::new(GraphicsUcode::new(self.nds, uver)),
+            _ => return None,
+        })
     }
 
     pub fn start_dsp_hle(&mut self) {
@@ -257,12 +274,18 @@ impl DsiDsp {
         }
 
         if let Some(core) = &mut self.dsp_core {
+            core.reset();
             core.start();
         }
     }
 
     pub fn stop_dsp(&mut self) {
-        self.dsp_core = None;
+        // a microcode's destructor cancels its event
+        if let Some(core) = self.dsp_core.take()
+            && core.get_id() != teakra::ID
+        {
+            self.nds.cancel_event(EVENT_DSI_DSP_HLE);
+        }
     }
 
     pub fn start_dsp_lle(&mut self) {
@@ -724,5 +747,81 @@ impl DsiDsp {
 
         self.nds.cancel_event(EVENT_DSI_DSP);
         self.nds.schedule_event(EVENT_DSI_DSP, false, 4096, 0, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        dsp_hle::ucode_base::UcodeBase,
+        mem::{ARM7_BIOS_SIZE, ARM9_BIOS_SIZE},
+        nds::Nds,
+        platform::NullPlatform,
+    };
+
+    /// A DSi after a reset whose DSP sees all of NWRAM B and C, part `i` in
+    /// its slot `i`.
+    fn dsi_with_dsp_memory() -> Box<Nds> {
+        let mut nds = Nds::new(1, Box::new(NullPlatform));
+        nds.set_arm9_bios(&[0; ARM9_BIOS_SIZE]);
+        nds.set_arm7_bios(&[0; ARM7_BIOS_SIZE]);
+        nds.reset();
+        for i in 0..8_u8 {
+            nds.map_nwram_b(u32::from(i), 0x80 | (i << 2) | 2);
+            nds.map_nwram_c(u32::from(i), 0x80 | (i << 2) | 2);
+        }
+        nds
+    }
+
+    #[test]
+    fn the_dsp_reads_and_writes_its_nwram_slots() {
+        let mut nds = dsi_with_dsp_memory();
+        nds.dsp.dsp_write16(0x4_0010, 0xBEEF); // data, bank C
+        assert_eq!(nds.dsi.nwram[2].bytes()[0x10..0x12], [0xEF, 0xBE]);
+        assert_eq!(nds.dsp.dsp_read16(0x4_0010), 0xBEEF);
+        nds.dsp.dsp_write16(0x0_8002, 0x1234); // program, bank B part 1
+        assert_eq!(nds.dsi.nwram[1].bytes()[0x8002..0x8004], [0x34, 0x12]);
+    }
+
+    #[test]
+    fn g711_ucode_decodes_a_law_through_its_pipes() {
+        let mut nds = dsi_with_dsp_memory();
+        let ptr = nds.test_ptr();
+        nds.dsp.dsp_hle = true;
+        nds.dsp.dsp_core = Some(Box::new(G711Ucode::new(ptr, 0x00)));
+        let core = nds.dsp.dsp_core.as_mut().unwrap();
+        core.reset();
+        core.start();
+
+        // the three sync replies, then the pipe monitor's address
+        for (reg, index) in [(0x24, 0), (0x2C, 1)] {
+            assert!(nds.dsp.dsp_core.as_ref().unwrap().recv_data_is_ready(index));
+            assert_eq!(nds.dsp.read16(reg), 1);
+        }
+        assert_eq!(nds.dsp.read16(0x34), 1);
+        assert_eq!(nds.dsp.read16(0x34), UcodeBase::PIPE_MONITOR_ADDR as u16);
+        assert_eq!(nds.dsp.read16(0x1C), 0x8000, "the pipe semaphore");
+
+        // two A-law bytes in main RAM
+        nds.arm9_write::<u8>(0x0200_0000, 0x55);
+        nds.arm9_write::<u8>(0x0200_0001, 0xD5);
+
+        // the command in pipe 7: decode A-law, 2 samples
+        let pipe7 = UcodeBase::PIPE_MONITOR_ADDR + 7 * 5;
+        let buffer = UcodeBase::PIPE_BUFFER_ADDR + 0x700;
+        let params = [0x0000, 0x0001, 0x0200, 0x0000, 0x0200, 0x1000, 0x0000, 0x0002];
+        for (i, &word) in params.iter().enumerate() {
+            nds.dsp.dsp_core.as_mut().unwrap().data_write_a32(buffer + i as u32, word);
+        }
+        nds.dsp.dsp_core.as_mut().unwrap().data_write_a32(pipe7 + 3, 16); // write pointer, bytes
+
+        nds.dsp.write16(0x30, 7); // CMD2: pipe 7 was written
+        assert_eq!(nds.dsp.read16(0x34), 7, "the pipe that was read");
+        nds.dsp.dsp_core.as_mut().unwrap().finish_cmd(0);
+
+        assert_eq!(nds.arm9_read::<u16>(0x0200_1000), 8);
+        assert_eq!(nds.arm9_read::<u16>(0x0200_1002).cast_signed(), -8);
+        assert_eq!(nds.dsp.read16(0x34), 6, "the reply pipe was written");
     }
 }

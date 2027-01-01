@@ -48,6 +48,7 @@ pub mod dsi_nwifi;
 pub mod dsi_sd;
 pub mod dsi_spi_tsc;
 pub mod dsi_tmd;
+pub mod dsp_hle;
 pub mod fat_storage;
 pub mod fifo;
 pub mod free_bios;
