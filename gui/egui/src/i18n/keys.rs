@@ -61,6 +61,7 @@ i18n_keys! {
 
     // -- the settings dialog -------------------------------------------------
     SettingsTitle => "Settings",
+    PageSystem => "System",
     PageEmulation => "Emulation",
     PageGeneral => "General",
     PageGraphics => "Graphics",
@@ -70,6 +71,19 @@ i18n_keys! {
     PageControls => "Controls",
     PageInterface => "Interface",
     PagePaths => "Paths",
+    TabConsole => "Console",
+    TabSdCards => "SD cards",
+    TabPower => "Power",
+    TabDateTime => "Date & time",
+    TabNames => "Names",
+    TabSpeed => "Speed",
+    TabAdvanced => "Advanced",
+    TabRendering => "Rendering",
+    TabAppearance => "Appearance",
+    TabWindow => "Window",
+    CpuSection => "CPU",
+    SdHomebrewSection => "Homebrew carts (DLDI)",
+    SdDsiOnly => "Only a DSi has this slot; it is used when the console is set to DSi.",
     CloseButton => "Close",
     SettingsApplyLive => "Changes take effect immediately.",
 
@@ -485,7 +499,6 @@ i18n_keys! {
         "Copies the folder's files onto the card at boot, and the card's back when the \
         console goes.",
     DsiSdFolder => "Folder",
-    DldiSd => "SD card for homebrew (DLDI)",
     DldiSdHint =>
         "melonDS's DLDI card: homebrew carts, and the R4, read and write it. Retail carts \
         never see it.",

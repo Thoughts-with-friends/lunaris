@@ -6,6 +6,36 @@
 
 use super::*;
 
+/// System ▸ Console: DS or DSi, and the files a DSi starts from.
+pub(super) fn console_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
+    let asked = section(ui, tr.t(K::ConsoleSection), |ui| console_type(ui, tr, &mut app.system));
+    if let Some(file) = asked {
+        app.ask_for_system_file(file);
+    }
+}
+
+/// System ▸ SD cards: the DSi's own slot and the homebrew (DLDI) card.
+pub(super) fn sd_cards(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
+    let system = &mut app.system;
+    let dsi = section(ui, tr.t(K::ConsoleDsi), |ui| {
+        if !system.dsi {
+            ui.small(tr.t(K::SdDsiOnly));
+        }
+        let card = [SystemFile::SdImage, SystemFile::SdFolder];
+        sd_card(ui, tr, system, card, (K::DsiSd, K::DsiSdHint))
+    });
+    let dldi = section(ui, tr.t(K::SdHomebrewSection), |ui| {
+        let card = [SystemFile::DldiImage, SystemFile::DldiFolder];
+        sd_card(ui, tr, system, card, (K::DsiSd, K::DldiSdHint))
+    });
+    if let Some(file) = dsi.or(dldi) {
+        app.ask_for_system_file(file);
+    }
+}
+
+/// Emulation ▸ Speed.
 pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::PacingSection), |ui| {
@@ -16,14 +46,13 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     });
     let title = tr.s(K::EmulationSpeed);
     section(ui, &title, |ui| emulation_speed(app, ui));
+}
 
+/// Emulation ▸ Advanced: the JIT and the GDB stub.
+pub(super) fn advanced(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
-    let mut asked = None;
-    section(ui, tr.t(K::ConsoleSection), |ui| {
-        asked = console_type(ui, tr, &mut app.system);
-        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
-            .on_hover_text(tr.t(K::MicWhiteNoiseHint));
-        if melon_core_api::JIT_AVAILABLE {
+    if melon_core_api::JIT_AVAILABLE {
+        section(ui, tr.t(K::CpuSection), |ui| {
             ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
             ui.add_enabled_ui(app.jit, |ui| {
                 ui.indent("jit-options", |ui| {
@@ -31,12 +60,9 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
                         .on_hover_text(tr.t(K::JitFastMemoryHint));
                 });
             });
-        }
-    });
-    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
-    if let Some(file) = asked {
-        app.ask_for_system_file(file);
+        });
     }
+    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
 }
 
 /// melonDS's devtools page: the GDB stubs, which the JIT keeps off.
@@ -121,8 +147,8 @@ impl SystemFile {
     }
 }
 
-/// melonDS's console type, its DSi settings and the DLDI card; returns the
-/// file whose dialog was asked for.
+/// melonDS's console type and its DSi settings; returns the file whose dialog
+/// was asked for.
 fn console_type(
     ui: &mut egui::Ui,
     tr: &crate::i18n::I18nMap,
@@ -146,12 +172,9 @@ fn console_type(
                 files.splice(0..0, [SystemFile::Bios9, SystemFile::Bios7, SystemFile::Firmware]);
             }
             asked = asked.or(system_files(ui, tr, system, &files));
-            let card = [SystemFile::SdImage, SystemFile::SdFolder];
-            asked = asked.or(sd_card(ui, tr, system, card, (K::DsiSd, K::DsiSdHint)));
         });
     }
-    let card = [SystemFile::DldiImage, SystemFile::DldiFolder];
-    asked.or(sd_card(ui, tr, system, card, (K::DldiSd, K::DldiSdHint)))
+    asked
 }
 
 /// One SD card's settings: `files` are its image and its folder.
@@ -275,7 +298,8 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.label(tr.t(K::SpeedExplained));
 }
 
-pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
+/// System ▸ Names.
+pub(super) fn names(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
     let mut changed_instances = Vec::new();
     section(ui, tr.t(K::NamesSection), |ui| {
@@ -305,6 +329,11 @@ pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
             instance.settings.save_for(id);
         }
     }
+}
+
+/// Interface ▸ Window.
+pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::WindowSection), |ui| {
         ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
         ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
@@ -697,7 +726,8 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::Microphone), |ui| {
-        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise));
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
+            .on_hover_text(tr.t(K::MicWhiteNoiseHint));
     });
     ui.weak(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
 }

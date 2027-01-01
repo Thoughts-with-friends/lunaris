@@ -99,7 +99,7 @@ impl MelonEgui {
             launcher: Default::default(),
             launcher_dirty: true,
             panes: settings.open_panes,
-            settings_page: Pane::EmuSettings,
+            settings_page: Pane::Console,
             volume_before_mute: 1.0,
             game: None,
             second_window: false,
