@@ -1,7 +1,5 @@
 //! `DSi_I2S.cpp`: the DSi's I2S interface, which mixes the DS's sound with
 //! the DSP's and feeds the microphone FIFO (MIC_CNT, MIC_DATA, SNDEXCNT).
-//!
-//! What is marked TODO(port) below waits for the DSi component it names.
 
 use crate::{
     fifo::Fifo,

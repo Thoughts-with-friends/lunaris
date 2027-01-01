@@ -6,8 +6,6 @@
 //! melonDS's `DSi` derives from `NDS` and overrides the memory map; here the
 //! `Nds` functions call the `dsi_*` ones first when `console_type` is 1, and
 //! go on with their own when those decline the address.
-//!
-//! What is marked TODO(port) below waits for the DSi component it names.
 
 use std::io::{Read, Seek, SeekFrom};
 

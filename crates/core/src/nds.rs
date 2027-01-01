@@ -8,8 +8,6 @@
 //!     ARM7 (or its DMA) ───────► where the ARM9 stopped, timers 4-7
 //!     run_system()                events that are due
 //! ```
-//!
-//! What is marked TODO(port) below waits for the component it names.
 
 use std::{
     marker::PhantomPinned,
