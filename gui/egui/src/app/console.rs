@@ -75,7 +75,7 @@ pub(crate) struct Control {
     /// The stylus, or `None` lifted.
     pub(crate) touch: Option<(u16, u16)>,
     /// Feed the microphone white noise.
-    pub(crate) mic_static: bool,
+    pub(crate) mic_level: u8,
 }
 
 impl Default for Control {
@@ -88,7 +88,7 @@ impl Default for Control {
             audio_sync: false,
             keys: 0,
             touch: None,
-            mic_static: false,
+            mic_level: 0,
         }
     }
 }
@@ -472,7 +472,7 @@ fn run_one(emu: &Mutex<Emu>, link: &Link, gl: Option<&glow::Context>) -> bool {
         return false;
     }
     guard.set_input(control.keys, control.touch);
-    guard.nds.set_mic_static(control.mic_static);
+    guard.nds.set_mic_level(control.mic_level);
     let result = guard.run_frame_checked();
     link.clock.store(guard.nds.frame_count(), Ordering::Release);
     if let Some(gl) = gl {
@@ -605,19 +605,21 @@ mod tests {
         std::fs::create_dir_all(&one).unwrap();
         std::fs::create_dir_all(&two).unwrap();
         let air = crate::mp::Airwaves::new();
-        let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One").unwrap();
+        const DS: melon_core_api::System = melon_core_api::System::DS;
+        let emu = Emu::boot_mp(&rom, Some(&one), Some(&one), 0, air.client(0), "One", &DS).unwrap();
         let console = Console::spawn(emu, None);
         let cart = crate::guest::Cart {
             rom,
             save_dir: two.clone(),
             state_dir: two,
             username: "Two".to_owned(),
+            system: DS,
             cheats_enabled: false,
             instance: 2,
         };
         let guest =
             crate::guest::Guest::spawn(cart, air.client(1), 0, None, Some(console.frame_clock()));
-        console.set_followers(vec![guest.follower()]);
+        console.set_followers(vec![guest.follower().unwrap()]);
         guest.send(crate::guest::Command::Tune(crate::guest::Tuning {
             jit: cfg!(feature = "jit"),
             fast_memory: true,

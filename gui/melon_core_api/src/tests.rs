@@ -71,6 +71,82 @@ fn rejects_what_is_not_a_rom() {
 }
 
 #[test]
+fn a_dsi_boots_the_cart_on_the_free_bios() {
+    let system = System::dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() });
+    let Ok(mut nds) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
+        panic!("a DSi needs no files");
+    };
+    assert!(nds.is_dsi());
+    nds.boot();
+    for _ in 0..2 {
+        assert_eq!(nds.run_frame(), 263);
+    }
+    assert!(nds.is_running());
+}
+
+#[test]
+fn only_a_dsi_has_its_battery() {
+    let (mut ds, _) = console(0);
+    assert_eq!(ds.dsi_battery(), None);
+    let system = System::dsi(DsiSetup::default());
+    let Ok(mut dsi) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
+        panic!("a DSi needs no files");
+    };
+    dsi.boot();
+    let half = DsiBattery { level: DSI_BATTERY_LEVELS[2], charging: true };
+    dsi.set_dsi_battery(half);
+    assert_eq!(dsi.dsi_battery(), Some(half));
+}
+
+#[test]
+fn a_dsi_makes_its_sd_card() {
+    let dir = std::env::temp_dir().join(format!("melon_core_api-sd-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let image = dir.join("sd.bin");
+    let card = SdCard { image: image.clone(), size: 16 << 20, ..SdCard::default() };
+    let system = System::dsi(DsiSetup { sd_card: Some(card), ..DsiSetup::default() });
+    let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(made.is_ok(), "{:?}", made.as_ref().err());
+    drop(made);
+    let len = std::fs::metadata(&image).map_or(0, |meta| meta.len());
+    let _ = std::fs::remove_dir_all(&dir);
+    // Formatted, though not grown to its size: only what is written is there.
+    assert!(len > 0);
+}
+
+#[test]
+fn only_homebrew_opens_its_sd_card() {
+    let dir = std::env::temp_dir().join(format!("melon_core_api-dldi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let image = dir.join("dldi.bin");
+    let card = SdCard { image: image.clone(), size: 16 << 20, ..SdCard::default() };
+    let system = System { dldi: Some(card), ..System::DS };
+    let retail = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(retail.is_ok());
+    drop(retail);
+    let untouched = !image.exists();
+    let mut homebrew = rom();
+    homebrew[0x0C..0x10].copy_from_slice(b"####");
+    let made = Nds::with_system(&homebrew, None, 0, Box::new(Log::default()), &system);
+    assert!(made.is_ok());
+    drop(made);
+    let opened = image.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(untouched, "a retail cart has no SD card");
+    assert!(opened, "a homebrew cart does");
+}
+
+#[test]
+fn a_dsi_reports_missing_dumps() {
+    let missing = std::path::PathBuf::from("no such bios.bin");
+    let dumps =
+        DsiDumps { arm9i_bios: missing.clone(), arm7i_bios: missing.clone(), firmware: missing };
+    let system = System::dsi(DsiSetup { external: Some(dumps), ..DsiSetup::default() });
+    let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(matches!(made, Err(Error::System(_))));
+}
+
+#[test]
 fn runs_frames_on_another_thread() {
     let (mut nds, log) = console(0);
     assert!(nds.framebuffers().is_none());
@@ -177,9 +253,13 @@ fn the_microphone_hears_noise_on_request() {
     let mut heard = [1; 64];
     assert_eq!(nds.core().platform.mic_read_input(&mut heard), 64);
     assert_eq!(heard, [0; 64]);
-    nds.set_mic_static(true);
+    nds.set_mic_level(100);
     nds.core().platform.mic_read_input(&mut heard);
     assert!(heard.iter().any(|&s| s > 0x2000) && heard.iter().any(|&s| s < -0x2000));
+    nds.set_mic_level(10);
+    nds.core().platform.mic_read_input(&mut heard);
+    assert!(heard.iter().all(|&s| s.unsigned_abs() <= 0x0CCD), "a tenth as loud");
+    assert!(heard.iter().any(|&s| s != 0));
 }
 
 /// The ROMs `test_roms.json` names (see `test_roms.example.json`), by key.
@@ -219,19 +299,23 @@ fn test_roms() -> Vec<(String, std::path::PathBuf)> {
 fn real_roms_run_under_the_jit() {
     const FRAMES: u32 = 900;
     for (key, path) in test_roms() {
-        let rom = std::fs::read(&path).unwrap_or_else(|e| panic!("{key}: {e}"));
+        let Ok(rom) = std::fs::read(&path) else {
+            println!("{key}: skipped, not on this machine");
+            continue;
+        };
         if Nds::new(&rom, None, 0, Box::new(Log::default())).is_err() {
             println!("{key}: skipped, the core refuses it as melonDS does");
             continue;
         }
         let mut frames = Vec::new();
-        for jit in [false, true] {
+        // The interpreter, the JIT without fast memory, and with it.
+        for (jit, fast_memory) in [(false, false), (true, false), (true, true)] {
             let log = Log::default();
             let Ok(mut nds) = Nds::new(&rom, None, 0, Box::new(log)) else {
                 panic!("{key}: not a ROM");
             };
             nds.boot();
-            assert_eq!(nds.set_jit(jit), jit);
+            assert_eq!(nds.set_jit_with(jit, fast_memory), jit);
             let start = std::time::Instant::now();
             let mut last = Vec::new();
             for _ in 0..FRAMES {
@@ -242,7 +326,7 @@ fn real_roms_run_under_the_jit() {
             }
             let elapsed = start.elapsed();
             println!(
-                "{key}: jit {jit}: {:.2} ms/frame",
+                "{key}: jit {jit}, fast memory {fast_memory}: {:.2} ms/frame",
                 elapsed.as_secs_f64() * 1000.0 / f64::from(FRAMES)
             );
             assert!(
@@ -251,7 +335,10 @@ fn real_roms_run_under_the_jit() {
             );
             frames.push(last);
         }
-        let differing = frames[0].iter().zip(&frames[1]).filter(|(a, b)| a != b).count();
-        println!("{key}: last frame: {differing} pixels differ");
+        let differing = |a: &[u32], b: &[u32]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        println!("{key}: last frame: {} pixels differ", differing(&frames[0], &frames[1]));
+        // Fast memory changes how loads and stores are compiled, not their
+        // timing, so it has to draw the same.
+        assert_eq!(differing(&frames[1], &frames[2]), 0, "{key}: fast memory changed the picture");
     }
 }

@@ -11,10 +11,7 @@
 
 use std::{
     marker::PhantomPinned,
-    sync::{
-        Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread::JoinHandle,
 };
 
@@ -1478,47 +1475,57 @@ impl Rasterizer {
 
 // ---- Threading ------------------------------
 
-/// `Platform::Semaphore`.
-#[derive(Default)]
-struct Semaphore {
-    count: Mutex<u32>,
-    posted: Condvar,
+/// What the render thread has been asked for and how far it has got.
+#[derive(Clone, Copy, Default)]
+struct Progress {
+    /// Cleared to stop the render thread.
+    running: bool,
+    /// A frame was asked for and is not finished.
+    busy: bool,
+    /// If no rendering is needed for it.
+    frame_identical: bool,
+    /// How many of its scanlines are finished.
+    scanlines: u32,
 }
 
-impl Semaphore {
-    fn reset(&self) {
-        *self.count.lock().unwrap_or_else(PoisonError::into_inner) = 0;
-    }
-
-    fn post(&self, num: u32) {
-        let mut count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
-        *count = count.wrapping_add(num);
-        self.posted.notify_one();
-    }
-
-    fn wait(&self) {
-        let count = self.count.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut count = self
-            .posted
-            .wait_while(count, |count| *count == 0)
-            .unwrap_or_else(PoisonError::into_inner);
-        *count = count.wrapping_sub(1);
-    }
-}
-
+/// melonDS has three semaphores here (render start, render done, scanline count),
+/// whose counts have to come out even in every frame. A VCount write (which games
+/// do to stay in step with their wireless host) aborts a frame halfway through that,
+/// and may leave the main thread waiting for a post that never comes. This only
+/// waits while the render thread is busy, which always ends.
 #[derive(Default)]
 struct Shared {
-    running: AtomicBool,
-    rendering: AtomicBool,
-    frame_identical: AtomicBool,
+    progress: Mutex<Progress>,
+    changed: Condvar,
+}
+
+impl Shared {
+    fn update(&self, change: impl FnOnce(&mut Progress)) {
+        change(&mut self.progress.lock().unwrap_or_else(PoisonError::into_inner));
+        self.changed.notify_all();
+    }
+
+    fn wait_while(&self, mut condition: impl FnMut(&Progress) -> bool) -> Progress {
+        let progress = self.progress.lock().unwrap_or_else(PoisonError::into_inner);
+        *self
+            .changed
+            .wait_while(progress, |progress| condition(progress))
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Used by the main thread before it changes what a frame is rendered from.
+    fn wait_until_idle(&self) {
+        _ = self.wait_while(|progress| progress.busy);
+    }
 
     /// Used by the main thread to tell the render thread to start rendering a frame
-    render_start: Semaphore,
-    /// Used by the render thread to tell the main thread that it's done rendering a frame
-    render_done: Semaphore,
-    /// Used to allow the main thread to read some scanlines
-    /// before (the 3D portion of) the entire frame is rasterized.
-    scanline_count: Semaphore,
+    fn start(&self, frame_identical: bool) {
+        self.update(|progress| {
+            progress.busy = true;
+            progress.frame_identical = frame_identical;
+            progress.scanlines = 0;
+        });
+    }
 }
 
 /// Both threads have one.
@@ -1538,30 +1545,23 @@ impl RasterizerPtr {
 fn render_thread_func(rasterizer: RasterizerPtr, shared: &Shared) {
     loop {
         // Wait for a notice from the main thread to start rendering (or to stop entirely).
-        shared.render_start.wait();
-        if !shared.running.load(Ordering::SeqCst) {
+        let asked = shared.wait_while(|progress| progress.running && !progress.busy);
+        if !asked.running {
             return;
         }
 
-        // Protect the GPU state from the main thread.
-        // Some melonDS frontends (though not ours)
-        // will repeatedly save or load states;
-        // if they do so while the render thread is busy here,
-        // the ensuing race conditions may cause a crash
-        // (since some of the GPU state includes pointers).
-        shared.rendering.store(true, Ordering::SeqCst);
-        if shared.frame_identical.load(Ordering::SeqCst) {
-            // If no rendering is needed, just say we're done.
-            shared.scanline_count.post(192);
-        } else {
-            rasterizer.get().render_frame(|| shared.scanline_count.post(1));
+        // If no rendering is needed, just say we're done.
+        if !asked.frame_identical {
+            // The main thread may read some scanlines
+            // before (the 3D portion of) the entire frame is rasterized.
+            rasterizer.get().render_frame(|| {
+                shared.update(|progress| progress.scanlines = progress.scanlines.wrapping_add(1));
+            });
         }
 
         // Tell the main thread that we're done rendering
         // and that it's safe to access the GPU state again.
-        shared.render_done.post(1);
-
-        shared.rendering.store(false, Ordering::SeqCst);
+        shared.update(|progress| progress.busy = false);
     }
 }
 
@@ -1572,6 +1572,7 @@ pub struct SoftRenderer3d {
 
     threaded: bool,
     render_thread: Option<JoinHandle<()>>,
+    frame_identical: bool,
     shared: Arc<Shared>,
 }
 
@@ -1603,6 +1604,7 @@ impl SoftRenderer3d {
             scrolled_line: [0; 256],
             threaded: false,
             render_thread: None,
+            frame_identical: false,
             shared: Arc::default(),
         }
     }
@@ -1610,11 +1612,10 @@ impl SoftRenderer3d {
     fn stop_render_thread(&mut self) {
         if let Some(thread) = self.render_thread.take() {
             // Tell the render thread to stop drawing new frames, and finish up the current one.
-            self.shared.running.store(false, Ordering::SeqCst);
-
-            self.shared.render_start.post(1);
+            self.shared.update(|progress| progress.running = false);
 
             _ = thread.join();
+            self.shared.update(|progress| progress.busy = false);
         }
     }
 
@@ -1623,14 +1624,11 @@ impl SoftRenderer3d {
             return self.stop_render_thread();
         }
 
-        let shared = &self.shared;
-        // "Be on standby, but don't start rendering until I tell you to!"
-        shared.render_start.reset();
-
         if self.render_thread.is_none() {
             // If the render thread isn't already running...
-            shared.running.store(true, Ordering::SeqCst); // "Time for work, render thread!"
-            let (rasterizer, shared) = (self.rasterizer, Arc::clone(shared));
+            let shared = Arc::clone(&self.shared);
+            shared.update(|progress| progress.running = true); // "Time for work, render thread!"
+            let rasterizer = self.rasterizer;
             self.render_thread = std::thread::Builder::new()
                 .name("3D renderer".into())
                 .spawn(move || {
@@ -1641,31 +1639,13 @@ impl SoftRenderer3d {
         }
 
         // "Oh, sorry, were you already in the middle of a frame from the last iteration?"
-        if self.shared.rendering.load(Ordering::SeqCst) {
-            // "Tell me when you're done, I'll wait here."
-            self.shared.render_done.wait();
-        }
-
-        // "All good? Okay, let me give you your training."
-        // "(Maybe you're still the same thread, but I have to tell you this stuff anyway.)"
-
-        // "This is the signal you'll send when you're done with a frame."
-        // "I'll listen for it when I need to show something to the frontend."
-        self.shared.render_done.reset();
-
-        // "This is the signal I'll send when I want you to start rendering."
-        // "Don't do anything until you get the message."
-        self.shared.render_start.reset();
-
-        // "This is the signal you'll send every time you finish drawing a line."
-        // "I might need some of your scanlines before you finish the whole buffer,"
-        // "so let me know as soon as you're done with each one."
-        self.shared.scanline_count.reset();
+        // "Tell me when you're done, I'll wait here."
+        self.shared.wait_until_idle();
     }
 
     pub fn enable_render_thread(&self) {
-        if self.threaded {
-            self.shared.render_start.post(1);
+        if self.render_thread.is_some() {
+            self.shared.start(self.frame_identical);
         }
     }
 
@@ -1705,11 +1685,14 @@ impl SoftRenderer3d {
 
     pub fn finish_rendering(&self) {
         if self.render_thread.is_some() && !self.nds.gpu.gpu3d.abort_frame {
-            self.shared.render_done.wait();
+            self.shared.wait_until_idle();
         }
     }
 
     pub fn render_frame(&mut self) {
+        // an aborted frame may still be rendered from what changes below
+        self.shared.wait_until_idle();
+
         let mut nds = self.nds;
         let gpu = &mut nds.gpu;
         let texture_dirty =
@@ -1723,11 +1706,11 @@ impl SoftRenderer3d {
 
         let frame_identical =
             !(texture_changed || tex_pal_changed) && nds.gpu.gpu3d.render_frame_identical;
-        self.shared.frame_identical.store(frame_identical, Ordering::SeqCst);
+        self.frame_identical = frame_identical;
 
         if self.render_thread.is_some() {
             // "Render thread, you're up! Get moving."
-            self.shared.render_start.post(1);
+            self.enable_render_thread();
         } else if !frame_identical {
             self.rasterizer.get().render_frame(|| {});
         }
@@ -1749,9 +1732,7 @@ impl SoftRenderer3d {
 
         if self.render_thread.is_some() && line < 192 {
             // We need a scanline, so let's wait for the render thread to finish it.
-            // (both threads process scanlines from top-to-bottom,
-            // so we don't need to wait for a specific row)
-            self.shared.scanline_count.wait();
+            _ = self.shared.wait_while(|progress| progress.busy && progress.scanlines <= line);
         }
 
         let start = pixel_addr(0, line.cast_signed());
@@ -1877,6 +1858,35 @@ mod tests {
             }
             rend.finish_rendering();
             rend.render_frame();
+        }
+    }
+
+    /// What a VCount write can do to the order of a frame's steps.
+    #[test]
+    fn no_order_of_steps_hangs_the_thread() {
+        let (nds, mut rend) = scene(0x001F_0000, 0);
+        let mut nds = nds;
+        rend.render_frame();
+        let line = *rend.get_line(50);
+        rend.set_threaded(true);
+
+        for _ in 0..200 {
+            // read twice, with no frame started in between
+            for y in (0..192).chain(0..192) {
+                _ = rend.get_line(y);
+            }
+            rend.finish_rendering();
+            rend.finish_rendering();
+            // started twice, then aborted
+            rend.render_frame();
+            rend.render_frame();
+            nds.gpu.gpu3d.abort_frame = true;
+            rend.finish_rendering();
+            rend.restart_frame();
+            nds.gpu.gpu3d.abort_frame = false;
+            // finished before it is read
+            rend.finish_rendering();
+            assert_eq!(*rend.get_line(50), line);
         }
     }
 }

@@ -6,7 +6,7 @@ use std::{
     net::{SocketAddr, UdpSocket},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -30,7 +30,15 @@ pub struct AudioQueue {
     /// client resamples from this rather than assuming the console's rate —
     /// see [`crate::audio`].
     pub rate: u32,
+    /// Where the newest sample ends on the host's media clock.
+    end: u32,
+    /// `end` as of the last batch taken to be played, and when that was.
+    taken: Option<(u32, Instant)>,
 }
+
+/// How long after the last sound pictures still follow it. Longer without any
+/// (sound switched off, the host paused) and they are shown on arrival.
+const SOUND_GONE: Duration = Duration::from_millis(500);
 
 /// What both ends share.
 ///
@@ -53,8 +61,8 @@ pub struct Session {
     /// The picture being rebuilt — client side.
     decoder: Mutex<Decoder>,
     /// How many sample pairs may wait before the oldest are dropped.
-    audio_backlog_pairs: usize,
-    /// Sequence for outgoing audio and input.
+    audio_backlog_pairs: AtomicUsize,
+    /// Sequence for outgoing input.
     out_seq: AtomicU32,
     /// The newest input sequence accepted, so an overtaking datagram cannot
     /// un-press a button a newer one pressed.
@@ -80,22 +88,33 @@ impl Session {
             input: Mutex::new(Input::default()),
             audio: Mutex::new(AudioQueue::default()),
             decoder: Mutex::new(Decoder::new()),
-            audio_backlog_pairs: tuning.audio_backlog_pairs(),
+            audio_backlog_pairs: AtomicUsize::new(tuning.audio_backlog_pairs()),
             out_seq: AtomicU32::new(1),
             input_seq: AtomicU32::new(0),
         });
-        session.counters.set(&session.counters.audio_rate, u64::from(tuning.audio_rate));
+        session.set_tuning(&tuning);
 
         spawn("lunaris-remote-rx", &session, Session::receive_loop)?;
         spawn("lunaris-remote-ping", &session, Session::probe_loop)?;
         Ok(session)
     }
 
+    /// Apply the settings that may change while the session runs.
+    pub fn set_tuning(&self, tuning: &Tuning) {
+        self.audio_backlog_pairs.store(tuning.audio_backlog_pairs(), Ordering::Relaxed);
+        self.counters.set(&self.counters.audio_rate, u64::from(tuning.audio_rate));
+    }
+
+    /// Now, on this end's media clock ([`wire::media_ticks`]).
+    pub fn media_now(&self) -> u32 {
+        wire::media_ticks(self.epoch.elapsed())
+    }
+
     pub fn send(&self, bytes: &[u8]) -> bool {
         self.socket.send_to(bytes, self.remote).is_ok()
     }
 
-    /// The next sequence number for an outgoing audio or input datagram.
+    /// The next sequence number for an outgoing input datagram.
     pub fn next_seq(&self) -> u32 {
         self.out_seq.fetch_add(1, Ordering::Relaxed)
     }
@@ -120,9 +139,22 @@ impl Session {
         self.decoder.lock().unwrap_or_else(|e| e.into_inner()).take_screens()
     }
 
+    /// The newest picture whose sound is being heard, given how much of what
+    /// [`Self::take_audio`] handed out is still `unplayed`.
+    pub fn take_screens_with_sound(&self, unplayed: Duration) -> Option<[Vec<u32>; 2]> {
+        let taken = self.audio.lock().unwrap_or_else(|e| e.into_inner()).taken;
+        let heard = taken
+            .filter(|(_, at)| at.elapsed() < SOUND_GONE)
+            .map(|(end, _)| end.wrapping_sub(wire::media_ticks(unplayed)));
+        self.decoder.lock().unwrap_or_else(|e| e.into_inner()).take_screens_at(heard)
+    }
+
     /// Everything waiting to be played, and the rate it is at.
     pub fn take_audio(&self) -> (Vec<i16>, u32) {
         let mut queue = self.audio.lock().unwrap_or_else(|e| e.into_inner());
+        if !queue.samples.is_empty() {
+            queue.taken = Some((queue.end, Instant::now()));
+        }
         (queue.samples.drain(..).collect(), queue.rate)
     }
 
@@ -163,7 +195,7 @@ impl Session {
             return;
         };
         match kind {
-            Kind::Video => self.receive_video(datagram),
+            Kind::Video | Kind::Jpeg => self.receive_video(datagram),
             Kind::Audio => self.receive_audio(datagram),
             Kind::Input => self.receive_input(datagram),
             // Answered here rather than queued: the probe is timing the path,
@@ -183,7 +215,10 @@ impl Session {
             Kind::Probe => {
                 self.send(&wire::answer_probe(datagram, PeerState::Busy));
             }
-            Kind::Hello | Kind::Welcome | Kind::ProbeReply => {}
+            Kind::Hello => {
+                self.send(&wire::header(Kind::Welcome));
+            }
+            Kind::Welcome | Kind::ProbeReply => {}
         }
     }
 
@@ -204,17 +239,18 @@ impl Session {
 
     fn receive_audio(&self, datagram: &[u8]) {
         let counters = &self.counters;
-        let Some((rate, samples)) = wire::decode_audio(datagram) else {
+        let Some((end, rate, samples)) = wire::decode_audio(datagram) else {
             counters.bump(&counters.discarded, 1);
             return;
         };
         let mut queue = self.audio.lock().unwrap_or_else(|e| e.into_inner());
         queue.rate = rate;
+        queue.end = end;
         queue.samples.extend(samples.iter().copied());
         // Audio that is queued is audio that is late. Trimming from the front
         // costs one audible moment; not trimming costs a sound track that
         // slides further behind the picture for as long as the session runs.
-        let limit = self.audio_backlog_pairs * 2;
+        let limit = self.audio_backlog_pairs.load(Ordering::Relaxed) * 2;
         if queue.samples.len() > limit {
             let excess = queue.samples.len() - limit;
             queue.samples.drain(..excess);
@@ -260,6 +296,13 @@ fn spawn(name: &str, session: &Arc<Session>, body: fn(&Session)) -> io::Result<(
 /// # Errors
 /// [`io::ErrorKind::Interrupted`] when cancelled, or the socket's own error.
 pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<SocketAddr> {
+    accept_stream(socket, cancel).map(|(peer, _)| peer)
+}
+
+pub(crate) fn accept_stream(
+    socket: &UdpSocket,
+    cancel: &AtomicBool,
+) -> io::Result<(SocketAddr, bool)> {
     socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     while !cancel.load(Ordering::Relaxed) {
@@ -271,7 +314,7 @@ pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<Socke
                 for _ in 0..3 {
                     socket.send_to(&welcome, client)?;
                 }
-                return Ok(client);
+                return Ok((client, buffer[wire::PREFIX..len] == [Kind::Jpeg as u8]));
             }
             Ok((len, from)) if wire::kind_of(&buffer[..len]) == Some(Kind::Probe) => {
                 // Best effort: a prober that has gone away is not an error.
@@ -298,7 +341,8 @@ pub fn accept_hello(socket: &UdpSocket, cancel: &AtomicBool) -> io::Result<Socke
 /// [`io::ErrorKind::Interrupted`] when cancelled, or the socket's own error.
 pub fn exchange_hello(socket: &UdpSocket, host: SocketAddr, cancel: &AtomicBool) -> io::Result<()> {
     socket.set_read_timeout(Some(PING_INTERVAL))?;
-    let hello = wire::header(Kind::Hello);
+    let mut hello = wire::header(Kind::Hello);
+    hello.push(Kind::Jpeg as u8);
     let mut buffer = vec![0u8; MAX_DATAGRAM];
     while !cancel.load(Ordering::Relaxed) {
         socket.send_to(&hello, host)?;

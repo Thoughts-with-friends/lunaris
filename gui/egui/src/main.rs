@@ -74,6 +74,7 @@ mod pad;
 mod remote_save;
 mod selftest;
 mod speed;
+mod timer_resolution;
 mod ui;
 mod upscale;
 mod video;
@@ -85,6 +86,9 @@ fn main() -> eframe::Result<()> {
     // than dropped. A headless harness prints at `Info` whatever `RUST_LOG`
     // says, because its report *is* its output; a windowed run keeps the quiet
     // default. See [`logger`].
+    // Held for the whole run: short waits otherwise last a whole system tick.
+    let _timer = timer_resolution::TimerResolution::new();
+
     let headless = matches!(argv.first().map(String::as_str), Some("--selftest" | "--shot"))
         .then_some(log::LevelFilter::Info);
     logger::install(&file::settings::instance_data_dir(1, "logs"), headless);

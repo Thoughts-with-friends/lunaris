@@ -429,7 +429,8 @@ impl Compiler {
         }
         self.write_banked = self.write_code() as u64;
 
-        // TODO(port): the DSi's, `consoleType` 1
+        // melonDS makes these once per console type, for its slow paths are
+        // templates on it; ours ask `console_type` themselves.
         for num in 0..2usize {
             for size in 0..3usize {
                 for reg in 0..16u8 {

@@ -5,33 +5,40 @@
 //! dialogs these never block emulation. Only tool windows reopen on startup.
 //!
 //! The settings panes ([`Pane::SETTINGS`]) are not windows of their own: they
-//! are the pages of one settings dialog, laid out like Azahar's (pages down
-//! the left, the open page beside them), and at most one of them is open.
+//! are the pages of one settings dialog, and at most one of them is open.
+//! The pages are grouped: the groups ([`SettingsGroup`]) run down the left,
+//! and a group of several pages has a tab for each above the open one.
 //!
 //! ```text
-//!  ┌ Settings ─────────────────────────────┐
-//!  │ Emulation │ (the open page,           │
-//!  │ General   │  scrolled)                │
-//!  │ Graphics  │                           │
-//!  │ Screens   │                           │
-//!  │ Audio     │                           │
-//!  │ Controls  │                           │
-//!  │ Cheats    │                           │
-//!  │ Network   │                           │
-//!  │ Power     │                           │
-//!  │ Date/time │                           │
-//!  │ Interface │                           │
-//!  │ Paths     ├───────────────────────────┤
-//!  │           │ applies at once   [Close] │
-//!  └───────────┴───────────────────────────┘
+//!  ┌ Settings ──────────────────────────────────────────┐
+//!  │ System     │ System                                │
+//!  │ Emulation  │ [Console][SD cards][Power][Date][Names]│
+//!  │ Graphics   │───────────────────────────────────────│
+//!  │ Audio      │ (the open page, scrolled)             │
+//!  │ Controls   │                                       │
+//!  │ Network    │                                       │
+//!  │ Interface  │                                       │
+//!  │ Paths      ├───────────────────────────────────────┤
+//!  │            │ applies at once               [Close] │
+//!  └────────────┴───────────────────────────────────────┘
 //! ```
+//!
+//! | group     | pages                                              |
+//! |-----------|----------------------------------------------------|
+//! | System    | Console, SD cards, Power, Date & time, Names       |
+//! | Emulation | Speed, Advanced (JIT, GDB stub)                    |
+//! | Graphics  | Rendering, Screens                                 |
+//! | Interface | Appearance, Window                                 |
+//!
+//! and Audio, Controls, Network and Paths are a page each.
 //!
 //! Every window opens at the middle of the window it belongs to, not in a
 //! corner, so it appears where the eye already is.
 //!
 //! | file             | panes                                                |
 //! |------------------|------------------------------------------------------|
-//! | `settings.rs`    | Emu, Preferences, Video, Audio, Input                |
+//! | `settings.rs`    | Console, SD cards, Names, Speed, Advanced, Window,   |
+//! |                  | Video, Screens, Audio, Input                         |
 //! | `console.rs`     | Power, Date and time, ROM info, Crash report         |
 //! | `cheat_codes.rs` | Cheat codes (list + editor, drag to reorder)         |
 //! | `wireless.rs`    | Wireless status (+ `remote.rs`: Remote Desktop part) |
@@ -69,6 +76,7 @@ pub use paths::PathSetting;
 use paths::*;
 use ram_search::*;
 pub use ram_search::{RamSearch, SearchWidth};
+pub use settings::SystemFile;
 use settings::*;
 use wireless::*;
 
@@ -96,21 +104,94 @@ pub enum Pane {
     About,
     /// The running game's properties and its own settings (`game.rs`).
     GameProperties,
+    /// The console: DS or DSi, and the DSi's files.
+    Console,
+    /// The DSi's SD card and the homebrew (DLDI) one.
+    SdCards,
+    /// The consoles' user names and the LAN player name.
+    Names,
+    /// The JIT and the GDB stub.
+    Advanced,
+}
+
+/// A group of settings pages: one entry of the dialog's sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsGroup {
+    System,
+    Emulation,
+    Graphics,
+    Audio,
+    Controls,
+    Network,
+    Interface,
+    Paths,
+}
+
+impl SettingsGroup {
+    /// The sidebar, top to bottom.
+    pub const ALL: [Self; 8] = [
+        Self::System,
+        Self::Emulation,
+        Self::Graphics,
+        Self::Audio,
+        Self::Controls,
+        Self::Network,
+        Self::Interface,
+        Self::Paths,
+    ];
+
+    /// Its pages, in the order of their tabs.
+    pub const fn pages(self) -> &'static [Pane] {
+        match self {
+            Self::System => {
+                &[Pane::Console, Pane::SdCards, Pane::Power, Pane::DateTime, Pane::Names]
+            }
+            Self::Emulation => &[Pane::EmuSettings, Pane::Advanced],
+            Self::Graphics => &[Pane::VideoSettings, Pane::Screens],
+            Self::Audio => &[Pane::AudioSettings],
+            Self::Controls => &[Pane::Input],
+            Self::Network => &[Pane::Wireless],
+            Self::Interface => &[Pane::Interface, Pane::Preferences],
+            Self::Paths => &[Pane::Paths],
+        }
+    }
+
+    const fn label(self) -> K {
+        match self {
+            Self::System => K::PageSystem,
+            Self::Emulation => K::PageEmulation,
+            Self::Graphics => K::PageGraphics,
+            Self::Audio => K::PageAudio,
+            Self::Controls => K::PageControls,
+            Self::Network => K::PageNetwork,
+            Self::Interface => K::PageInterface,
+            Self::Paths => K::PagePaths,
+        }
+    }
+
+    /// The group `page` is in, if it is a settings page.
+    pub fn of(page: Pane) -> Option<Self> {
+        Self::ALL.into_iter().find(|group| group.pages().contains(&page))
+    }
 }
 
 impl Pane {
-    /// The settings dialog's pages, in the order its sidebar lists them.
-    pub const SETTINGS: [Self; 11] = [
+    /// The settings dialog's pages, group by group.
+    pub const SETTINGS: [Self; 15] = [
+        Self::Console,
+        Self::SdCards,
+        Self::Power,
+        Self::DateTime,
+        Self::Names,
         Self::EmuSettings,
-        Self::Preferences,
+        Self::Advanced,
         Self::VideoSettings,
         Self::Screens,
         Self::AudioSettings,
         Self::Input,
         Self::Wireless,
-        Self::Power,
-        Self::DateTime,
         Self::Interface,
+        Self::Preferences,
         Self::Paths,
     ];
 
@@ -119,16 +200,19 @@ impl Pane {
         Self::SETTINGS.contains(&self)
     }
 
-    /// A settings page's name in the dialog's sidebar.
-    const fn page_label(self) -> K {
+    /// A settings page's name on its tab.
+    const fn tab_label(self) -> K {
         match self {
-            Self::EmuSettings => K::PageEmulation,
-            Self::Preferences => K::PageGeneral,
-            Self::VideoSettings => K::PageGraphics,
-            Self::AudioSettings => K::PageAudio,
-            Self::Input => K::PageControls,
-            Self::Interface => K::PageInterface,
-            Self::Paths => K::PagePaths,
+            Self::Console => K::TabConsole,
+            Self::SdCards => K::TabSdCards,
+            Self::Power => K::TabPower,
+            Self::DateTime => K::TabDateTime,
+            Self::Names => K::TabNames,
+            Self::EmuSettings => K::TabSpeed,
+            Self::Advanced => K::TabAdvanced,
+            Self::VideoSettings => K::TabRendering,
+            Self::Interface => K::TabAppearance,
+            Self::Preferences => K::TabWindow,
             _ => self.title(),
         }
     }
@@ -153,6 +237,10 @@ impl Pane {
             Self::Paths => K::PathSettings,
             Self::About => K::AboutTitle,
             Self::GameProperties => K::GamePropertiesTitle,
+            Self::Console => K::TabConsole,
+            Self::SdCards => K::TabSdCards,
+            Self::Names => K::TabNames,
+            Self::Advanced => K::TabAdvanced,
         }
     }
 
@@ -215,15 +303,21 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
         .min_size(SETTINGS_SIZE)
         .show(ctx, |ui| {
             let tr = app.translations.get(&app.language);
+            let group = SettingsGroup::of(page).unwrap_or(SettingsGroup::System);
+            // Each group reopens on the tab it was left on.
+            let last_tab = |group: SettingsGroup| egui::Id::unique(("lunaris-settings-tab", group));
+            ui.ctx().data_mut(|d| d.insert_temp(last_tab(group), page));
             egui::Panel::left("settings-pages").resizable(false).exact_size(150.0).show(ui, |ui| {
                 egui::ScrollArea::vertical().id_salt("settings-navigation").show(ui, |ui| {
                     ui.add_space(4.0);
-                    for choice in Pane::SETTINGS {
-                        let label = tr.t(choice.page_label());
-                        let button = egui::Button::selectable(choice == page, label)
-                            .min_size(egui::vec2(ui.available_width(), 26.0));
-                        if ui.add(button).clicked() {
-                            picked = Some(choice);
+                    for choice in SettingsGroup::ALL {
+                        let button =
+                            egui::Button::selectable(choice == group, tr.t(choice.label()))
+                                .min_size(egui::vec2(ui.available_width(), 26.0));
+                        if ui.add(button).clicked() && choice != group {
+                            let first = choice.pages()[0];
+                            let tab = ui.ctx().data(|d| d.get_temp(last_tab(choice)));
+                            picked = Some(tab.unwrap_or(first));
                         }
                     }
                 });
@@ -240,9 +334,21 @@ fn settings_dialog(app: &mut MelonEgui, ctx: &Context, page: Pane, centre: egui:
                     });
                 });
             });
-            let heading = tr.s(page.title());
+            let heading = tr.s(group.label());
+            let tabs: Vec<(Pane, String)> =
+                group.pages().iter().map(|&tab| (tab, tr.s(tab.tab_label()))).collect();
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.heading(heading);
+                if tabs.len() > 1 {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (tab, label) in tabs {
+                            if ui.selectable_label(tab == page, label).clicked() {
+                                picked = Some(tab);
+                            }
+                        }
+                    });
+                }
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt("settings-page")
@@ -268,7 +374,11 @@ fn body(app: &mut MelonEgui, pane: Pane, ui: &mut egui::Ui) {
         Pane::RamSearch => ram_search(app, ui),
         Pane::DateTime => date_time(app, ui),
         Pane::Input => input(app, ui),
+        Pane::Console => console_settings(app, ui),
+        Pane::SdCards => sd_cards(app, ui),
+        Pane::Names => names(app, ui),
         Pane::EmuSettings => emu_settings(app, ui),
+        Pane::Advanced => advanced(app, ui),
         Pane::Preferences => preferences(app, ui),
         Pane::VideoSettings => video_settings(app, ui),
         Pane::Screens => screen_settings(app, ui),

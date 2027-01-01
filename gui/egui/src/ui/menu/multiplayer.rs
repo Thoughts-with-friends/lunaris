@@ -58,6 +58,9 @@ fn remote_menu(app: &MelonEgui, ui: &mut Ui, m: &mut Picked) {
     // Also while one is still being set up: Stop is how a host gives up
     // waiting, or a client gives up knocking.
     m.item(app, ui, running, K::StopRemoteDesktop, Action::StopRemoteDesktop);
+    ui.separator();
+    // The addresses, the port and the stream's settings are all on that page.
+    m.item(app, ui, true, K::RdNetworkSettings, Action::OpenPage(Pane::Wireless));
     if let Some(stats) = app.remote_stats {
         ui.separator();
         ui.small(format!(

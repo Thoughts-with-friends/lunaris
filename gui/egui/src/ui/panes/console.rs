@@ -10,19 +10,22 @@ use super::*;
 /// they are read back from the core each frame instead of being mirrored here
 /// — a cart that opens the lid itself is then visible in the dialog.
 pub(super) fn power(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    let Some((lid, battery)) = app.power_state() else {
+    let Some(power) = app.power_state() else {
         ui.label(app.i18n().t(K::NoCartRunning));
         return;
     };
 
-    let mut closed = lid;
+    let mut closed = power.lid_closed;
     if ui.checkbox(&mut closed, app.i18n().t(K::LidClosed)).changed() {
         app.set_lid_closed(closed);
     }
     ui.label(app.i18n().t(K::LidExplained));
     ui.separator();
 
-    let mut okay = battery;
+    if let Some(battery) = power.dsi_battery {
+        return dsi_battery(app, ui, battery);
+    }
+    let mut okay = power.battery_okay;
     ui.label(app.i18n().t(K::BatteryLevel));
     let mut changed = ui.radio_value(&mut okay, true, app.i18n().t(K::BatteryOkay)).changed();
     changed |= ui.radio_value(&mut okay, false, app.i18n().t(K::BatteryLow)).changed();
@@ -30,6 +33,25 @@ pub(super) fn power(app: &mut MelonEgui, ui: &mut egui::Ui) {
         app.set_battery_okay(okay);
     }
     ui.label(app.i18n().t(K::BatteryExplained));
+}
+
+/// melonDS's DSi battery group: a level in five steps, and the charger.
+fn dsi_battery(app: &mut MelonEgui, ui: &mut egui::Ui, battery: melon_core_api::DsiBattery) {
+    use melon_core_api::DSI_BATTERY_LEVELS;
+    let tr = app.i18n();
+    // The step at or above the level, as melonDS's dialog places its slider.
+    let mut step = DSI_BATTERY_LEVELS.iter().position(|&level| battery.level <= level).unwrap_or(4);
+    let mut charging = battery.charging;
+    let slider = egui::Slider::new(&mut step, 0..=4)
+        .text(tr.t(K::BatteryLevel))
+        .custom_formatter(|step, _| format!("{}%", (step as u32).saturating_mul(25)));
+    let mut changed = ui.add(slider).changed();
+    changed |= ui.checkbox(&mut charging, tr.t(K::BatteryCharging)).changed();
+    ui.label(tr.t(K::DsiBatteryExplained));
+    if changed {
+        let level = DSI_BATTERY_LEVELS.get(step).copied().unwrap_or(0xF);
+        app.set_dsi_battery(melon_core_api::DsiBattery { level, charging });
+    }
 }
 
 /// What the last stopped console left behind.

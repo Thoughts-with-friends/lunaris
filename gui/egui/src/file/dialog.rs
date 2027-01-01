@@ -50,11 +50,22 @@ impl MelonEgui {
             }
             return;
         }
+        if let DialogPurpose::ShareSave(generation) = purpose {
+            use crate::guest::RomSwitch;
+            if self.instance(REMOTE_INSTANCE).is_some_and(|it| it.generation == generation)
+                && let Some(guest) = self.guest_of(REMOTE_INSTANCE)
+                && let Ok(mut out) = guest.output.lock()
+                && matches!(out.switch, RomSwitch::SavePicking)
+            {
+                out.switch = path.map_or(RomSwitch::Declined, RomSwitch::SaveSelected);
+            }
+            return;
+        }
         // Cancelled. Not worth an OSD message: the user knows they cancelled.
         let Some(path) = path else { return };
         match purpose {
             DialogPurpose::OpenRom => self.load(&path),
-            DialogPurpose::GuestOpenRom(..) => unreachable!(),
+            DialogPurpose::GuestOpenRom(..) | DialogPurpose::ShareSave(_) => unreachable!(),
             DialogPurpose::ImportSave => self.import_savefile_from(&path),
             DialogPurpose::ExportSave => self.export_savefile_to(&path),
             DialogPurpose::RemoteImport(id) => self.remote_file(id, path, false),
@@ -86,6 +97,10 @@ impl MelonEgui {
             DialogPurpose::GuestLoadState(instance) => {
                 self.command_guest(instance, crate::guest::Command::LoadState(None, Some(path)));
             }
+            DialogPurpose::SystemFile(file) => {
+                *file.slot(&mut self.system) = Some(path);
+                self.persist();
+            }
             DialogPurpose::Directory(1, setting) => {
                 setting.set(self, path);
                 self.persist();
@@ -111,6 +126,24 @@ impl MelonEgui {
             "states" => self.state_dir.clone(),
             _ => Some(crate::file::settings::instance_data_dir(self.active_instance, kind)),
         }
+    }
+
+    /// Ask for one of the files the console starts from.
+    pub fn ask_for_system_file(&mut self, file: crate::ui::panes::SystemFile) {
+        use crate::file::picker::Request;
+        let current = file.slot(&mut self.system).clone();
+        let directory = current.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+        let title = self.i18n().s(K::PickDsiFile);
+        let all = self.i18n().s(K::AllFiles);
+        let request = if file.is_folder() {
+            Request::folder(title).directory(current)
+        } else if file.is_sd_image() {
+            // A new image is made where the user names it.
+            Request::save(title).any_file(&all).file_name("sd.bin").directory(directory)
+        } else {
+            Request::open(title).any_file(&all).directory(directory)
+        };
+        self.ask(DialogPurpose::SystemFile(file), request);
     }
 
     /// Ask for a directory for one of the Path settings.

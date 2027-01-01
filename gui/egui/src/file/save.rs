@@ -27,7 +27,7 @@ impl MelonEgui {
                 // A save carried over from another emulator has whatever name
                 // that emulator gave it, and one the dialog will not show is one
                 // that cannot be imported at all.
-                .any_file()
+                .any_file(self.i18n().t(K::AllFiles))
                 .directory(self.dialog_dir("saves")),
         );
     }
@@ -103,6 +103,12 @@ impl MelonEgui {
             Ok(()) => {
                 self.undo_state = None;
                 self.frames_run = 0;
+                // It is a new core, with the default renderer, no JIT and no
+                // cheats: everything is pushed into it again.
+                self.applied_render = None;
+                self.applied_cheats = None;
+                self.applied_renderer = None;
+                self.applied_jit = None;
                 let fit = describe_fit(self.i18n(), raw.len(), wanted);
                 self.post_ok(self.i18n().f(K::Imported, &[&path.display(), &fit]));
             }

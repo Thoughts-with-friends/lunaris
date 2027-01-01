@@ -18,7 +18,12 @@ use std::{
 
 use crate::{
     arm_interpreter::{InstrTable, branch::a_blx_imm},
-    logging::{error, warn},
+    debug::{
+        GdbArgs,
+        gdb_arch::Register,
+        gdb_stub::{GdbStub, StubCallbacks, StubState, TgtStatus},
+    },
+    logging::{error, info, warn},
     mem::{DTCM_PHYSICAL_SIZE, HeapMem, ITCM_PHYSICAL_SIZE, MemRegion, boxed_array},
     nds::{IRQ_VBLANK, NdsPtr},
     platform::StopReason,
@@ -107,6 +112,12 @@ pub struct Arm {
     #[cfg(all(feature = "jit", target_arch = "x86_64"))]
     pub fast_block_lookup_size: u32,
 
+    /// The GDB stub, once [`ArmCpu::set_gdb_args`] gave it a port.
+    pub gdb_stub: Option<Box<GdbStub>>,
+    pub break_on_startup: bool,
+    pub is_single_step: bool,
+    pub break_req: bool,
+
     _pin: PhantomPinned,
 }
 
@@ -139,6 +150,10 @@ impl Arm {
             fast_block_lookup_start: 0,
             #[cfg(all(feature = "jit", target_arch = "x86_64"))]
             fast_block_lookup_size: 0,
+            gdb_stub: None,
+            break_on_startup: false,
+            is_single_step: false,
+            break_req: false,
             _pin: PhantomPinned,
         }
     }
@@ -253,7 +268,7 @@ fn parallel_cycles(num_c: i32, num_d: i32, overlap: i32) -> i32 {
 /// Data reads give `None` after a data abort. By then the abort has switched
 /// register banks, so melonDS's destination pointer would write to the wrong
 /// bank; callers leave the register alone.
-pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
+pub trait ArmCpu: DerefMut<Target = Arm> + StubCallbacks + Sized + 'static {
     /// 0 = ARM9, 1 = ARM7.
     const NUM: u32;
     /// `NUM` as it is in log messages.
@@ -292,10 +307,29 @@ pub trait ArmCpu: DerefMut<Target = Arm> + Sized + 'static {
         0
     }
 
+    /// `ARM::SetGdbArgs`: `None` closes the stub.
+    fn set_gdb_args(&mut self, gdb: Option<GdbArgs>) {
+        if let Some(stub) = self.gdb_stub.as_mut() {
+            stub.close();
+        }
+        if let Some(gdb) = gdb {
+            let port = if Self::NUM != 0 { gdb.port_arm7 } else { gdb.port_arm9 };
+            let mut stub = self.gdb_stub.take().unwrap_or_default();
+            stub.init(Self::NAME, port);
+            self.gdb_stub = Some(stub);
+            self.break_on_startup =
+                if Self::NUM != 0 { gdb.arm7_break_on_startup } else { gdb.arm9_break_on_startup };
+        }
+        self.is_single_step = false;
+    }
+
     fn reset_common(&mut self) {
         self.cycles = 0;
         self.halted = 0;
         self.irq = false;
+
+        self.is_single_step = false;
+        self.break_req = false;
 
         self.r = [0; 16];
         self.cpsr = 0x0000_00D3;
@@ -581,8 +615,12 @@ impl Armv5 {
         if self.r[15] & 0x2 != 0 { 0 } else { self.code_cycles }
     }
 
-    /// Runs until `arm9_target`.
-    pub fn execute(&mut self) {
+    /// Runs until `arm9_target`; `GDB` is melonDS's `InterpreterGDB` mode.
+    pub fn execute<const GDB: bool>(&mut self) {
+        if GDB {
+            gdb_check_b(self);
+        }
+
         let mut nds = self.nds;
 
         if self.halted != 0 {
@@ -601,6 +639,11 @@ impl Armv5 {
 
         while nds.arm9_timestamp < nds.arm9_target {
             if self.cpsr & CPSR_THUMB != 0 {
+                if GDB {
+                    gdb_check_c(self);
+                }
+
+                // prefetch
                 self.advance_pipeline(2);
                 if self.r[15] & 0x2 != 0 {
                     self.next_instr[1] >>= 16;
@@ -612,6 +655,11 @@ impl Armv5 {
                 let icode = (self.cur_instr >> 6) & 0x3FF;
                 InstrTable::<Self>::THUMB[icode as usize](self);
             } else {
+                if GDB {
+                    gdb_check_c(self);
+                }
+
+                // prefetch
                 self.advance_pipeline(4);
                 self.next_instr[1] = self.code_read32(self.arm.r[15], false);
 
@@ -853,8 +901,12 @@ impl Armv4 {
         self.data_cycles = self.data_cycles.wrapping_add(self.timing(addr, S32));
     }
 
-    /// Runs until `arm7_target`.
-    pub fn execute(&mut self) {
+    /// Runs until `arm7_target`; `GDB` is melonDS's `InterpreterGDB` mode.
+    pub fn execute<const GDB: bool>(&mut self) {
+        if GDB {
+            gdb_check_b(self);
+        }
+
         let mut nds = self.nds;
 
         if self.halted != 0 {
@@ -873,12 +925,22 @@ impl Armv4 {
 
         while nds.arm7_timestamp < nds.arm7_target {
             if self.cpsr & CPSR_THUMB != 0 {
+                if GDB {
+                    gdb_check_c(self);
+                }
+
+                // prefetch
                 self.advance_pipeline(2);
                 self.next_instr[1] = nds.arm7_read::<u16>(self.r[15]).into();
 
                 let icode = (self.cur_instr >> 6) & 0x3FF;
                 InstrTable::<Self>::THUMB[icode as usize](self);
             } else {
+                if GDB {
+                    gdb_check_c(self);
+                }
+
+                // prefetch
                 self.advance_pipeline(4);
                 self.next_instr[1] = nds.arm7_read(self.r[15]);
 
@@ -908,7 +970,12 @@ impl Armv4 {
         if self.halted == 2 {
             self.halted = 0;
         }
-        // TODO(port): halted == 4, DSi soft reset
+
+        if self.halted == 4 {
+            debug_assert_eq!(nds.console_type, 1);
+            nds.soft_reset();
+            self.halted = 2;
+        }
     }
 }
 
@@ -1037,5 +1104,452 @@ impl ArmCpu for Armv4 {
             parallel_cycles(num_c, num_d, 3)
         };
         self.add_cycles(cycles);
+    }
+}
+
+// ---- GDB ------------------------------------------------------------------
+
+/// Hands `cpu` to its stub as the CPU the stub debugs, if it has one.
+fn with_gdb_stub<C: ArmCpu>(
+    cpu: &mut C,
+    f: impl FnOnce(&mut GdbStub, &mut C) -> StubState,
+) -> Option<StubState> {
+    let mut stub = cpu.gdb_stub.take()?;
+    let st = f(&mut stub, cpu);
+    cpu.gdb_stub = Some(stub);
+    Some(st)
+}
+
+impl Arm {
+    fn set_gdb_state(&mut self, st: StubState) {
+        self.is_single_step = st == StubState::Step;
+        self.break_req = matches!(st, StubState::Attach | StubState::Break);
+    }
+
+    /// The address of the instruction about to run.
+    const fn gdb_pc(&self) -> u32 {
+        self.r[15].wrapping_sub(if self.cpsr & CPSR_THUMB != 0 { 2 } else { 4 })
+    }
+
+    const fn mode_is(&self, mode: u32) -> bool {
+        self.cpsr & 0x1F == mode
+    }
+}
+
+/// `ARM::GdbCheckA`, at the start of a frame (`CheckGdbIncoming`).
+pub fn gdb_check_a<C: ArmCpu>(cpu: &mut C) {
+    if !cpu.is_single_step && !cpu.break_req {
+        // check if eg. break signal is incoming etc.
+        let wait = cpu.break_on_startup;
+        let st =
+            with_gdb_stub(cpu, |stub, cpu| stub.enter(cpu, false, TgtStatus::NoEvent, !0, wait));
+        cpu.break_on_startup = false;
+        if let Some(st) = st {
+            cpu.set_gdb_state(st);
+        }
+    }
+}
+
+/// `ARM::GdbCheckB`, when `Execute` starts.
+fn gdb_check_b<C: ArmCpu>(cpu: &mut C) {
+    if cpu.is_single_step || cpu.break_req {
+        // use else here or we single-step the same insn twice in gdb
+        let pc_real = cpu.gdb_pc();
+        if let Some(st) = with_gdb_stub(cpu, |stub, cpu| {
+            stub.enter(cpu, true, TgtStatus::SingleStep, pc_real, false)
+        }) {
+            cpu.set_gdb_state(st);
+        }
+    }
+}
+
+/// `ARM::GdbCheckC`, before each instruction.
+#[inline]
+fn gdb_check_c<C: ArmCpu>(cpu: &mut C) {
+    let pc_real = cpu.gdb_pc();
+    let st = with_gdb_stub(cpu, |stub, cpu| stub.check_bkpt(cpu, pc_real, true, true));
+    match st {
+        Some(StubState::CheckNoHit) | None => gdb_check_b(cpu),
+        Some(st) => cpu.set_gdb_state(st),
+    }
+}
+
+/// An undefined instruction at `pc`: the client hears of it, and stops the CPU
+/// there if it is connected.
+pub fn gdb_fault_insn<C: ArmCpu>(cpu: &mut C, pc: u32) {
+    with_gdb_stub(cpu, |stub, cpu| {
+        let stay = stub.is_connected();
+        stub.enter(cpu, stay, TgtStatus::FaultInsn, pc, false)
+    });
+}
+
+/// `ARM::ReadReg`: 15 is the pc of the instruction about to run.
+fn gdb_read_reg(arm: &Arm, reg: Register) -> u32 {
+    use Register as R;
+    let r = reg.index();
+
+    match reg {
+        _ if reg < R::Pc => arm.r[r],
+        R::Pc => arm.gdb_pc(),
+        R::Cpsr => arm.cpsr,
+        R::SpUsr | R::LrUsr => {
+            let r = r.wrapping_sub(R::SpUsr.index());
+            if arm.mode_is(0x10) || arm.mode_is(0x1F) {
+                return arm.r[13_usize.wrapping_add(r)];
+            }
+            match arm.cpsr & 0x1F {
+                0x11 => arm.r_fiq[5_usize.wrapping_add(r)],
+                0x12 => arm.r_irq[r],
+                0x13 => arm.r_svc[r],
+                0x17 => arm.r_abt[r],
+                0x1B => arm.r_und[r],
+                _ => {
+                    warn!("GDB reg read: unknown reg no {r}");
+                    0xDEAD_BEEF
+                }
+            }
+        }
+        R::R8Fiq | R::R9Fiq | R::R10Fiq | R::R11Fiq | R::R12Fiq | R::SpFiq | R::LrFiq => {
+            let r = r.wrapping_sub(R::R8Fiq.index());
+            if arm.mode_is(0x11) { arm.r[8_usize.wrapping_add(r)] } else { arm.r_fiq[r] }
+        }
+        R::SpIrq | R::LrIrq => {
+            let r = r.wrapping_sub(R::SpIrq.index());
+            if arm.mode_is(0x12) { arm.r[13_usize.wrapping_add(r)] } else { arm.r_irq[r] }
+        }
+        R::SpSvc | R::LrSvc => {
+            let r = r.wrapping_sub(R::SpSvc.index());
+            if arm.mode_is(0x13) { arm.r[13_usize.wrapping_add(r)] } else { arm.r_svc[r] }
+        }
+        R::SpAbt | R::LrAbt => {
+            let r = r.wrapping_sub(R::SpAbt.index());
+            if arm.mode_is(0x17) { arm.r[13_usize.wrapping_add(r)] } else { arm.r_abt[r] }
+        }
+        R::SpUnd | R::LrUnd => {
+            let r = r.wrapping_sub(R::SpUnd.index());
+            if arm.mode_is(0x1B) { arm.r[13_usize.wrapping_add(r)] } else { arm.r_und[r] }
+        }
+        R::SpsrFiq => {
+            if arm.mode_is(0x11) {
+                arm.cpsr
+            } else {
+                arm.r_fiq[7]
+            }
+        }
+        R::SpsrIrq => {
+            if arm.mode_is(0x12) {
+                arm.cpsr
+            } else {
+                arm.r_irq[2]
+            }
+        }
+        R::SpsrSvc => {
+            if arm.mode_is(0x13) {
+                arm.cpsr
+            } else {
+                arm.r_svc[2]
+            }
+        }
+        R::SpsrAbt => {
+            if arm.mode_is(0x17) {
+                arm.cpsr
+            } else {
+                arm.r_abt[2]
+            }
+        }
+        R::SpsrUnd => {
+            if arm.mode_is(0x1B) {
+                arm.cpsr
+            } else {
+                arm.r_und[2]
+            }
+        }
+        _ => {
+            warn!("GDB reg read: unknown reg no {r}");
+            0xDEAD_BEEF
+        }
+    }
+}
+
+/// `ARM::WriteReg`: writing the pc jumps there.
+fn gdb_write_reg<C: ArmCpu>(cpu: &mut C, reg: Register, v: u32) {
+    use Register as R;
+    let r = reg.index();
+    let arm: &mut Arm = cpu;
+
+    let slot: &mut u32 = match reg {
+        R::Pc => {
+            cpu.jump_to(v, false);
+            return;
+        }
+        _ if reg < R::Pc => &mut arm.r[r],
+        R::Cpsr => &mut arm.cpsr,
+        R::SpUsr | R::LrUsr => {
+            let r = r.wrapping_sub(R::SpUsr.index());
+            if arm.mode_is(0x10) || arm.mode_is(0x1F) {
+                &mut arm.r[13_usize.wrapping_add(r)]
+            } else {
+                match arm.cpsr & 0x1F {
+                    0x11 => &mut arm.r_fiq[5_usize.wrapping_add(r)],
+                    0x12 => &mut arm.r_irq[r],
+                    0x13 => &mut arm.r_svc[r],
+                    0x17 => &mut arm.r_abt[r],
+                    0x1B => &mut arm.r_und[r],
+                    _ => return,
+                }
+            }
+        }
+        R::R8Fiq | R::R9Fiq | R::R10Fiq | R::R11Fiq | R::R12Fiq | R::SpFiq | R::LrFiq => {
+            let r = r.wrapping_sub(R::R8Fiq.index());
+            if arm.mode_is(0x11) { &mut arm.r[8_usize.wrapping_add(r)] } else { &mut arm.r_fiq[r] }
+        }
+        R::SpIrq | R::LrIrq => {
+            let r = r.wrapping_sub(R::SpIrq.index());
+            if arm.mode_is(0x12) { &mut arm.r[13_usize.wrapping_add(r)] } else { &mut arm.r_irq[r] }
+        }
+        R::SpSvc | R::LrSvc => {
+            let r = r.wrapping_sub(R::SpSvc.index());
+            if arm.mode_is(0x13) { &mut arm.r[13_usize.wrapping_add(r)] } else { &mut arm.r_svc[r] }
+        }
+        R::SpAbt | R::LrAbt => {
+            let r = r.wrapping_sub(R::SpAbt.index());
+            if arm.mode_is(0x17) { &mut arm.r[13_usize.wrapping_add(r)] } else { &mut arm.r_abt[r] }
+        }
+        R::SpUnd | R::LrUnd => {
+            let r = r.wrapping_sub(R::SpUnd.index());
+            if arm.mode_is(0x1B) { &mut arm.r[13_usize.wrapping_add(r)] } else { &mut arm.r_und[r] }
+        }
+        R::SpsrFiq => {
+            if arm.mode_is(0x11) {
+                &mut arm.cpsr
+            } else {
+                &mut arm.r_fiq[7]
+            }
+        }
+        R::SpsrIrq => {
+            if arm.mode_is(0x12) {
+                &mut arm.cpsr
+            } else {
+                &mut arm.r_irq[2]
+            }
+        }
+        R::SpsrSvc => {
+            if arm.mode_is(0x13) {
+                &mut arm.cpsr
+            } else {
+                &mut arm.r_svc[2]
+            }
+        }
+        R::SpsrAbt => {
+            if arm.mode_is(0x17) {
+                &mut arm.cpsr
+            } else {
+                &mut arm.r_abt[2]
+            }
+        }
+        R::SpsrUnd => {
+            if arm.mode_is(0x1B) {
+                &mut arm.cpsr
+            } else {
+                &mut arm.r_und[2]
+            }
+        }
+        _ => {
+            warn!("GDB reg write: unknown reg no {r} (write 0x{v:08x})");
+            return;
+        }
+    };
+    *slot = v;
+}
+
+/// `ARM::ResetGdb`
+fn gdb_reset(arm: &Arm) {
+    let mut nds = arm.nds;
+    nds.reset();
+    nds.gpu.start_frame(); // need this to properly kick off the scheduler & frame output
+}
+
+/// `ARM::RemoteCmd`: whether `cmd`, a C string, asks for a reset.
+fn gdb_is_reset_cmd(cmd: &[u8]) -> bool {
+    let cmd = cmd.split(|&b| b == 0).next().unwrap_or_default();
+    info!("[ARMGDB] Rcmd: \"{}\"", String::from_utf8_lossy(cmd));
+    cmd == b"reset" || cmd == b"r"
+}
+
+/// A TCM's little-endian value of `bits` at `offset`, which wraps in it.
+fn tcm_read(mem: &[u8], offset: usize, bits: u32) -> u32 {
+    let mask = mem.len().wrapping_sub(1);
+    (0..(bits >> 3) as usize).fold(0, |v, i| {
+        v | u32::from(mem[offset.wrapping_add(i) & mask]).wrapping_shl(i.wrapping_mul(8) as u32)
+    })
+}
+
+fn tcm_write(mem: &mut [u8], offset: usize, bits: u32, v: u32) {
+    let mask = mem.len().wrapping_sub(1);
+    for (i, b) in v.to_le_bytes().into_iter().take((bits >> 3) as usize).enumerate() {
+        mem[offset.wrapping_add(i) & mask] = b;
+    }
+}
+
+impl StubCallbacks for Armv5 {
+    fn get_cpu(&self) -> u32 {
+        9
+    }
+
+    fn read_reg(&mut self, reg: Register) -> u32 {
+        gdb_read_reg(self, reg)
+    }
+
+    fn write_reg(&mut self, reg: Register, value: u32) {
+        gdb_write_reg(self, reg, value);
+    }
+
+    fn read_mem(&mut self, addr: u32, len: u32) -> u32 {
+        if !matches!(len, 8 | 16 | 32) {
+            return 0xFEED_FACE;
+        }
+        if let Some((tcm, offset)) = self.tcm(addr) {
+            return tcm_read(tcm, offset, len);
+        }
+
+        let mut nds = self.nds;
+        match len {
+            8 => nds.arm9_read::<u8>(addr).into(),
+            16 => nds.arm9_read::<u16>(addr).into(),
+            _ => nds.arm9_read::<u32>(addr),
+        }
+    }
+
+    fn write_mem(&mut self, addr: u32, len: u32, value: u32) {
+        if !matches!(len, 8 | 16 | 32) {
+            return;
+        }
+        if let Some((tcm, offset)) = self.tcm(addr) {
+            tcm_write(tcm, offset, len, value);
+            return;
+        }
+
+        let mut nds = self.nds;
+        match len {
+            8 => nds.arm9_write(addr, value as u8),
+            16 => nds.arm9_write(addr, value as u16),
+            _ => nds.arm9_write(addr, value),
+        }
+    }
+
+    fn reset_gdb(&mut self) {
+        gdb_reset(self);
+    }
+
+    fn remote_cmd(&mut self, cmd: &[u8]) -> i32 {
+        if gdb_is_reset_cmd(cmd) {
+            self.reset();
+            return 0;
+        }
+
+        1 // not implemented (yet)
+    }
+}
+
+impl StubCallbacks for Armv4 {
+    fn get_cpu(&self) -> u32 {
+        7
+    }
+
+    fn read_reg(&mut self, reg: Register) -> u32 {
+        gdb_read_reg(self, reg)
+    }
+
+    fn write_reg(&mut self, reg: Register, value: u32) {
+        gdb_write_reg(self, reg, value);
+    }
+
+    fn read_mem(&mut self, addr: u32, len: u32) -> u32 {
+        let mut nds = self.nds;
+        match len {
+            8 => nds.arm7_read::<u8>(addr).into(),
+            16 => nds.arm7_read::<u16>(addr).into(),
+            32 => nds.arm7_read::<u32>(addr),
+            _ => 0xFEED_FACE,
+        }
+    }
+
+    fn write_mem(&mut self, addr: u32, len: u32, value: u32) {
+        let mut nds = self.nds;
+        match len {
+            8 => nds.arm7_write(addr, value as u8),
+            16 => nds.arm7_write(addr, value as u16),
+            32 => nds.arm7_write(addr, value),
+            _ => {}
+        }
+    }
+
+    fn reset_gdb(&mut self) {
+        gdb_reset(self);
+    }
+
+    fn remote_cmd(&mut self, cmd: &[u8]) -> i32 {
+        if gdb_is_reset_cmd(cmd) {
+            self.reset();
+            return 0;
+        }
+
+        1 // not implemented (yet)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Write, thread};
+
+    use crate::{
+        arm::ArmCpu,
+        debug::{
+            GdbArgs,
+            tests::{ask, connect, packet, reply},
+        },
+        nds::Nds,
+    };
+
+    #[test]
+    fn a_breakpoint_stops_the_arm9_for_gdb() {
+        let mut nds = Nds::new_for_test();
+        let code = [
+            0xE280_0001_u32, // add r0, r0, #1
+            0xE280_0001,     // add r0, r0, #1
+            0xE280_0001,     // add r0, r0, #1
+            0xEAFF_FFFE,     // b .
+        ];
+        for (i, instr) in code.iter().enumerate() {
+            nds.arm9_write(0x0200_0000_u32.wrapping_add((i as u32).wrapping_mul(4)), *instr);
+        }
+        nds.arm9.jump_to(0x0200_0000, false);
+        nds.set_gdb_args(Some(GdbArgs { arm9_break_on_startup: true, ..GdbArgs::default() }));
+        let port = nds.arm9.gdb_stub.as_ref().and_then(|s| s.local_port()).unwrap();
+
+        let client = thread::spawn(move || {
+            let mut c = connect(port);
+            assert_eq!(ask(&mut c, "?"), "S02");
+            assert_eq!(ask(&mut c, "Z0,2000008,4"), "OK");
+            c.write_all(&packet("c")).unwrap();
+            // the stop, once the CPU reaches the breakpoint
+            let stop = reply(&mut c);
+            let r0 = ask(&mut c, "p0");
+            let pc = ask(&mut c, "pf");
+            assert_eq!(ask(&mut c, "z0,2000008,4"), "OK");
+            assert_eq!(ask(&mut c, "D"), "OK");
+            (stop, r0, pc)
+        });
+
+        // the start of a frame waits for the client, which lets it go on
+        crate::arm::gdb_check_a(&mut nds.arm9);
+        nds.arm9_target = 1000;
+        nds.arm9.execute::<true>();
+
+        let (stop, r0, pc) = client.join().unwrap();
+        assert_eq!(stop, "S05");
+        assert_eq!(r0, "02000000", "two adds ran before it");
+        assert_eq!(pc, "08000002");
+        assert_eq!(nds.arm9.r[0], 3, "the third ran after it");
     }
 }

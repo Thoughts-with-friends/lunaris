@@ -43,6 +43,8 @@ pub struct Settings {
     pub jit: bool,
     /// melonDS's "JIT ▸ Fast memory"; only acted on with the JIT on.
     pub jit_fast_memory: bool,
+    /// Which console the next cart boots on, and what a DSi starts from.
+    pub system: SystemSettings,
     /// Output volume, 0.0 to 1.0.
     pub volume: f32,
     /// Where savestates go. Empty means "beside the ROM", melonDS's default.
@@ -89,6 +91,135 @@ pub struct Settings {
     pub window: crate::app::WindowConfig,
 }
 
+/// melonDS's `Emu.ConsoleType`, `DSi.*` and `DLDI.*` settings.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SystemSettings {
+    /// A DSi rather than a DS.
+    pub dsi: bool,
+    /// `DSi.ExternalBIOSEnable`: the three dumps below in place of the free
+    /// BIOS and the generated firmware.
+    pub dsi_external_bios: bool,
+    pub dsi_bios9: Option<PathBuf>,
+    pub dsi_bios7: Option<PathBuf>,
+    pub dsi_firmware: Option<PathBuf>,
+    /// `DSi.NANDPath`; without one the cart boots directly.
+    pub dsi_nand: Option<PathBuf>,
+    /// `DSi.DSP.HLE`, on by default as in melonDS.
+    pub dsi_dsp_hle: bool,
+    /// `DSi.SD`.
+    pub dsi_sd: SdCardSettings,
+    /// `DLDI`: the SD card of a homebrew cart, on either console.
+    pub dldi: SdCardSettings,
+    /// `Gdb`: the CPUs' GDB stubs.
+    pub gdb: GdbSettings,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            dsi: false,
+            dsi_external_bios: false,
+            dsi_bios9: None,
+            dsi_bios7: None,
+            dsi_firmware: None,
+            dsi_nand: None,
+            dsi_dsp_hle: true,
+            dsi_sd: SdCardSettings::default(),
+            dldi: SdCardSettings::default(),
+            gdb: GdbSettings::default(),
+        }
+    }
+}
+
+/// melonDS's `Gdb` table, with its default ports.
+#[derive(Clone, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct GdbSettings {
+    pub enabled: bool,
+    pub port_arm9: u16,
+    pub port_arm7: u16,
+    pub arm9_break_on_startup: bool,
+    pub arm7_break_on_startup: bool,
+}
+
+impl Default for GdbSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port_arm9: 3333,
+            port_arm7: 3334,
+            arm9_break_on_startup: false,
+            arm7_break_on_startup: false,
+        }
+    }
+}
+
+impl GdbSettings {
+    fn args(&self) -> Option<melon_core_api::GdbArgs> {
+        self.enabled.then_some(melon_core_api::GdbArgs {
+            port_arm7: self.port_arm7,
+            port_arm9: self.port_arm9,
+            arm7_break_on_startup: self.arm7_break_on_startup,
+            arm9_break_on_startup: self.arm9_break_on_startup,
+        })
+    }
+}
+
+/// One of melonDS's SD card tables.
+#[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SdCardSettings {
+    pub enabled: bool,
+    pub image: Option<PathBuf>,
+    /// Which of [`SD_SIZES`].
+    pub size: usize,
+    pub read_only: bool,
+    pub folder_sync: bool,
+    pub folder: Option<PathBuf>,
+}
+
+/// melonDS's SD card sizes, in bytes: 0 goes by the image or the folder.
+pub const SD_SIZES: [u64; 6] = [0, 256 << 20, 512 << 20, 1024 << 20, 2048 << 20, 4096 << 20];
+
+impl SdCardSettings {
+    /// The card, when it is enabled. An unset image is an empty path, so the
+    /// boot reports it as missing.
+    fn card(&self) -> Option<melon_core_api::SdCard> {
+        self.enabled.then(|| melon_core_api::SdCard {
+            image: self.image.clone().unwrap_or_default(),
+            size: SD_SIZES.get(self.size).copied().unwrap_or(0),
+            read_only: self.read_only,
+            folder: self.folder.clone().filter(|_| self.folder_sync),
+        })
+    }
+}
+
+impl SystemSettings {
+    /// The console these settings make. A dump left unset is read from an
+    /// empty path, so the boot reports it as missing.
+    pub fn system(&self) -> melon_core_api::System {
+        let dldi = self.dldi.card();
+        let gdb = self.gdb.args();
+        if !self.dsi {
+            return melon_core_api::System { dldi, gdb, ..melon_core_api::System::DS };
+        }
+        let path = |path: &Option<PathBuf>| path.clone().unwrap_or_default();
+        let external = self.dsi_external_bios.then(|| melon_core_api::DsiDumps {
+            arm9i_bios: path(&self.dsi_bios9),
+            arm7i_bios: path(&self.dsi_bios7),
+            firmware: path(&self.dsi_firmware),
+        });
+        let setup = melon_core_api::DsiSetup {
+            external,
+            nand: self.dsi_nand.clone(),
+            sd_card: self.dsi_sd.card(),
+            dsp_hle: self.dsi_dsp_hle,
+        };
+        melon_core_api::System { dldi, gdb, ..melon_core_api::System::dsi(setup) }
+    }
+}
+
 /// Where an instance's sound goes.
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,6 +256,7 @@ impl Default for Settings {
             cheats_enabled: false,
             jit: false,
             jit_fast_memory: true,
+            system: SystemSettings::default(),
             volume: 0.2,
             state_dir: None,
             save_dir: None,
@@ -132,7 +264,7 @@ impl Default for Settings {
             // The core's picture is pixel art, and a pale theme washes it out.
             dark_theme: true,
             window_opacity: crate::app::OPACITY_MAX,
-            language: crate::i18n::Language::default(),
+            language: crate::i18n::Language::system(),
             follow_main_language: true,
             username: melon_core_api::DEFAULT_USERNAME.to_owned(),
             lan_host_address: DEFAULT_LAN_HOST.to_owned(),
@@ -407,7 +539,7 @@ fn settings_path(instance: u32) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Pane, RECENT_LIMIT, Settings, app_root_for};
+    use super::{Pane, RECENT_LIMIT, Settings, SystemSettings, app_root_for};
 
     #[test]
     fn startup_restores_tools_but_closes_settings() {
@@ -523,5 +655,23 @@ mod tests {
         // Everything absent keeps its default.
         assert!(settings.dark_theme);
         assert!(settings.recents.is_empty());
+    }
+
+    #[test]
+    fn the_console_follows_the_dsi_settings() {
+        use melon_core_api::{DsiSetup, System};
+        let mut system = SystemSettings::default();
+        assert_eq!(system.system(), System::DS);
+        system.dsi = true;
+        system.dsi_bios9 = Some(PathBuf::from("bios9i.bin"));
+        // The dumps only count once they are switched on; HLE is on by default.
+        assert_eq!(system.system(), System::dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() }));
+        system.dsi_external_bios = true;
+        system.dldi.enabled = true;
+        let made = system.system();
+        let dumps = made.dsi.and_then(|setup| setup.external).unwrap();
+        assert_eq!(dumps.arm9i_bios, Path::new("bios9i.bin"));
+        assert_eq!(dumps.arm7i_bios, Path::new(""), "unset, so the boot says it is missing");
+        assert!(made.dldi.is_some(), "homebrew gets its card on a DSi too");
     }
 }

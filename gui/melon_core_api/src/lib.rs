@@ -19,7 +19,7 @@ use std::{
     cell::RefCell,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicU8, Ordering},
     },
 };
 
@@ -35,11 +35,17 @@ use melon_core::{
     spi_firmware::header,
 };
 
+mod aac;
 mod bridge;
 mod clock;
+mod system;
 use bridge::Bridge;
 pub use clock::utc_now;
-pub use melon_core::spi_firmware::{DEFAULT_USERNAME, nickname_prefix};
+pub use melon_core::{
+    debug::GdbArgs,
+    spi_firmware::{DEFAULT_USERNAME, nickname_prefix},
+};
+pub use system::{DsiDumps, DsiSetup, SdCard, System};
 
 /// Which back end this is.
 pub const BACKEND: &str = "melon_core";
@@ -103,6 +109,17 @@ pub struct Cheat {
     pub code: Vec<u32>,
     pub enabled: bool,
 }
+
+/// The DSi's battery, as its power chip (BPTWL) reports it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DsiBattery {
+    /// 0 to 15; melonDS's dialog offers [`DSI_BATTERY_LEVELS`].
+    pub level: u8,
+    pub charging: bool,
+}
+
+/// `DSi_BPTWL`'s almost empty, low, half, three quarters and full.
+pub const DSI_BATTERY_LEVELS: [u8; 5] = [0x1, 0x3, 0x7, 0xB, 0xF];
 
 /// Rasteriser choice.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -199,6 +216,10 @@ pub fn gl_info() -> Option<String> {
 pub enum Error {
     BadRom,
     Savestate,
+    /// A file a DSi starts from could not be read.
+    System(String),
+    /// The DSi NAND could not be opened with the ARM7i BIOS's key.
+    Nand,
 }
 
 impl std::fmt::Display for Error {
@@ -206,6 +227,8 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::BadRom => "cart rejected (not a parseable NDS ROM)",
             Self::Savestate => "savestate failed",
+            Self::System(reason) => reason.as_str(),
+            Self::Nand => "the DSi NAND cannot be read (it needs the dumped ARM7i BIOS)",
         })
     }
 }
@@ -237,7 +260,7 @@ pub const JIT_AVAILABLE: bool = cfg!(all(feature = "jit", target_arch = "x86_64"
 pub struct Nds {
     core: Box<Core>,
     host: SharedHost,
-    mic_static: Arc<AtomicBool>,
+    mic_level: Arc<AtomicU8>,
     top: Vec<u32>,
     bottom: Vec<u32>,
     have_frame: bool,
@@ -268,36 +291,69 @@ impl Nds {
         instance_id: u32,
         host: Box<dyn Host>,
     ) -> Result<Self, Error> {
-        let cart = parse_rom(rom.to_vec(), NdsCartArgs::default()).map_err(|_| Error::BadRom)?;
-        let mut nds = Self::without_cart(instance_id, host);
+        Self::with_system(rom, save, instance_id, host, &System::DS)
+    }
+
+    /// [`Self::new`] as the console `system` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::BadRom`] when `rom` is not a cartridge's; [`Error::System`] or
+    /// [`Error::Nand`] when a file the DSi starts from is missing or wrong.
+    pub fn with_system(
+        rom: &[u8],
+        save: Option<&[u8]>,
+        instance_id: u32,
+        host: Box<dyn Host>,
+        system: &System,
+    ) -> Result<Self, Error> {
+        let args = NdsCartArgs { sd_card: system.dldi_for(rom)?, ..NdsCartArgs::default() };
+        let cart = parse_rom(rom.to_vec(), args).map_err(|_| Error::BadRom)?;
+        let mut nds = Self::console(instance_id, host, system)?;
         nds.core.set_nds_cart(Some(cart));
         nds.core.set_nds_save(save.unwrap_or_default());
         Ok(nds)
     }
 
-    /// A console with nothing in the slot.
+    /// A DS with nothing in the slot.
     pub fn without_cart(instance_id: u32, host: Box<dyn Host>) -> Self {
+        match Self::console(instance_id, host, &System::DS) {
+            Ok(nds) => nds,
+            Err(_) => unreachable!("a DS needs no files"),
+        }
+    }
+
+    fn console(instance_id: u32, host: Box<dyn Host>, system: &System) -> Result<Self, Error> {
         let host = Arc::new(Mutex::new(host));
-        let mic_static = Arc::new(AtomicBool::new(false));
-        let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_static));
-        let mut core = Core::new(0, Box::new(bridge));
+        let mic_level = Arc::new(AtomicU8::new(0));
+        let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_level));
+        let mut core = Core::new(system.console_type(), Box::new(bridge));
+        if let Some(setup) = &system.dsi {
+            system::install_dsi(&mut core, setup)?;
+        }
+        core.set_gdb_args(system.gdb);
 
         let firmware = &mut core.spi.firmware_mem.firmware;
         let mac = instance_mac(firmware.mac_address(), instance_id);
         firmware.header_mut()[header::MAC_ADDRESS..][..6].copy_from_slice(&mac);
         firmware.update_checksums();
 
-        Self {
+        Ok(Self {
             core,
             host,
-            mic_static,
+            mic_level,
             top: vec![0; SCREEN_WIDTH.wrapping_mul(SCREEN_HEIGHT)],
             bottom: vec![0; SCREEN_WIDTH.wrapping_mul(SCREEN_HEIGHT)],
             have_frame: false,
             render: true,
             screens: 3,
             renderer: Renderer::Software,
-        }
+        })
+    }
+
+    /// Whether this is a DSi.
+    pub const fn is_dsi(&self) -> bool {
+        self.core.console_type == 1
     }
 
     /// The core itself, for what the melonds API does not cover.
@@ -305,9 +361,17 @@ impl Nds {
         &mut self.core
     }
 
-    /// Set the DS profile name before the next direct boot.
+    /// Set the DS profile name before the next direct boot; on a DSi with a
+    /// NAND, also its own settings' nickname, as melonDS's
+    /// `Firmware.OverrideSettings` does.
     pub fn set_username(&mut self, name: &str) {
         self.core.spi.firmware_mem.firmware.set_username(name);
+        if let Some(image) = self.core.sdmmc.nand_mut() {
+            let name = if name.trim().is_empty() { DEFAULT_USERNAME } else { name };
+            let nickname: String = name.chars().take(10).collect();
+            // A NAND that mounted once mounts again; if not, it keeps its name.
+            let _ = system::edit_user_data(image, |settings| settings.set_nickname(&nickname));
+        }
     }
 
     /// Reset and direct-boot into the cart (keeping the save memory).
@@ -377,6 +441,27 @@ impl Nds {
         self.core.spi.power_man.battery_level_okay()
     }
 
+    /// The DSi's battery; `None` on a DS.
+    pub const fn dsi_battery(&mut self) -> Option<DsiBattery> {
+        if !self.is_dsi() {
+            return None;
+        }
+        let bptwl = &self.core.i2c.bptwl;
+        Some(DsiBattery { level: bptwl.battery_level(), charging: bptwl.battery_charging() })
+    }
+
+    /// Sets the DSi's battery, as melonDS's Power management dialog does; a
+    /// level at or below "almost empty" raises the chip's interrupt, so it is
+    /// only written when it changes. Nothing on a DS.
+    pub fn set_dsi_battery(&mut self, battery: DsiBattery) {
+        let Some(now) = self.dsi_battery() else { return };
+        let bptwl = &mut self.core.i2c.bptwl;
+        if now.level != battery.level {
+            bptwl.set_battery_level(battery.level);
+        }
+        bptwl.set_battery_charging(battery.charging);
+    }
+
     /// Sets the RTC to this date/time; it keeps running from there.
     pub fn set_rtc(
         &mut self,
@@ -403,9 +488,9 @@ impl Nds {
         self.core.release_screen();
     }
 
-    /// Mic input as white noise while on (set per frame).
-    pub fn set_mic_static(&mut self, on: bool) {
-        self.mic_static.store(on, Ordering::Relaxed);
+    /// Mic input as white noise at `percent` loudness, 0 for silence (set per frame).
+    pub fn set_mic_level(&mut self, percent: u8) {
+        self.mic_level.store(percent.min(100), Ordering::Relaxed);
     }
 
     /// Whether the framebuffers follow the console (off: they hold the

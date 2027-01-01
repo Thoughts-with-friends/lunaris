@@ -54,11 +54,19 @@ pub(super) fn language_picker(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let tr = app.i18n();
         ui.label(tr.t(I18nKey::LanguageLabel));
-        let current = app
-            .translations
-            .locale(&app.language)
-            .map_or_else(|| app.language.to_string(), |locale| locale.name.clone());
+        let name_of = |language: &crate::i18n::Language| {
+            app.translations
+                .locale(language)
+                .map_or_else(|| language.to_string(), |locale| locale.name.clone())
+        };
+        // What the OS asks for, named, so the entry says what it will give.
+        let system = tr.f(I18nKey::LanguageSystem, &[&name_of(&crate::i18n::Language::system())]);
+        let current =
+            if app.language.is_system() { system.clone() } else { name_of(&app.language) };
         egui::ComboBox::from_id_salt("language").selected_text(current).show_ui(ui, |ui| {
+            if ui.selectable_label(app.language.is_system(), system).clicked() {
+                chosen = Some(crate::i18n::Language::system());
+            }
             for locale in app.translations.locales() {
                 if ui.selectable_label(locale.id == app.language, &locale.name).clicked() {
                     chosen = Some(locale.id.clone());

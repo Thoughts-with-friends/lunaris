@@ -20,10 +20,13 @@ pub struct Tuning {
     /// The most frames a second that are put on the wire.
     ///
     /// The console still runs at 59.83; this is only how often its picture is
-    /// captured. 30 halves the video bandwidth for a cost most players do not
-    /// notice, and — this is the part that matters — **skipping a frame adds no
+    /// captured. 30 halves the video bandwidth, and — this is the part that matters — **skipping a frame adds no
     /// latency at all**: a datagram goes out the instant it is encoded, so what
     /// is traded is smoothness, never immediacy.
+    ///
+    /// Stored under a newer name than the field's: files written while the
+    /// default was 30 hold that value although nobody could choose it.
+    #[serde(rename = "video_fps")]
     pub max_video_fps: u8,
 
     /// The fewest frames a second the adaptive skip will fall to.
@@ -36,7 +39,9 @@ pub struct Tuning {
     ///
     /// Measured over the last second of real datagrams, headers included. When
     /// it is exceeded the frame interval grows; when there is room to spare it
-    /// shrinks back towards [`Self::max_video_fps`].
+    /// shrinks back towards [`Self::max_video_fps`]. Renamed in the file for
+    /// the same reason as that field.
+    #[serde(rename = "video_kbps")]
     pub max_bitrate_kbps: u32,
 
     /// Whether the remote player hears the console.
@@ -67,9 +72,9 @@ impl Default for Tuning {
     fn default() -> Self {
         Self {
             refresh_period: 8,
-            max_video_fps: 30,
+            max_video_fps: 60,
             min_video_fps: 10,
-            max_bitrate_kbps: 3_000,
+            max_bitrate_kbps: 10_000,
             audio: true,
             audio_rate: CONSOLE_SAMPLE_RATE / 2,
             max_audio_lag_ms: 120,
@@ -132,11 +137,19 @@ mod tests {
     use crate::CONSOLE_SAMPLE_RATE;
 
     #[test]
-    fn the_defaults_halve_the_audio_and_the_frame_rate() {
+    fn the_defaults_halve_the_audio_and_send_every_frame() {
         let tuning = Tuning::default();
         assert_eq!(tuning.audio_rate, CONSOLE_SAMPLE_RATE / 2);
-        assert_eq!(tuning.fastest_interval(), 2, "30 fps is every other emulated frame");
+        assert_eq!(tuning.fastest_interval(), 1, "60 fps is every emulated frame");
         assert_eq!(tuning.slowest_interval(), 6, "10 fps is every sixth");
+    }
+
+    /// Files from before the frame rate could be chosen hold the old default.
+    #[test]
+    fn the_old_default_frame_rate_is_not_kept() {
+        let old = r#"{"max_video_fps":30,"max_bitrate_kbps":3000,"port":7100}"#;
+        let tuning: Tuning = serde_json::from_str(old).unwrap();
+        assert_eq!(tuning, Tuning { port: 7100, ..Tuning::default() });
     }
 
     #[test]

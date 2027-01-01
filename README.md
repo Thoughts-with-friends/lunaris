@@ -108,8 +108,14 @@ video, sound and controls still use UDP. Use a private network or VPN.
 1. On the host, open the ROM and select **Multiplayer → Remote Desktop → Host Remote Desktop game**.
 2. On the client, set the host address in **Settings → Network**, then select
    **Multiplayer → Remote Desktop → Join Remote Desktop game**.
-3. Choose an existing remote save, a matching local game from Recent, a file,
-   or a new game. Trust the host only if you want it to receive saves on future
+3. Choose a local save, import a file, or start a new game.
+   Both PCs look for matching saves using Recent and the ROM folder. The
+   picker also suggests standalone `.sav` files by cartridge title or game
+   code and size. Check the edition before selecting a suggested file.
+   If you have no save, select **Ask the host for a copy of a save**.
+   The host can decline or pick a matching file to share. The client receives
+   a separate copy and the original stays on the host.
+   Trust the host only if you want it to receive saves on future
    connections. The host runs the game and can read the save you send.
 4. Use **File → Import savefile** to restart the streamed console with a file
    from the client. **Export savefile** writes a raw copy to the client.
@@ -119,18 +125,36 @@ video, sound and controls still use UDP. Use a private network or VPN.
    decline or open a local file picker. After selection, the client saves the
    previous game and selects a save for the new ROM on the same connection.
    The client cannot browse the host's files.
+6. When the client leaves, the host returns to waiting for a player. Select
+   **Join Remote Desktop game** again to reconnect. To close the room, select
+   **End Remote Desktop session** on the host.
+
+The DS wireless connection can end and restart while the room stays open.
+During fast motion the host sends JPEG pictures for the affected screen.
+Static areas return to RGB565 detail as the tile refresh runs.
+
+The host stamps pictures and sound with one clock, and the client shows each
+picture when its sound is heard. The client scales the picture (xBRZ) to 2K at
+most, so that it stays smooth. **Multiplayer → Remote Desktop → Network
+settings** opens the addresses, frame rate and bit rate limit. The host's frame
+rate and bit rate are the ones used. Changes apply during the session, except
+the port.
 
 ### Remote saves
 
-The client stores `save.sav`, `metadata.json` and `backups/` under
-`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/`. Save changes
+The client reads and writes the same `.sav` as local play in the configured
+save directory (default `instances/instance1/saves/`). Without a matching ROM,
+a new save uses the cartridge code. The client remembers the selected path in
+`instances/instance1/remote/saves/<game-code>/<ROM-SHA-256>/metadata.json`.
+That directory also holds backups. Old standalone remote saves are ignored.
+Save changes
 are checked every two seconds and synced after two matching snapshots. Wait
 for the game to finish saving before disconnecting. A normal disconnect takes
 a final snapshot. **Settings → Network → Remote save data** controls syncing,
 backup retention (five by default), restore and trusted hosts.
 
-Automatic import requires a trusted host, a matching ROM and an intact,
-cleanly synced save. After an interruption, reconnect to the same host to
+Automatic import uses a single matching save on a trusted host.
+Multiple candidates or an interrupted session open the picker. After an interruption, reconnect to the same host to
 check for a recovery copy in `instances/instance2/remote/sessions/`.
 Keep each PC's `instances/instance1/remote/identity.key` private and stable.
 Sharing this file also shares that PC's identity. Losing it can prevent

@@ -18,6 +18,7 @@ pub struct Guest {
     pub(crate) paused: Arc<AtomicBool>,
     /// Frames run, readable without taking the output lock.
     pub(crate) frames: Arc<AtomicU32>,
+    follow: bool,
     pub(crate) handle: Option<JoinHandle<()>>,
 }
 
@@ -25,9 +26,9 @@ impl Guest {
     /// Start the second console on its own thread.
     ///
     /// `host_frame` is the first console's frame count as its own thread
-    /// publishes it ([`crate::app::Console::frame_clock`]): given, this
-    /// console keeps level with it frame for frame (see `run_loop.rs`); `None`
-    /// paces it by the wall clock alone.
+    /// publishes it ([`crate::app::Console::frame_clock`]). Local guests follow
+    /// it frame by frame. Remote Desktop uses it to align after save selection
+    /// and resets, then runs on wall time so streaming and host stalls stay local.
     pub fn spawn(
         cart: Cart,
         mp: Client,
@@ -41,7 +42,7 @@ impl Guest {
         let quit = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
         let frames = Arc::new(AtomicU32::new(start_frame));
-        let follow = host_frame.is_some();
+        let follow = host_frame.is_some() && stream.is_none();
         let host_frame = host_frame.unwrap_or_else(|| Arc::new(AtomicU32::new(start_frame)));
 
         let rom = cart.rom.clone();
@@ -71,7 +72,7 @@ impl Guest {
                 .ok()
         };
 
-        Self { rom, input, output, commands, quit, paused, frames, handle }
+        Self { rom, input, output, commands, quit, paused, frames, follow, handle }
     }
 
     /// Queue a menu command for the console's thread. The result arrives later
@@ -111,9 +112,9 @@ impl Guest {
         self.output.lock().is_ok_and(|out| out.finished)
     }
 
-    /// `(lid closed, battery okay)`, as of the last frame.
-    pub fn power(&self) -> (bool, bool) {
-        self.output.lock().map_or((false, true), |out| out.power)
+    /// The lid and the battery, as of the last frame.
+    pub fn power(&self) -> crate::emu::Power {
+        self.output.lock().map_or_else(|_| crate::emu::Power::default(), |out| out.power)
     }
 
     /// The running cart, once it has booted.
@@ -128,8 +129,11 @@ impl Guest {
 
     /// What the first console's thread watches to wait for this one: its
     /// frame count and whether it is held.
-    pub(crate) fn follower(&self) -> crate::app::Follower {
-        crate::app::Follower { frames: Arc::clone(&self.frames), paused: Arc::clone(&self.paused) }
+    pub(crate) fn follower(&self) -> Option<crate::app::Follower> {
+        self.follow.then(|| crate::app::Follower {
+            frames: Arc::clone(&self.frames),
+            paused: Arc::clone(&self.paused),
+        })
     }
 
     /// Frames run, for the stop report.
@@ -170,9 +174,9 @@ pub(crate) struct Output {
     pub(crate) note: Option<Note>,
     /// Set once the console has stopped for good.
     pub(crate) finished: bool,
-    /// `(lid closed, battery okay)` as the core last said, for the Power
+    /// The lid and the battery as the core last said, for the Power
     /// management dialog.
-    pub(crate) power: (bool, bool),
+    pub(crate) power: crate::emu::Power,
     /// The running cart, for the ROM info and Properties dialogs.
     pub(crate) cart: Option<CartStatus>,
     /// Sound not yet played, interleaved stereo at the SPU's rate. The UI

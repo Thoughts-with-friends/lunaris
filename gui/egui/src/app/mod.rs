@@ -154,11 +154,14 @@ pub enum DialogPurpose {
     GuestImportSave(u32),
     GuestExportSave(u32),
     RemoteImport(u64),
+    ShareSave(u64),
     RemoteExport(u64),
     GuestSaveState(u32),
     GuestLoadState(u32),
     /// A directory for one of the Path settings.
     Directory(u32, crate::ui::panes::PathSetting),
+    /// One of the files the console starts from.
+    SystemFile(crate::ui::panes::SystemFile),
 }
 
 /// The DS video frame rate. See [`crate::emu::FRAME_RATE`].
@@ -252,8 +255,9 @@ pub struct MelonEgui {
     /// Whether to pace the core against wall-clock time. Off, it runs as fast
     /// as it can, matching melonDS's "Limit framerate".
     pub limit_framerate: bool,
-    /// White noise on the microphone, the only mic input this build has.
-    pub mic_static: bool,
+    /// White noise on the microphone, the only mic input this build has:
+    /// its loudness, 0 (silence) to 100 percent. Not saved, as blowing is brief.
+    pub mic_level: u8,
     /// How fast the console runs relative to real time, 0.5x to 4x. Stepped by
     /// the pad's left-stick click and by the Emu settings pane; see
     /// [`crate::speed`] and [`Self::effective_speed`].
@@ -273,6 +277,8 @@ pub struct MelonEgui {
     pub(crate) applied_jit: Option<(bool, bool)>,
     /// melonDS's "JIT ▸ Fast memory".
     pub jit_fast_memory: bool,
+    /// Which console the next cart boots on.
+    pub system: crate::file::settings::SystemSettings,
     /// The Cheat codes dialog's right-hand editor, kept here so the pane itself
     /// stays a function of the app rather than owning state of its own.
     pub cheat_editor: CheatEditor,
@@ -423,15 +429,24 @@ pub struct MelonEgui {
     pub(crate) undo_state: Option<Vec<u8>>,
     /// Emulated frames run since the cart booted, for [`Self::service_shot`].
     pub(crate) frames_run: u64,
-    /// Which key and which pad button each DS button answers to.
+    /// Which keys and which pad inputs each DS button answers to.
     pub bindings: crate::bindings::Bindings,
+    /// The named maps in the instance's `keybinding_presets` folder (see
+    /// [`crate::bindings::Preset`]), and which instance they were read for.
+    pub binding_presets: Vec<crate::bindings::Preset>,
+    pub binding_presets_of: u32,
+    /// The name typed for the next preset to be saved.
+    pub preset_name: String,
+    /// The chord being held while [`Self::listening`] waits.
+    pub capture: crate::bindings::Capture,
     /// The binding the Input dialog is waiting for a press to fill in.
     ///
-    /// While this is set the next key — or the next pad button — is taken as
-    /// the new binding rather than as a button press for the console, which is
+    /// While this is set the next chord held and let go — keys, or pad
+    /// buttons and sticks — is taken as the new binding rather than as a
+    /// button press for the console, which is
     /// why it lives here rather than in the pane: [`Self::advance`] has to know
     /// not to hand that press to the cart.
-    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Device)>,
+    pub listening: Option<(crate::bindings::DsInput, crate::bindings::Target)>,
 
     /// The file dialog that is open, if any, and what it is asking about.
     ///

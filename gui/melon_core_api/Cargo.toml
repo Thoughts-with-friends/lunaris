@@ -24,6 +24,8 @@ jit = ["melon_core/jit"]
 [dependencies]
 glow.workspace = true
 melon_core = { workspace = true, features = ["opengl"] }
+symphonia-codec-aac.workspace = true
+symphonia-core.workspace = true
 
 [lints]
 workspace = true

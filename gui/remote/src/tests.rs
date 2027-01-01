@@ -142,13 +142,13 @@ fn the_stream_reports_what_it_costs() {
 
     println!("first frame        {:>8} B / {} tiles", first.bytes, first.tiles);
     println!("steady frame       {per_frame:>8.0} B");
-    println!("video @ 59.83 fps  {:>8.2} Mbit/s   (every frame)", mbit(super::NATIVE_FPS));
-    println!("video @ 30 fps     {:>8.2} Mbit/s   (the default)", mbit(30.0));
+    println!("video @ 59.83 fps  {:>8.2} Mbit/s   (the default)", mbit(super::NATIVE_FPS));
+    println!("video @ 30 fps     {:>8.2} Mbit/s   (halved)", mbit(30.0));
     println!("video @ 10 fps     {:>8.2} Mbit/s   (the adaptive floor)", mbit(10.0));
     println!("audio @ 48 kHz     {:>8.2} Mbit/s   (untouched)", audio_mbit(48_000));
     println!("audio @ 24 kHz     {:>8.2} Mbit/s   (the default)", audio_mbit(24_000));
     println!(
-        "total, defaults    {:>8.2} Mbit/s   (was {:.2} before either)",
+        "total, halved      {:>8.2} Mbit/s   (was {:.2} before either)",
         mbit(30.0) + audio_mbit(24_000),
         mbit(super::NATIVE_FPS) + audio_mbit(48_000),
     );
@@ -156,7 +156,7 @@ fn the_stream_reports_what_it_costs() {
     // Halving both must be a real halving, not a rounding.
     let before = mbit(super::NATIVE_FPS) + audio_mbit(48_000);
     let after = mbit(30.0) + audio_mbit(24_000);
-    assert!(after * 1.8 < before, "the defaults saved only {:.0}%", (1.0 - after / before) * 100.0);
+    assert!(after * 1.8 < before, "halving saved only {:.0}%", (1.0 - after / before) * 100.0);
 }
 
 // -- a real session, over a link like the one that broke LAN mode ------------
@@ -381,6 +381,51 @@ fn a_capped_frame_rate_sends_fewer_frames_and_still_converges() {
     assert_eq!(got_bottom, want[1]);
 }
 
+/// Over a real session: a picture is held while the sound before it is still
+/// unplayed, and settings changed on the host apply without reconnecting.
+#[test]
+fn pictures_follow_the_sound_and_settings_apply_live() {
+    let addr = free_port();
+    let tuning = Tuning::default();
+    let accepting =
+        std::thread::spawn(move || RemoteHost::accept(addr, tuning, &never()).expect("the host"));
+    let client = RemoteClient::connect("127.0.0.1:0".parse().unwrap(), addr, tuning, &never())
+        .expect("the client connects");
+    let host = accepting.join().expect("the accept thread");
+
+    let (top, bottom) = game_frame(3);
+    host.send_audio(&vec![0i16; 800 * 2]);
+    let mut samples = Vec::new();
+    assert!(eventually(Duration::from_secs(5), || {
+        samples.extend(client.take_audio().0);
+        samples.len() == 400 * 2
+    }));
+    host.send_frame(&top, &bottom);
+    let sent = Instant::now();
+    while client.stats().frames == 0 {
+        assert!(sent.elapsed() < Duration::from_secs(5), "the picture never arrived");
+        std::thread::yield_now();
+    }
+    // Unless this machine stalled past the longest wait, it is held back.
+    let early = client.take_screens_with_sound(Duration::from_millis(100));
+    assert!(early.is_none() || sent.elapsed() > Duration::from_millis(100));
+    if early.is_none() {
+        assert!(eventually(Duration::from_secs(1), || {
+            client.take_screens_with_sound(Duration::from_millis(100)).is_some()
+        }));
+    }
+
+    host.set_tuning(Tuning { max_video_fps: 20, audio: false, ..tuning });
+    let before = host.stats();
+    for _ in 0..30 {
+        host.send_frame(&top, &bottom);
+        host.send_audio(&vec![0i16; 800 * 2]);
+    }
+    let after = host.stats();
+    assert_eq!(after.audio_pairs, before.audio_pairs, "the sound was switched off");
+    assert!(after.frames_skipped - before.frames_skipped >= 20, "a third of the frames at most");
+}
+
 /// A free UDP port on loopback, released for the code under test to bind.
 fn free_port() -> SocketAddr {
     let probe = UdpSocket::bind("127.0.0.1:0").expect("a port");
@@ -492,5 +537,71 @@ fn a_pending_handshake_can_be_cancelled() {
             Err(std::io::ErrorKind::Interrupted),
             "host={host}"
         );
+    }
+}
+
+#[test]
+fn motion_uses_bounded_jpeg_fragments_and_still_screens_recover() {
+    use crate::wire::{Kind, kind_of};
+    let mut encoder = Encoder::new(4);
+    let mut decoder = Decoder::new();
+    let mut packets = Vec::new();
+    let black = screen(|_, _| 0);
+    let moving = screen(|x, y| ((x as u32) << 16) | ((y as u32) << 8) | 0x55);
+    encoder.encode_stream(&black, &black, 1, &mut packets, true);
+    for p in &packets {
+        assert!(decoder.apply(p));
+    }
+    decoder.take_screens().unwrap();
+    let cost = encoder.encode_stream(&moving, &black, 2, &mut packets, true);
+    let mut tiles = Encoder::new(4);
+    tiles.encode(&black, &black, &mut Vec::new());
+    let baseline = tiles.encode(&moving, &black, &mut Vec::new());
+    println!("motion: {} vs {} bytes", cost.bytes, baseline.bytes);
+    assert!(cost.bytes < baseline.bytes / 2);
+    assert!(packets.iter().all(|p| p.len() <= crate::MAX_DATAGRAM));
+    let parts: Vec<_> = packets.iter().filter(|p| kind_of(p) == Some(Kind::Jpeg)).collect();
+    assert!(parts.len() > 1);
+    for p in parts.iter().skip(1).rev() {
+        assert!(decoder.apply(p));
+    }
+    assert!(decoder.take_screens().is_none());
+    let mut late = parts[0].clone();
+    late[5..9].copy_from_slice(&1u32.to_le_bytes());
+    assert!(!decoder.apply(&late));
+    assert!(decoder.apply(parts[0]));
+    let [top, bottom] = decoder.take_screens().unwrap();
+    assert_eq!(bottom, black);
+    assert!(top[100] > 0);
+    for seq in 3..7 {
+        encoder.encode_stream(&moving, &black, seq, &mut packets, true);
+        for p in &packets {
+            assert!(decoder.apply(p));
+        }
+    }
+    assert_eq!(decoder.take_screens().unwrap()[0], quantised(&moving));
+}
+
+#[test]
+fn a_new_client_can_join_the_same_port_immediately() {
+    use crate::control::{Channel, new_key};
+    let addr = free_port();
+    let key = new_key().unwrap();
+    for _ in 0..2 {
+        let accepting = std::thread::spawn(move || {
+            RemoteHost::accept_with_key(addr, Tuning::default(), &never(), key).unwrap()
+        });
+        let _display = RemoteClient::connect(
+            "127.0.0.1:0".parse().unwrap(),
+            addr,
+            Tuning::default(),
+            &never(),
+        )
+        .unwrap();
+        let host = accepting.join().unwrap();
+        let channel = Channel::connect(addr, &new_key().unwrap()).unwrap();
+        assert!(eventually(Duration::from_secs(2), || host.control_connected()));
+        drop(channel);
+        assert!(eventually(Duration::from_secs(2), || host.control_ended()));
     }
 }

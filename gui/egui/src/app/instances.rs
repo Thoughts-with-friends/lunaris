@@ -66,6 +66,7 @@ impl MelonEgui {
             save_dir,
             state_dir,
             username: profile.username.clone(),
+            system: profile.system.system(),
             cheats_enabled: !remote && profile.cheats_enabled,
             instance: id,
         })
@@ -79,7 +80,7 @@ impl MelonEgui {
             Ok(cart) if self.remote_host.is_some() && id == REMOTE_INSTANCE => {
                 self.set_rom_switch(crate::guest::RomSwitch::Selected(cart))
             }
-            Ok(cart) => self.command_guest(id, crate::guest::Command::OpenRom(cart)),
+            Ok(cart) => self.command_guest(id, crate::guest::Command::OpenRom(Box::new(cart))),
             Err(e) => {
                 self.set_rom_switch(crate::guest::RomSwitch::Declined);
                 self.post_error(e);

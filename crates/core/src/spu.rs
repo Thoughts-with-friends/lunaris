@@ -975,7 +975,10 @@ impl Spu {
         let mut nds = self.nds;
         nds.mic.advance(cycles << 1);
 
-        // TODO(port): DSi I2S.SampleClock(output)
+        if nds.console_type == 1 {
+            // for the DSi, we run the I2S interface here, so it can mix in DSP audio
+            nds.i2s.sample_clock(&mut output);
+        }
 
         // The original DS and DS lite degrade the output from 16 to 10 bit before output
         if self.degrade_10bit {

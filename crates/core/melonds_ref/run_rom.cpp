@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <memory>
 #include <new>
+#include "DSi.h"
+#include "FreeBIOS.h"
 #include "NDS.h"
 #include "NDSCart.h"
 #include "Savestate.h"
@@ -59,7 +61,25 @@ int main(int argc, char** argv)
     u32 frames = atoi(argv[2]);
     FILE* dump = argc > 3 ? fopen(argv[3], "wb") : nullptr;
 
-    auto nds = std::make_unique<NDS>();
+    std::unique_ptr<NDS> nds;
+    const char* console = getenv("CONSOLE");
+    if (console && atoi(console) == 1)
+    {
+        // What the frontend passes without external BIOS files or a NAND
+        NDSArgs ndsargs;
+        ndsargs.Firmware = Firmware(1);
+        DSiArgs args {
+            std::move(ndsargs),
+            std::make_unique<DSiBIOSImage>(FreeBIOSGetTwlArm9()),
+            std::make_unique<DSiBIOSImage>(FreeBIOSGetTwlArm7()),
+            std::nullopt,
+            std::nullopt,
+            getenv("DSP_HLE") && atoi(getenv("DSP_HLE")) == 1,
+        };
+        nds = std::make_unique<DSi>(std::move(args));
+    }
+    else
+        nds = std::make_unique<NDS>();
     nds->SetNDSCart(NDSCart::ParseROM(std::move(rom), len));
     nds->MapSharedWRAM(3);
     nds->Reset();

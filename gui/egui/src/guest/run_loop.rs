@@ -12,7 +12,7 @@
 //!   2. paused?        → sleep 4 ms, retry
 //!   3. frame step owed → run those frames now
 //!   4. otherwise keep level with the first console's frame count (one
-//!      frame ahead at most), or — with no first console to follow — run as
+//!      frame ahead at most), or — for streams and standalone guests — run as
 //!      many frames as the wall clock has earned (max 4)
 //!      - input: the UI's sample, or (Remote Desktop) the remote player's,
 //!        re-read before every frame
@@ -27,8 +27,7 @@ pub(crate) struct RunConfig<'a> {
     pub(crate) mp: Client,
     pub(crate) start_frame: u32,
     pub(crate) host_frame: Arc<AtomicU32>,
-    /// Whether `host_frame` is the first console's live count, to keep level
-    /// with, rather than a start value.
+    /// Whether to wait for the first console between frames.
     pub(crate) follow: bool,
     /// Present in Remote Desktop mode; see [`Guest::spawn`].
     pub(crate) stream: Option<Arc<RemoteHost>>,
@@ -262,7 +261,7 @@ fn after_frames(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     // Drained even without a stream: the core buffers its output until read,
     // so leaving it would be a backlog that only grows.
     let samples = emu.drain_audio(AUDIO_DRAIN_PAIRS);
-    let power = (emu.nds.lid_closed(), emu.nds.battery_okay());
+    let power = crate::emu::Power::of(&mut emu.nds);
     match stream {
         Some(stream) if !samples.is_empty() => stream.send_audio(&samples),
         Some(_) => {}
@@ -289,8 +288,8 @@ const AUDIO_BACKLOG: usize = 48_000 / 2;
 
 /// Hand the picture to the UI thread and, in Remote Desktop mode, to the
 /// encoder — both from **one** read of the framebuffers, so neither misses
-/// frames to the other. The encoder runs here, on this thread, so the first
-/// console's frame time is never spent on it.
+/// frames to the other. The network worker compresses the latest
+/// available picture independently of both consoles.
 fn publish(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     let Some((top, bottom)) = emu.nds.framebuffers() else {
         return;

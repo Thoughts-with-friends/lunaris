@@ -6,6 +6,36 @@
 
 use super::*;
 
+/// System ▸ Console: DS or DSi, and the files a DSi starts from.
+pub(super) fn console_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
+    let asked = section(ui, tr.t(K::ConsoleSection), |ui| console_type(ui, tr, &mut app.system));
+    if let Some(file) = asked {
+        app.ask_for_system_file(file);
+    }
+}
+
+/// System ▸ SD cards: the DSi's own slot and the homebrew (DLDI) card.
+pub(super) fn sd_cards(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
+    let system = &mut app.system;
+    let dsi = section(ui, tr.t(K::ConsoleDsi), |ui| {
+        if !system.dsi {
+            ui.small(tr.t(K::SdDsiOnly));
+        }
+        let card = [SystemFile::SdImage, SystemFile::SdFolder];
+        sd_card(ui, tr, system, card, (K::DsiSd, K::DsiSdHint))
+    });
+    let dldi = section(ui, tr.t(K::SdHomebrewSection), |ui| {
+        let card = [SystemFile::DldiImage, SystemFile::DldiFolder];
+        sd_card(ui, tr, system, card, (K::DsiSd, K::DldiSdHint))
+    });
+    if let Some(file) = dsi.or(dldi) {
+        app.ask_for_system_file(file);
+    }
+}
+
+/// Emulation ▸ Speed.
 pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::PacingSection), |ui| {
@@ -16,14 +46,13 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
     });
     let title = tr.s(K::EmulationSpeed);
     section(ui, &title, |ui| emulation_speed(app, ui));
+}
 
+/// Emulation ▸ Advanced: the JIT and the GDB stub.
+pub(super) fn advanced(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
-    section(ui, tr.t(K::ConsoleSection), |ui| {
-        ui.label(tr.t(K::ConsoleKind));
-        ui.label(tr.t(K::NoOtherBootMode));
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise))
-            .on_hover_text(tr.t(K::MicWhiteNoiseHint));
-        if melon_core_api::JIT_AVAILABLE {
+    if melon_core_api::JIT_AVAILABLE {
+        section(ui, tr.t(K::CpuSection), |ui| {
             ui.checkbox(&mut app.jit, tr.t(K::EnableJit)).on_hover_text(tr.t(K::EnableJitHint));
             ui.add_enabled_ui(app.jit, |ui| {
                 ui.indent("jit-options", |ui| {
@@ -31,8 +60,208 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
                         .on_hover_text(tr.t(K::JitFastMemoryHint));
                 });
             });
-        }
+        });
+    }
+    section(ui, tr.t(K::GdbSection), |ui| gdb_stub(ui, tr, &mut app.system.gdb, app.jit));
+}
+
+/// melonDS's devtools page: the GDB stubs, which the JIT keeps off.
+fn gdb_stub(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    gdb: &mut config::GdbSettings,
+    jit: bool,
+) {
+    ui.add_enabled_ui(!jit || !melon_core_api::JIT_AVAILABLE, |ui| {
+        ui.checkbox(&mut gdb.enabled, tr.t(K::EnableGdbStub))
+            .on_hover_text(tr.t(K::EnableGdbStubHint));
+        ui.add_enabled_ui(gdb.enabled, |ui| {
+            egui::Grid::new("gdb-ports").num_columns(3).show(ui, |ui| {
+                let cpus = [
+                    (K::GdbPortArm9, &mut gdb.port_arm9, &mut gdb.arm9_break_on_startup),
+                    (K::GdbPortArm7, &mut gdb.port_arm7, &mut gdb.arm7_break_on_startup),
+                ];
+                for (label, port, break_on_startup) in cpus {
+                    ui.label(tr.t(label));
+                    ui.add(egui::DragValue::new(port).range(1..=65535));
+                    ui.checkbox(break_on_startup, tr.t(K::GdbBreakOnStartup))
+                        .on_hover_text(tr.t(K::GdbBreakOnStartupHint));
+                    ui.end_row();
+                }
+            });
+        });
     });
+}
+
+/// One of the files the console starts from, as a file dialog was opened for
+/// it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum SystemFile {
+    Bios9,
+    Bios7,
+    Firmware,
+    Nand,
+    SdImage,
+    SdFolder,
+    DldiImage,
+    DldiFolder,
+}
+
+impl SystemFile {
+    /// Where the setting keeps it.
+    pub const fn slot(
+        self,
+        system: &mut config::SystemSettings,
+    ) -> &mut Option<std::path::PathBuf> {
+        match self {
+            Self::Bios9 => &mut system.dsi_bios9,
+            Self::Bios7 => &mut system.dsi_bios7,
+            Self::Firmware => &mut system.dsi_firmware,
+            Self::Nand => &mut system.dsi_nand,
+            Self::SdImage => &mut system.dsi_sd.image,
+            Self::SdFolder => &mut system.dsi_sd.folder,
+            Self::DldiImage => &mut system.dldi.image,
+            Self::DldiFolder => &mut system.dldi.folder,
+        }
+    }
+
+    /// Whether it is a directory rather than a file.
+    pub const fn is_folder(self) -> bool {
+        matches!(self, Self::SdFolder | Self::DldiFolder)
+    }
+
+    /// Whether it is an SD card image, which is made if it is not there.
+    pub const fn is_sd_image(self) -> bool {
+        matches!(self, Self::SdImage | Self::DldiImage)
+    }
+
+    const fn label(self) -> K {
+        match self {
+            Self::Bios9 => K::DsiBios9,
+            Self::Bios7 => K::DsiBios7,
+            Self::Firmware => K::DsiFirmware,
+            Self::Nand => K::DsiNand,
+            Self::SdImage | Self::DldiImage => K::DsiSdImage,
+            Self::SdFolder | Self::DldiFolder => K::DsiSdFolder,
+        }
+    }
+}
+
+/// melonDS's console type and its DSi settings; returns the file whose dialog
+/// was asked for.
+fn console_type(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+) -> Option<SystemFile> {
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        ui.label(tr.t(K::ConsoleType));
+        ui.radio_value(&mut system.dsi, false, tr.t(K::ConsoleDs));
+        ui.radio_value(&mut system.dsi, true, tr.t(K::ConsoleDsi));
+    });
+    ui.small(tr.t(K::ConsoleNextBoot));
+    if system.dsi {
+        ui.indent("dsi-options", |ui| {
+            ui.checkbox(&mut system.dsi_dsp_hle, tr.t(K::DsiDspHle))
+                .on_hover_text(tr.t(K::DsiDspHleHint));
+            ui.checkbox(&mut system.dsi_external_bios, tr.t(K::DsiExternalBios))
+                .on_hover_text(tr.t(K::DsiExternalBiosHint));
+            let mut files = vec![SystemFile::Nand];
+            if system.dsi_external_bios {
+                files.splice(0..0, [SystemFile::Bios9, SystemFile::Bios7, SystemFile::Firmware]);
+            }
+            asked = asked.or(system_files(ui, tr, system, &files));
+        });
+    }
+    asked
+}
+
+/// One SD card's settings: `files` are its image and its folder.
+fn sd_card(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+    [image, folder]: [SystemFile; 2],
+    (title, hint): (K, K),
+) -> Option<SystemFile> {
+    fn card(system: &mut config::SystemSettings, image: SystemFile) -> &mut config::SdCardSettings {
+        if image == SystemFile::SdImage { &mut system.dsi_sd } else { &mut system.dldi }
+    }
+    ui.checkbox(&mut card(system, image).enabled, tr.t(title)).on_hover_text(tr.t(hint));
+    if !card(system, image).enabled {
+        return None;
+    }
+    let mut asked = None;
+    ui.indent((title, "sd"), |ui| {
+        let sd = card(system, image);
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::DsiSdSize));
+            let size_name = |index: usize| match config::SD_SIZES.get(index) {
+                Some(0) | None => tr.s(K::DsiSdSizeAuto),
+                Some(bytes) => format!("{} MB", bytes >> 20),
+            };
+            egui::ComboBox::from_id_salt((title, "sd-size"))
+                .selected_text(size_name(sd.size))
+                .show_ui(ui, |ui| {
+                    for index in 0..config::SD_SIZES.len() {
+                        ui.selectable_value(&mut sd.size, index, size_name(index));
+                    }
+                });
+            ui.checkbox(&mut sd.read_only, tr.t(K::DsiSdReadOnly));
+        });
+        ui.checkbox(&mut sd.folder_sync, tr.t(K::DsiSdFolderSync))
+            .on_hover_text(tr.t(K::DsiSdFolderSyncHint));
+        let files: &[SystemFile] = if sd.folder_sync { &[image, folder] } else { &[image] };
+        asked = system_files(ui, tr, system, files);
+    });
+    asked
+}
+
+/// A row per file: its name, a button for its dialog and one to forget it.
+fn system_files(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+    files: &[SystemFile],
+) -> Option<SystemFile> {
+    let mut asked = None;
+    egui::Grid::new(("system-files", files.first())).num_columns(3).spacing([8.0, 4.0]).show(
+        ui,
+        |ui| {
+            for &file in files {
+                let label = ui.label(tr.t(file.label()));
+                if file == SystemFile::Nand {
+                    label.on_hover_text(tr.t(K::DsiNandHint));
+                }
+                let slot = file.slot(system);
+                let shown = slot.as_ref().map_or_else(
+                    || tr.s(K::DsiFileUnset),
+                    |path| {
+                        path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned()
+                    },
+                );
+                let text = egui::RichText::new(shown).monospace();
+                let name = ui.add(egui::Label::new(text).truncate());
+                if let Some(path) = slot.as_ref() {
+                    name.on_hover_text(path.display().to_string());
+                }
+                ui.horizontal(|ui| {
+                    if ui.button(tr.t(K::DsiChooseFile)).clicked() {
+                        asked = Some(file);
+                    }
+                    if ui
+                        .add_enabled(slot.is_some(), egui::Button::new(tr.t(K::PathReset)))
+                        .clicked()
+                    {
+                        *slot = None;
+                    }
+                });
+                ui.end_row();
+            }
+        },
+    );
+    asked
 }
 
 /// The Emu settings pane's speed control.
@@ -69,7 +298,8 @@ fn emulation_speed(app: &mut MelonEgui, ui: &mut egui::Ui) {
     ui.label(tr.t(K::SpeedExplained));
 }
 
-pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
+/// System ▸ Names.
+pub(super) fn names(app: &mut MelonEgui, ui: &mut egui::Ui) {
     let tr = app.translations.get(&app.language);
     let mut changed_instances = Vec::new();
     section(ui, tr.t(K::NamesSection), |ui| {
@@ -99,6 +329,11 @@ pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
             instance.settings.save_for(id);
         }
     }
+}
+
+/// Interface ▸ Window.
+pub(super) fn preferences(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::WindowSection), |ui| {
         ui.checkbox(&mut app.pause_when_unfocused, tr.t(K::PauseUnfocused));
         ui.checkbox(&mut app.confirm_on_quit, tr.t(K::ConfirmQuit));
@@ -491,7 +726,8 @@ pub(super) fn audio_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
 
     let tr = app.translations.get(&app.language);
     section(ui, tr.t(K::Microphone), |ui| {
-        ui.checkbox(&mut app.mic_static, tr.t(K::MicWhiteNoise));
+        crate::ui::status::mic_level_slider(ui, &mut app.mic_level, tr.t(K::MicWhiteNoise))
+            .on_hover_text(tr.t(K::MicWhiteNoiseHint));
     });
     ui.weak(tr.f(K::SourceRate, &[&crate::audio::SPU_SAMPLE_RATE]));
 }
@@ -586,81 +822,152 @@ fn devices(app: &mut MelonEgui, ui: &mut egui::Ui) {
     }
 }
 
-/// The DS buttons and what each is bound to.
+/// The DS buttons and what each is bound to, and the presets.
+///
+/// One row per DS button, its chords in a line PPSSPP-style: click one to
+/// record over it, `×` (or a right-click) takes it off, `+` records another.
 fn bindings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    use crate::bindings::{Device, DsInput};
+    use crate::bindings::{DsInput, Target};
 
     // Collected first and applied after the grid: the closures below borrow
     // `app` for the whole of it.
-    let mut arm: Option<(DsInput, Device)> = None;
-    let mut clear: Option<(DsInput, Device)> = None;
-    let mut reset = false;
+    let mut arm: Option<(DsInput, Target)> = None;
+    let mut remove: Option<(DsInput, usize)> = None;
     let listening = app.listening;
     let tr = app.translations.get(&app.language);
+    let recording = if app.capture.parts().is_empty() {
+        tr.s(K::PressKey)
+    } else {
+        let labels: Vec<&str> = app.capture.parts().iter().map(|part| part.label()).collect();
+        labels.join(" + ")
+    };
 
     section(ui, tr.t(K::ButtonsSection), |ui| {
-        egui::Grid::new("bindings").striped(true).num_columns(4).show(ui, |ui| {
-            ui.label("");
-            ui.strong(tr.t(K::Keyboard));
-            ui.strong(tr.t(K::ControllerButton));
-            ui.strong(tr.t(K::Stick));
-            ui.end_row();
-
+        egui::Grid::new("bindings").striped(true).num_columns(2).show(ui, |ui| {
             for input in DsInput::ALL {
                 let binding = app.bindings.get(input);
                 ui.label(input.label(tr));
-                for (device, bound) in [
-                    (Device::Keyboard, binding.key.clone()),
-                    (Device::Pad, binding.button.clone()),
-                    (Device::Stick, binding.axis().map(|axis| axis.label().to_owned())),
-                ] {
-                    let armed = listening == Some((input, device));
-                    let text = if armed {
-                        tr.s(K::PressKey)
-                    } else {
-                        bound.unwrap_or_else(|| "—".to_owned())
-                    };
-                    let cell = ui
-                        .add(
-                            egui::Button::new(text)
-                                .selected(armed)
-                                .min_size(egui::vec2(120.0, 20.0)),
-                        )
-                        .on_hover_text(tr.t(K::RebindHint));
-                    if cell.clicked() {
-                        arm = Some((input, device));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for n in 0..binding.chords.len() {
+                        let armed = listening == Some((input, Target::Replace(n)));
+                        let text = if armed { recording.clone() } else { binding.label(n) };
+                        let chip = ui
+                            .add(
+                                egui::Button::new(text)
+                                    .selected(armed)
+                                    .min_size(egui::vec2(64.0, 20.0)),
+                            )
+                            .on_hover_text(tr.t(K::RebindHint));
+                        if chip.clicked() {
+                            arm = Some((input, Target::Replace(n)));
+                        }
+                        let cross = ui.small_button("×").on_hover_text(tr.t(K::RemoveBinding));
+                        if cross.clicked() || chip.secondary_clicked() {
+                            remove = Some((input, n));
+                        }
+                        ui.add_space(6.0);
                     }
-                    if cell.secondary_clicked() {
-                        clear = Some((input, device));
+                    if listening == Some((input, Target::Add)) {
+                        ui.add(egui::Button::new(recording.as_str()).selected(true));
+                    } else if ui.small_button("+").on_hover_text(tr.t(K::AddBinding)).clicked() {
+                        arm = Some((input, Target::Add));
                     }
-                }
+                });
                 ui.end_row();
             }
 
             ui.label(tr.t(K::Touch));
             ui.monospace(tr.t(K::TouchHow));
-            ui.monospace("—");
-            ui.monospace("—");
             ui.end_row();
         });
         if listening.is_some() {
             ui.label(tr.t(K::WaitingForPress));
         }
         ui.label(tr.t(K::StickExplained));
-        reset = ui.button(tr.t(K::ResetBindings)).clicked();
     });
 
     if let Some(armed) = arm {
         app.listening = Some(armed);
+        app.capture.reset();
     }
-    if let Some((input, device)) = clear {
-        app.bindings.clear(input, device);
+    if let Some((input, n)) = remove {
+        app.bindings.remove(input, n);
         app.listening = None;
         app.save_settings();
     }
-    if reset {
-        app.bindings = crate::bindings::Bindings::default();
+
+    presets(app, ui);
+}
+
+/// Swap in a whole map at once, or keep the current one under a name: one
+/// file each in the instance's `keybinding_presets` folder.
+fn presets(app: &mut MelonEgui, ui: &mut egui::Ui) {
+    let instance = app.active_instance;
+    if app.binding_presets_of != instance {
+        app.binding_presets = crate::bindings::load_presets(instance);
+        app.binding_presets_of = instance;
+    }
+    let tr = app.translations.get(&app.language);
+    let builtin = crate::bindings::builtin_presets();
+    let mut apply: Option<crate::bindings::Bindings> = None;
+    let mut delete: Option<String> = None;
+    let mut save = false;
+
+    section(ui, tr.t(K::Presets), |ui| {
+        egui::ComboBox::from_id_salt("binding-presets")
+            .selected_text(tr.t(K::PresetChoose))
+            .width(260.0)
+            .show_ui(ui, |ui| {
+                for (key, bindings) in &builtin {
+                    let current = *bindings == app.bindings;
+                    if ui.selectable_label(current, tr.t(*key)).clicked() {
+                        apply = Some(bindings.clone());
+                    }
+                }
+                if !app.binding_presets.is_empty() {
+                    ui.separator();
+                }
+                for preset in &app.binding_presets {
+                    let current = preset.bindings == app.bindings;
+                    if ui.selectable_label(current, &preset.name).clicked() {
+                        apply = Some(preset.bindings.clone());
+                    }
+                }
+            });
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::PresetName));
+            let field =
+                ui.add(egui::TextEdit::singleline(&mut app.preset_name).desired_width(160.0));
+            let named = !app.preset_name.trim().is_empty();
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            save = ui.add_enabled(named, egui::Button::new(tr.t(K::SavePreset))).clicked()
+                || (named && enter);
+        });
+        for preset in &app.binding_presets {
+            ui.horizontal(|ui| {
+                ui.label(&preset.name);
+                if ui.small_button(tr.t(K::DeletePreset)).clicked() {
+                    delete = Some(preset.name.clone());
+                }
+            });
+        }
+    });
+
+    if let Some(bindings) = apply {
+        app.bindings = bindings;
         app.listening = None;
         app.save_settings();
+    }
+    if save {
+        let name = app.preset_name.trim().to_owned();
+        let preset = crate::bindings::Preset { name, bindings: app.bindings.clone() };
+        crate::bindings::save_preset(instance, &preset);
+        app.preset_name.clear();
+        app.binding_presets = crate::bindings::load_presets(instance);
+    }
+    if let Some(name) = delete {
+        crate::bindings::delete_preset(instance, &name);
+        app.binding_presets = crate::bindings::load_presets(instance);
     }
 }

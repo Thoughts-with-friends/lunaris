@@ -10,10 +10,15 @@
 //! back 30 frames later; its hash goes to stderr, and `SAVESTATE_FILE` gets it.
 //!
 //! The file gets both screens of each as 256x384 pixels of 4 bytes.
+//!
+//! `CONSOLE=1` runs it on a DSi with the free TWL BIOS and no NAND, as the
+//! frontend does without external BIOS files; `DSP_HLE=1` then stands in for
+//! the DSP microcodes.
 
 use std::{fs, io::Write};
 
 use melon_core::{
+    free_bios,
     nds::Nds,
     nds_cart::{NdsCartArgs, parse_rom},
     platform::NullPlatform,
@@ -59,7 +64,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wanted: Vec<u32> =
         dump.iter().skip(1).map(|frame| frame.parse()).collect::<Result<_, _>>()?;
 
-    let mut nds = Nds::new(0, Box::new(NullPlatform));
+    let console: u32 =
+        std::env::var("CONSOLE").ok().map(|console| console.parse()).transpose()?.unwrap_or(0);
+    let mut nds = Nds::new(console, Box::new(NullPlatform));
+    if console == 1 {
+        nds.set_arm9i_bios(&free_bios::TWL_ARM9);
+        nds.set_arm7i_bios(&free_bios::TWL_ARM7);
+        nds.set_dsp_hle(std::env::var("DSP_HLE").is_ok_and(|hle| hle == "1"));
+    }
     nds.set_nds_cart(Some(parse_rom(fs::read(rom)?, NdsCartArgs::default())?));
     nds.reset();
     nds.setup_direct_boot("rom.nds");

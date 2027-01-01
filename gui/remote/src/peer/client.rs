@@ -60,6 +60,22 @@ impl RemoteClient {
         self.session.take_screens()
     }
 
+    /// The newest picture whose sound is being heard.
+    ///
+    /// `unplayed` is how much of the sound taken so far the caller has not
+    /// played yet. Pictures go through at once while no sound arrives.
+    pub fn take_screens_with_sound(&self, unplayed: std::time::Duration) -> Option<[Vec<u32>; 2]> {
+        self.session.take_screens_with_sound(unplayed)
+    }
+
+    /// Apply changed settings to the running session (not the port).
+    pub fn set_tuning(&self, mut tuning: Tuning) {
+        tuning.normalize();
+        // The rate shown is the host's, learned from its datagrams.
+        tuning.audio_rate = self.stats().audio_rate;
+        self.session.set_tuning(&tuning);
+    }
+
     /// Everything waiting to be played, and the rate it is at.
     ///
     /// The rate is the host's transport rate, not the console's: the caller

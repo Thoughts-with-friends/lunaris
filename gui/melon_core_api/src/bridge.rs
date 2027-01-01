@@ -10,23 +10,24 @@
 
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicU8, Ordering},
 };
 
-use melon_core::platform::{Platform, StopReason};
+use melon_core::platform::{AacDecoder, Platform, StopReason};
 
 use crate::{SharedHost, lock};
 
 pub struct Bridge {
     host: SharedHost,
-    mic_static: Arc<AtomicBool>,
+    /// White noise loudness on the mic, 0 (silence) to 100 percent.
+    mic_level: Arc<AtomicU8>,
     /// The state of the noise generator, never 0.
     noise: u32,
 }
 
 impl Bridge {
-    pub const fn new(host: SharedHost, mic_static: Arc<AtomicBool>) -> Self {
-        Self { host, mic_static, noise: 0x9E37_79B9 }
+    pub const fn new(host: SharedHost, mic_level: Arc<AtomicU8>) -> Self {
+        Self { host, mic_level, noise: 0x9E37_79B9 }
     }
 
     /// xorshift32
@@ -52,6 +53,10 @@ const fn stop_reason(reason: StopReason) -> i32 {
 impl Platform for Bridge {
     fn signal_stop(&mut self, reason: StopReason) {
         lock(&self.host).signal_stop(stop_reason(reason));
+    }
+
+    fn aac_init(&mut self) -> Option<Box<dyn AacDecoder>> {
+        Some(Box::<crate::aac::Aac>::default())
     }
 
     fn write_nds_save(&mut self, save: &[u8], offset: usize, len: usize) {
@@ -100,8 +105,12 @@ impl Platform for Bridge {
 
     fn mic_read_input(&mut self, data: &mut [i16]) -> usize {
         // There is no real microphone behind this: silence, or noise on request.
-        if self.mic_static.load(Ordering::Relaxed) {
-            data.fill_with(|| self.next_noise());
+        let level = i32::from(self.mic_level.load(Ordering::Relaxed).min(100));
+        if level > 0 {
+            data.fill_with(|| {
+                let sample = i32::from(self.next_noise()).wrapping_mul(level) / 100;
+                sample as i16
+            });
         } else {
             data.fill(0);
         }

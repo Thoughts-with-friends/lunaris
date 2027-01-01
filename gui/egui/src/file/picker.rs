@@ -96,14 +96,14 @@ impl Request {
         self
     }
 
-    /// Also let anything at all be picked.
+    /// Also let anything at all be picked, under the filter called `name`.
     ///
     /// For the dialogs that open a file somebody brought from elsewhere: a save
     /// exported by another emulator, or one renamed by whatever copied it, is
     /// still the file they meant, and a filter that hides it leaves them with a
     /// dialog that appears to contain nothing.
-    pub(crate) fn any_file(self) -> Self {
-        self.filter("all files", &["*"])
+    pub(crate) fn any_file(self, name: &str) -> Self {
+        self.filter(name, &["*"])
     }
 
     /// Open the dialog in `directory`, when there is a sensible one to offer.

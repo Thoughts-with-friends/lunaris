@@ -31,21 +31,67 @@ const AUDIO_CHUNK_PAIRS: usize = 240;
 /// The host end of a Remote Desktop session.
 pub struct RemoteHost {
     session: Arc<Session>,
-    /// The codec and its pacing decision, together: both are per-frame state
-    /// and both are touched only from the streamed console's thread, so one
-    /// lock covers them.
-    video: Mutex<Video>,
+    video: Arc<Mutex<Video>>,
+    wake: std::sync::mpsc::SyncSender<()>,
     audio: Mutex<Downsampler>,
-    tuning: Tuning,
+    tuning: Mutex<Tuning>,
     control: ControlServer,
     finishing: AtomicBool,
 }
 
+#[derive(Default)]
+struct Frame {
+    top: Vec<u32>,
+    bottom: Vec<u32>,
+    /// When it was drawn, on the media clock.
+    stamp: u32,
+}
+
 struct Video {
-    encoder: Encoder,
     pacer: Pacer,
-    /// Reused between frames so encoding allocates nothing.
-    datagrams: Vec<Vec<u8>>,
+    latest: Frame,
+    pending: bool,
+    refresh_period: u8,
+}
+
+// Keep a single replaceable frame, like shocora's StreamTap. Only the
+// worker advances the codec reference, so overwritten frames cost no deltas.
+fn stream_video(
+    session: Arc<Session>,
+    video: Arc<Mutex<Video>>,
+    wake: std::sync::mpsc::Receiver<()>,
+    refresh_period: u8,
+    jpeg: bool,
+) {
+    let mut encoder = Encoder::new(refresh_period);
+    let mut datagrams = Vec::new();
+    let mut frame = Frame::default();
+    let counters = &session.counters;
+    while wake.recv().is_ok() {
+        {
+            let mut slot = video.lock().unwrap_or_else(|e| e.into_inner());
+            if !slot.pending {
+                continue;
+            }
+            std::mem::swap(&mut frame, &mut slot.latest);
+            slot.pending = false;
+            encoder.set_refresh_period(slot.refresh_period);
+        }
+        let cost =
+            encoder.encode_stream(&frame.top, &frame.bottom, frame.stamp, &mut datagrams, jpeg);
+        for datagram in &datagrams {
+            if session.send(datagram) {
+                counters.bump(&counters.video_datagrams, 1);
+                counters.bump(&counters.video_bytes, datagram.len() as u64);
+            }
+        }
+        let mut slot = video.lock().unwrap_or_else(|e| e.into_inner());
+        slot.pacer.observe(cost.bytes);
+        counters.bump(&counters.frames, 1);
+        counters.set(&counters.last_frame_tiles, cost.tiles as u64);
+        counters.set(&counters.last_frame_bytes, cost.bytes as u64);
+        counters.set(&counters.video_millifps, (slot.pacer.frames_per_second() * 1000.0) as u64);
+    }
 }
 
 impl RemoteHost {
@@ -81,23 +127,65 @@ impl RemoteHost {
         key: [u8; 32],
     ) -> io::Result<Self> {
         tuning.normalize();
-        let socket = UdpSocket::bind(bind_addr)?;
+        // The previous receive and ping threads can still own the port briefly.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let socket = loop {
+            match UdpSocket::bind(bind_addr) {
+                Ok(socket) => break socket,
+                Err(e)
+                    if e.kind() == io::ErrorKind::AddrInUse
+                        && std::time::Instant::now() < deadline =>
+                {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(session::cancelled());
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => return Err(e),
+            }
+        };
         let control_addr = SocketAddr::new(bind_addr.ip(), socket.local_addr()?.port());
-        let client = session::accept_hello(&socket, cancel)?;
+        let (client, jpeg) = session::accept_stream(&socket, cancel)?;
         let control = ControlServer::start_with_key(control_addr, client.ip(), key)?;
         let session = Session::start(socket, client, tuning)?;
+        let video = Arc::new(Mutex::new(Video {
+            pacer: Pacer::new(&tuning),
+            latest: Frame::default(),
+            pending: false,
+            refresh_period: tuning.refresh_period,
+        }));
+        let (wake, receiver) = std::sync::mpsc::sync_channel(1);
+        let worker = video.clone();
+        let link = session.clone();
+        std::thread::Builder::new()
+            .name("remote-video".into())
+            .spawn(move || stream_video(link, worker, receiver, tuning.refresh_period, jpeg))
+            .inspect_err(|_| session.shutdown.store(true, Ordering::Relaxed))?;
         Ok(Self {
             session,
-            video: Mutex::new(Video {
-                encoder: Encoder::new(tuning.refresh_period),
-                pacer: Pacer::new(&tuning),
-                datagrams: Vec::new(),
-            }),
+            video,
+            wake,
             audio: Mutex::new(Downsampler::new()),
-            tuning,
+            tuning: Mutex::new(tuning),
             control,
             finishing: AtomicBool::new(false),
         })
+    }
+
+    /// Apply changed settings to the running session (not the port). Cheap
+    /// when nothing changed, so it may be called every repaint.
+    pub fn set_tuning(&self, mut tuning: Tuning) {
+        tuning.normalize();
+        let mut current = self.tuning.lock().unwrap_or_else(|e| e.into_inner());
+        if *current == tuning {
+            return;
+        }
+        *current = tuning;
+        drop(current);
+        self.session.set_tuning(&tuning);
+        let mut video = self.video.lock().unwrap_or_else(|e| e.into_inner());
+        video.pacer = Pacer::new(&tuning);
+        video.refresh_period = tuning.refresh_period;
     }
 
     /// Offer one frame to the stream.
@@ -117,20 +205,17 @@ impl RemoteHost {
             return;
         }
 
-        let Video { encoder, pacer, datagrams } = &mut *video;
-        let cost = encoder.encode(top, bottom, datagrams);
-        for datagram in datagrams.iter() {
-            if self.session.send(datagram) {
-                counters.bump(&counters.video_datagrams, 1);
-                counters.bump(&counters.video_bytes, datagram.len() as u64);
-            }
+        if video.pending {
+            counters.bump(&counters.frames_skipped, 1);
         }
-        pacer.observe(cost.bytes);
-
-        counters.bump(&counters.frames, 1);
-        counters.set(&counters.last_frame_tiles, cost.tiles as u64);
-        counters.set(&counters.last_frame_bytes, cost.bytes as u64);
-        counters.set(&counters.video_millifps, (pacer.frames_per_second() * 1000.0) as u64);
+        video.latest.top.clear();
+        video.latest.top.extend_from_slice(top);
+        video.latest.bottom.clear();
+        video.latest.bottom.extend_from_slice(bottom);
+        video.latest.stamp = self.session.media_now();
+        video.pending = true;
+        drop(video);
+        let _ = self.wake.try_send(());
     }
 
     /// Put a frame's worth of the console's sound on the wire.
@@ -145,14 +230,15 @@ impl RemoteHost {
 
     /// [`Self::send_audio`] for a console whose sound is at `rate` Hz.
     pub fn send_audio_at(&self, samples: &[i16], rate: u32) {
-        if !self.tuning.audio || samples.is_empty() {
+        let tuning = *self.tuning.lock().unwrap_or_else(|e| e.into_inner());
+        if !tuning.audio || samples.is_empty() {
             return;
         }
         let mut reduced = Vec::with_capacity(samples.len());
         self.audio.lock().unwrap_or_else(|e| e.into_inner()).run(
             samples,
             rate,
-            self.tuning.audio_rate,
+            tuning.audio_rate,
             &mut reduced,
         );
 
@@ -160,7 +246,7 @@ impl RemoteHost {
         // Anything past the lag limit is dropped here rather than sent: a
         // datagram that arrives too late to play is bandwidth spent making the
         // sound later still.
-        let limit = self.tuning.audio_backlog_pairs() * 2;
+        let limit = tuning.audio_backlog_pairs() * 2;
         let reduced = if reduced.len() > limit {
             counters.bump(&counters.audio_dropped, (reduced.len() - limit) as u64 / 2);
             &reduced[reduced.len() - limit..]
@@ -168,9 +254,14 @@ impl RemoteHost {
             &reduced[..]
         };
 
+        // The batch ends now; each datagram ends that much earlier.
+        let now = self.session.media_now();
+        let mut left = reduced.len() / 2;
         for chunk in reduced.chunks(AUDIO_CHUNK_PAIRS * 2) {
+            left -= chunk.len() / 2;
+            let ahead = left as u64 * 10_000 / u64::from(tuning.audio_rate);
             let datagram =
-                wire::encode_audio(self.session.next_seq(), self.tuning.audio_rate, chunk);
+                wire::encode_audio(now.wrapping_sub(ahead as u32), tuning.audio_rate, chunk);
             if self.session.send(&datagram) {
                 counters.bump(&counters.audio_pairs, chunk.len() as u64 / 2);
             }

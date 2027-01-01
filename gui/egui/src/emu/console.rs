@@ -5,8 +5,8 @@
 //! 1. Read the ROM file, and the `.sav` beside it (or in the save directory).
 //! 2. Build the [`HostBridge`] the core will call back into (save sink, stop
 //!    reason, wireless).
-//! 3. `Nds::new` → set the RTC → `boot()` (direct boot with FreeBIOS; no BIOS
-//!    or firmware files are needed).
+//! 3. `Nds::with_system` → set the RTC → `boot()` (direct boot; a DS, or a
+//!    DSi without dumps, needs no BIOS or firmware files).
 //!
 //! Anything that talks to the raw core goes through `emu.nds` directly; the
 //! methods here exist only where two or more callers would otherwise repeat
@@ -20,6 +20,8 @@ pub struct Emu {
     /// Where the ROM came from: window titles, and the save/state file names.
     pub rom_path: PathBuf,
     pub(crate) username: String,
+    /// The console it is, kept for a reboot.
+    pub(crate) system: melon_core_api::System,
     pub info: CartInfo,
     /// The other end of the [`SaveSink`] given to the core.
     pub(crate) saves: Arc<SaveSink>,
@@ -30,6 +32,8 @@ pub struct Emu {
     /// This console's airwaves seat and instance number, kept so a reboot
     /// (save import) rejoins the same seat.
     pub(crate) seat: Option<(u32, crate::mp::Client)>,
+    /// What [`Self::tune`] last applied.
+    pub(crate) tuning: Option<crate::guest::Tuning>,
 }
 
 impl Emu {
@@ -44,7 +48,7 @@ impl Emu {
         save_dir: Option<&PathBuf>,
         state_dir: Option<&PathBuf>,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None, "")
+        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None, "", &System::DS)
     }
 
     /// Boot as console `instance_id` on the shared in-process airwaves.
@@ -59,8 +63,10 @@ impl Emu {
         instance_id: u32,
         mp: crate::mp::Client,
         username: &str,
+        system: &System,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, instance_id, Some(mp), None, username)
+        let mp = Some(mp);
+        Self::boot_inner(rom_path, save_dir, state_dir, instance_id, mp, None, username, system)
     }
 
     /// Boot with a LAN link as the wireless back end.
@@ -70,10 +76,13 @@ impl Emu {
         state_dir: Option<&PathBuf>,
         transport: Box<dyn melon_core_api::Host>,
         username: &str,
+        system: &System,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, Some(transport), username)
+        let network = Some(transport);
+        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, network, username, system)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn boot_inner(
         rom_path: &Path,
         save_dir: Option<&PathBuf>,
@@ -82,9 +91,15 @@ impl Emu {
         mp: Option<crate::mp::Client>,
         network: Option<Box<dyn melon_core_api::Host>>,
         username: &str,
+        system: &System,
     ) -> Result<Self, String> {
         let rom = std::fs::read(rom_path).map_err(|e| format!("cannot read ROM: {e}"))?;
-        let save_path = crate::file::settings::Settings::redirect(save_dir, rom_path, "sav");
+        let save_path = if instance_id == 0 {
+            save_dir.and_then(|dir| crate::remote_save::shared_save(&rom, dir))
+        } else {
+            None
+        }
+        .unwrap_or_else(|| crate::file::settings::Settings::redirect(save_dir, rom_path, "sav"));
         let save = read_save(&save_path)?;
 
         let saves = Arc::new(SaveSink { path: save_path, pending: Mutex::new(None) });
@@ -99,8 +114,12 @@ impl Emu {
             network,
         });
 
-        let mut nds = Nds::new(&rom, save.as_deref(), instance_id, host)
-            .map_err(|e| format!("cart rejected: {e}"))?;
+        let mut nds = Nds::with_system(&rom, save.as_deref(), instance_id, host, system).map_err(
+            |e| match e {
+                melon_core_api::Error::BadRom => format!("cart rejected: {e}"),
+                _ => e.to_string(),
+            },
+        )?;
         let (y, mo, d, h, mi, s) = if deterministic_rtc() { FIXED_RTC } else { utc_now() };
         nds.set_rtc(y, mo, d, h, mi, s);
         nds.set_username(username);
@@ -110,12 +129,26 @@ impl Emu {
             nds,
             rom_path: rom_path.to_owned(),
             username: username.to_owned(),
+            system: system.clone(),
             info: CartInfo::parse(&rom),
             saves,
             state_dir: state_dir.cloned(),
             stop,
             seat,
+            tuning: None,
         })
+    }
+
+    /// Run as an instance's settings ask: the JIT and the software renderer's
+    /// thread. Kept, because a reboot ([`Self::import_save`]) makes a new core
+    /// with the defaults.
+    pub(crate) fn tune(&mut self, tuning: crate::guest::Tuning) {
+        self.nds.set_jit_with(tuning.jit, tuning.fast_memory);
+        self.nds.set_render_settings(melon_core_api::RenderSettings {
+            threaded: tuning.threaded_3d,
+            ..melon_core_api::RenderSettings::default()
+        });
+        self.tuning = Some(tuning);
     }
 
     /// Run one frame, returning why the console stopped if it did.
@@ -235,6 +268,7 @@ impl Emu {
             Some((id, mp)) => (id, Some(mp)),
             None => (0, None),
         };
+        let tuning = self.tuning;
         *self = Self::boot_inner(
             &self.rom_path,
             save_dir.as_ref(),
@@ -243,7 +277,11 @@ impl Emu {
             mp,
             None,
             &self.username,
+            &self.system,
         )?;
+        if let Some(tuning) = tuning {
+            self.tune(tuning);
+        }
         Ok(())
     }
 }
@@ -303,9 +341,32 @@ mod tests {
         std::env::var_os("MELON_TEST_ROM").map(PathBuf::from).filter(|rom| rom.is_file())
     }
 
-    /// A scratch save directory per test, so tests cannot share a `.sav`.
+    /// A cart boots on a DSi as the settings make one: free BIOS, no NAND.
+    #[test]
+    fn a_cart_boots_and_draws_on_a_dsi() {
+        let Some(rom) = test_rom() else { return };
+        let dir = scratch("dsi");
+        let air = crate::mp::Airwaves::new();
+        let system = crate::file::settings::SystemSettings { dsi: true, ..Default::default() };
+        let mut emu =
+            Emu::boot_mp(&rom, Some(&dir), None, 0, air.client(0), "", &system.system()).unwrap();
+        assert!(emu.nds.is_dsi());
+        let drew = (0..600).any(|_| {
+            emu.run_frame_checked().unwrap();
+            emu.nds
+                .framebuffers()
+                .is_some_and(|(top, bottom)| super::has_picture(top) || super::has_picture(bottom))
+        });
+        assert!(drew, "a picture within 10 seconds");
+    }
+
+    /// A scratch save directory per call, so tests running at once cannot
+    /// share a `.sav` or remove each other's.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("lunaris-save-test").join(name);
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let unique = format!("{name}-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join("lunaris-save-test").join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -363,7 +424,10 @@ mod tests {
         let dir = scratch("import");
         let mut emu = Emu::boot_with(&rom, Some(&dir), None).unwrap();
         let save = marked_save(len);
+        let tuning = crate::guest::Tuning { jit: true, fast_memory: true, threaded_3d: true };
+        emu.tune(tuning);
         emu.import_save(&save).unwrap();
+        assert_eq!(emu.tuning, Some(tuning), "the reboot keeps the JIT and the 3D thread");
 
         assert_eq!(emu.nds.save_memory(), save, "the import did not reach the cart");
         let path = crate::file::settings::Settings::redirect(Some(&dir), &rom, "sav");

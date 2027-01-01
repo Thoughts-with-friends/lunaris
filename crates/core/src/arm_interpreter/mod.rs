@@ -33,6 +33,7 @@ fn enter_exception<C: ArmCpu>(cpu: &mut C, mode: u32, instr_size: u32) -> u32 {
 pub fn a_unk<C: ArmCpu>(cpu: &mut C) {
     let pc = cpu.r[15].wrapping_sub(8);
     warn!("undefined ARM{} instruction {:08X} @ {pc:08X}", C::NAME, cpu.cur_instr);
+    crate::arm::gdb_fault_insn(cpu, pc);
     cpu.r_und[2] = enter_exception(cpu, 0x9B, 4);
     cpu.jump_to_exception(0x04);
 }
@@ -40,6 +41,7 @@ pub fn a_unk<C: ArmCpu>(cpu: &mut C) {
 pub fn t_unk<C: ArmCpu>(cpu: &mut C) {
     let pc = cpu.r[15].wrapping_sub(4);
     warn!("undefined THUMB{} instruction {:04X} @ {pc:08X}", C::NAME, cpu.cur_instr);
+    crate::arm::gdb_fault_insn(cpu, pc);
     cpu.r_und[2] = enter_exception(cpu, 0x9B, 2);
     cpu.jump_to_exception(0x04);
 }
@@ -162,9 +164,9 @@ mod tests {
         nds.arm7.jump_to(0x0200_0000, false);
         for _ in code {
             nds.arm9_target = nds.arm9_timestamp.wrapping_add(1);
-            nds.arm9.execute();
+            nds.arm9.execute::<false>();
             nds.arm7_target = nds.arm7_timestamp.wrapping_add(1);
-            nds.arm7.execute();
+            nds.arm7.execute::<false>();
         }
         nds
     }

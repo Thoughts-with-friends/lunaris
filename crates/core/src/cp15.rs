@@ -439,7 +439,7 @@ impl Armv5 {
 
     /// The TCM `addr` is in, with the offset into it.
     #[inline(always)]
-    fn tcm(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
+    pub(crate) fn tcm(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
         if addr < self.itcm_size {
             return Some((self.itcm.as_mut_slice(), addr as usize & ITCM_MASK));
         }

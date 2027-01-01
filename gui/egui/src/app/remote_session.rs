@@ -14,8 +14,9 @@
 //!  every frame (guest thread):                 every repaint:
 //!   send_frame / send_audio ── video+audio ──→  service_remote_client:
 //!   input()  ←───────────────── buttons ─────── 1. send input FIRST
-//!                                                2. decode → textures
-//!                                                3. audio → speakers
+//!                                                2. audio → speakers
+//!                                                3. the picture of the moment
+//!                                                   being heard → textures
 //! ```
 //!
 //! Why this beats LAN mode over a VPN is explained in [`::remote`].
@@ -23,6 +24,16 @@
 use super::*;
 
 impl MelonEgui {
+    pub(crate) fn find_host_saves(
+        &self,
+        rom: &Path,
+        game: crate::remote_save::Game,
+    ) -> std::io::Result<Receiver<Vec<PathBuf>>> {
+        let mut local = self.local_saves();
+        local.recent.insert(0, rom.to_owned());
+        worker::spawn("remote-save-lookup", move || local.find(&game))
+    }
+
     /// Whether a Remote Desktop session is up or being established.
     #[must_use]
     pub const fn remote_running(&self) -> bool {
@@ -49,8 +60,6 @@ impl MelonEgui {
         let Ok(addr) = parse_remote_address(&address, tuning.port) else {
             return self.post_error(self.i18n().f(K::InvalidAddress, &[&address]));
         };
-        // Translated here and moved in: the worker has no access to the strings.
-        let failed = self.i18n().s(if host { K::RdHostFailed } else { K::RdClientFailed });
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let flag = std::sync::Arc::clone(&cancel);
         let name = if host { "melon-egui-remote-host" } else { "melon-egui-remote-client" };
@@ -65,7 +74,7 @@ impl MelonEgui {
                 ::remote::RemoteClient::connect(local, addr, tuning, &flag)
                     .map(|client| RemoteSession::Client(Box::new(client)))
             };
-            session.map_err(|error| crate::i18n::fill(&failed, &[&error]))
+            session.map_err(|error| error.to_string())
         });
         match spawned {
             Ok(receiver) => {
@@ -88,6 +97,13 @@ impl MelonEgui {
     /// established, and refresh the readiness line.
     pub(crate) fn poll_remote(&mut self) {
         self.poll_save_sync();
+        // Changed settings reach a running session at once.
+        if let Some(host) = &self.remote_host {
+            host.set_tuning(self.remote_tuning);
+        }
+        if let Some(client) = &self.remote_client {
+            client.set_tuning(self.remote_tuning);
+        }
         // Every repaint, so the pane and the menu read one consistent set.
         self.remote_stats = match (&self.remote_host, &self.remote_client) {
             (Some(host), _) => Some(host.stats()),
@@ -104,6 +120,9 @@ impl MelonEgui {
             Some(Ok(RemoteSession::Host(host))) => self.become_remote_host(*host),
             Some(Ok(RemoteSession::Client(client))) => self.become_remote_client(*client),
             Some(Err(error)) => {
+                let failed =
+                    if self.remote_pending_host { K::RdHostFailed } else { K::RdClientFailed };
+                let error = self.i18n().f(failed, &[&error]);
                 self.lan_room = self.i18n().s(K::RdRoomOffline);
                 self.lan_status = Notice::quiet(Severity::Error, error.clone());
                 self.post_error(error);
@@ -187,11 +206,7 @@ impl MelonEgui {
         self.textures = None;
         let remote = client.remote_addr();
         let local = client.local_addr().map_or_else(|_| "?".to_owned(), |addr| addr.to_string());
-        let candidates = self
-            .recents
-            .iter()
-            .map(|rom| (rom.clone(), Settings::redirect(self.save_dir.as_ref(), rom, "sav")))
-            .collect();
+        let candidates = self.local_saves();
         self.save_sync.connect(remote, candidates);
         self.remote_client = Some(client);
         self.mode = Mode::RemoteClient;
@@ -250,27 +265,58 @@ impl MelonEgui {
         let pad_keys = self.pad_sample().keys;
         client.send_input(self.held_keys(ctx, pad_keys), self.sample_touch(ctx));
 
-        // 2. The newest picture, if any tile changed.
-        if let Some([top, bottom]) = client.take_screens() {
-            let (video, view) = (self.video, self.view);
-            upload_screens(
-                ctx,
-                &mut self.textures,
-                ["remote-top", "remote-bottom"],
-                [&top, &bottom],
-                &video,
-                &view,
-            );
+        // 2. Sound arrives decimated; `push_at` resamples it for the device.
+        //    What is still unplayed says which moment is being heard.
+        let (samples, rate) = client.take_audio();
+        let unplayed = self.audio.as_mut().ok().map(|audio| {
+            if !samples.is_empty() {
+                audio.push_at(&samples, rate);
+            }
+            audio.buffered()
+        });
+
+        // 3. The picture that belongs to that moment; the newest one without
+        //    a sound device.
+        let screens = match unplayed {
+            Some(unplayed) => client.take_screens_with_sound(unplayed),
+            None => client.take_screens(),
+        };
+        if screens.is_some() {
             self.screens_live = [true, true];
             self.frames_run += 1;
             self.fps_frames += 1;
         }
+        self.show_remote_screens(ctx, screens);
+    }
 
-        // 3. Sound arrives decimated; `push_at` resamples it for the device.
-        let Some(client) = &self.remote_client else { return };
-        let (samples, rate) = client.take_audio();
-        if let (Ok(audio), false) = (&mut self.audio, samples.is_empty()) {
-            audio.push_at(&samples, rate);
+    /// Put a streamed picture on the textures.
+    ///
+    /// xBRZ runs on the screen worker, as for a local console: on this thread
+    /// it would hold up the repaint, and with it the sound and the controls.
+    fn show_remote_screens(&mut self, ctx: &egui::Context, screens: Option<[Vec<u32>; 2]>) {
+        let names = ["remote-top", "remote-bottom"];
+        if self.video.upscale == crate::upscale::Method::None {
+            if let Some([top, bottom]) = &screens {
+                let slot = &mut self.textures;
+                upload_screens(ctx, slot, names, [top, bottom], &self.video, &self.view);
+            }
+            return;
+        }
+        if let Some(screens) = screens {
+            self.screen_worker.submit(screens, self.video.upscale, self.xbrz_factor());
+        }
+        if let Some(images) = self.screen_worker.take() {
+            crate::ui::layout::upload_images(ctx, &mut self.textures, names, images, &self.view);
+        }
+    }
+
+    /// The xBRZ factor in use: the setting, held to 2K on a client.
+    pub(crate) fn xbrz_factor(&self) -> u8 {
+        let factor = self.video.upscale_factor();
+        if self.mode == Mode::RemoteClient {
+            factor.min(crate::upscale::CLIENT_MAX_FACTOR)
+        } else {
+            factor
         }
     }
 }

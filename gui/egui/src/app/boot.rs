@@ -53,7 +53,7 @@ impl MelonEgui {
             gl_share: None,
             applied_renderer: None,
             limit_framerate: settings.limit_framerate,
-            mic_static: false,
+            mic_level: 0,
             speed: crate::speed::clamp(settings.speed),
             cheats: Vec::new(),
             cheats_enabled: settings.cheats_enabled,
@@ -61,6 +61,7 @@ impl MelonEgui {
             jit: settings.jit,
             applied_jit: None,
             jit_fast_memory: settings.jit_fast_memory,
+            system: settings.system.clone(),
             cheat_editor: CheatEditor::default(),
             cheat_selected: None,
             crash_report: None,
@@ -98,7 +99,7 @@ impl MelonEgui {
             launcher: Default::default(),
             launcher_dirty: true,
             panes: settings.open_panes,
-            settings_page: Pane::EmuSettings,
+            settings_page: Pane::Console,
             volume_before_mute: 1.0,
             game: None,
             second_window: false,
@@ -124,6 +125,10 @@ impl MelonEgui {
             remote_tuning: settings.remote,
             remote_stats: None,
             bindings: settings.bindings.clone(),
+            binding_presets: crate::bindings::load_presets(1),
+            binding_presets_of: 1,
+            preset_name: String::new(),
+            capture: crate::bindings::Capture::default(),
             listening: None,
             dialog: None,
             // The environment variable still wins, because it is what a
@@ -250,6 +255,7 @@ impl MelonEgui {
             cheats_enabled: self.cheats_enabled,
             jit: self.jit,
             jit_fast_memory: self.jit_fast_memory,
+            system: self.system.clone(),
             volume: self.volume(),
             state_dir: self.state_dir.clone(),
             save_dir: self.save_dir.clone(),
@@ -288,6 +294,7 @@ impl MelonEgui {
         self.cheats_enabled = settings.cheats_enabled;
         self.jit = settings.jit;
         self.jit_fast_memory = settings.jit_fast_memory;
+        self.system.clone_from(&settings.system);
         self.dark_theme = settings.dark_theme;
         self.ui_scale = if settings.ui_scale > 0.0 { settings.ui_scale } else { 1.0 };
         self.window_opacity = clamp_opacity(settings.window_opacity);
