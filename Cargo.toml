@@ -66,6 +66,10 @@ tempfile = "3.27"
 snafu      = "0.9.2"
 sys-locale = "0.3.2"
 
+# ---- Sound: the AAC decoder the DSi's DSP HLE hands frames to
+symphonia-codec-aac = "0.6.1"
+symphonia-core      = "0.6.1"
+
 # ---- Algorithms
 crc32fast   = "1.5.6"
 xxhash-rust = { version = "0.8.21", features = ["xxh3", "xxh64"] }

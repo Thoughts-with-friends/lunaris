@@ -13,7 +13,7 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 
-use melon_core::platform::{Platform, StopReason};
+use melon_core::platform::{AacDecoder, Platform, StopReason};
 
 use crate::{SharedHost, lock};
 
@@ -53,6 +53,10 @@ const fn stop_reason(reason: StopReason) -> i32 {
 impl Platform for Bridge {
     fn signal_stop(&mut self, reason: StopReason) {
         lock(&self.host).signal_stop(stop_reason(reason));
+    }
+
+    fn aac_init(&mut self) -> Option<Box<dyn AacDecoder>> {
+        Some(Box::<crate::aac::Aac>::default())
     }
 
     fn write_nds_save(&mut self, save: &[u8], offset: usize, len: usize) {

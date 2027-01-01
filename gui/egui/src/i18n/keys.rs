@@ -462,7 +462,7 @@ i18n_keys! {
     DsiDspHle => "DSP HLE",
     DsiDspHleHint =>
         "Stands in for the SDK's DSP microcodes (AAC, G.711, graphics) instead of emulating \
-        the DSP, as melonDS's option does: much faster. AAC sound is silent in this build.",
+        the DSP, as melonDS's option does: much faster.",
     DsiExternalBios => "Use dumped DSi BIOS and firmware",
     DsiExternalBiosHint =>
         "Off, the DSi runs on the free TWL BIOS and generated firmware, which boot carts \

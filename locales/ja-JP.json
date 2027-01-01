@@ -349,7 +349,7 @@
   "console_dsi": "DSi",
   "console_next_boot": "次にカートを起動したときに反映されます。カートは常にダイレクトブートします。",
   "dsi_dsp_hle": "DSP HLE",
-  "dsi_dsp_hle_hint": "DSP をエミュレートする代わりに、SDK の DSP マイクロコード (AAC、G.711、グラフィックス) を代替処理で動かします。melonDS の同名オプションと同じで、ずっと速くなります。このビルドでは AAC の音は鳴りません。",
+  "dsi_dsp_hle_hint": "DSP をエミュレートする代わりに、SDK の DSP マイクロコード (AAC、G.711、グラフィックス) を代替処理で動かします。melonDS の同名オプションと同じで、ずっと速くなります。",
   "dsi_external_bios": "吸い出した DSi BIOS とファームウェアを使う",
   "dsi_external_bios_hint": "オフのときは無償の TWL BIOS と生成したファームウェアで動きます。カートはダイレクトブートできますが、NAND は開けません。",
   "dsi_bios9": "ARM9i BIOS",

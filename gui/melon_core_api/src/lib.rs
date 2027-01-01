@@ -35,6 +35,7 @@ use melon_core::{
     spi_firmware::header,
 };
 
+mod aac;
 mod bridge;
 mod clock;
 mod system;
