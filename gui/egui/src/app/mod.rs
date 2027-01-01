@@ -160,8 +160,8 @@ pub enum DialogPurpose {
     GuestLoadState(u32),
     /// A directory for one of the Path settings.
     Directory(u32, crate::ui::panes::PathSetting),
-    /// One of the files a DSi starts from.
-    DsiFile(crate::ui::panes::DsiFile),
+    /// One of the files the console starts from.
+    SystemFile(crate::ui::panes::SystemFile),
 }
 
 /// The DS video frame rate. See [`crate::emu::FRAME_RATE`].

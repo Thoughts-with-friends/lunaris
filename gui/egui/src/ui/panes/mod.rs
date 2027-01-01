@@ -69,7 +69,7 @@ pub use paths::PathSetting;
 use paths::*;
 use ram_search::*;
 pub use ram_search::{RamSearch, SearchWidth};
-pub use settings::DsiFile;
+pub use settings::SystemFile;
 use settings::*;
 use wireless::*;
 

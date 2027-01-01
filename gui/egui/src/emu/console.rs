@@ -48,7 +48,7 @@ impl Emu {
         save_dir: Option<&PathBuf>,
         state_dir: Option<&PathBuf>,
     ) -> Result<Self, String> {
-        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None, "", &System::Ds)
+        Self::boot_inner(rom_path, save_dir, state_dir, 0, None, None, "", &System::DS)
     }
 
     /// Boot as console `instance_id` on the shared in-process airwaves.
@@ -360,9 +360,13 @@ mod tests {
         assert!(drew, "a picture within 10 seconds");
     }
 
-    /// A scratch save directory per test, so tests cannot share a `.sav`.
+    /// A scratch save directory per call, so tests running at once cannot
+    /// share a `.sav` or remove each other's.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join("lunaris-save-test").join(name);
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let unique = format!("{name}-{}-{n}", std::process::id());
+        let dir = std::env::temp_dir().join("lunaris-save-test").join(unique);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -34,22 +34,25 @@ pub(super) fn emu_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
         }
     });
     if let Some(file) = asked {
-        app.ask_for_dsi_file(file);
+        app.ask_for_system_file(file);
     }
 }
 
-/// One of the files a DSi starts from, as a file dialog was opened for it.
+/// One of the files the console starts from, as a file dialog was opened for
+/// it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum DsiFile {
+pub enum SystemFile {
     Bios9,
     Bios7,
     Firmware,
     Nand,
     SdImage,
     SdFolder,
+    DldiImage,
+    DldiFolder,
 }
 
-impl DsiFile {
+impl SystemFile {
     /// Where the setting keeps it.
     pub const fn slot(
         self,
@@ -60,9 +63,21 @@ impl DsiFile {
             Self::Bios7 => &mut system.dsi_bios7,
             Self::Firmware => &mut system.dsi_firmware,
             Self::Nand => &mut system.dsi_nand,
-            Self::SdImage => &mut system.dsi_sd_image,
-            Self::SdFolder => &mut system.dsi_sd_folder,
+            Self::SdImage => &mut system.dsi_sd.image,
+            Self::SdFolder => &mut system.dsi_sd.folder,
+            Self::DldiImage => &mut system.dldi.image,
+            Self::DldiFolder => &mut system.dldi.folder,
         }
+    }
+
+    /// Whether it is a directory rather than a file.
+    pub const fn is_folder(self) -> bool {
+        matches!(self, Self::SdFolder | Self::DldiFolder)
+    }
+
+    /// Whether it is an SD card image, which is made if it is not there.
+    pub const fn is_sd_image(self) -> bool {
+        matches!(self, Self::SdImage | Self::DldiImage)
     }
 
     const fn label(self) -> K {
@@ -71,19 +86,19 @@ impl DsiFile {
             Self::Bios7 => K::DsiBios7,
             Self::Firmware => K::DsiFirmware,
             Self::Nand => K::DsiNand,
-            Self::SdImage => K::DsiSdImage,
-            Self::SdFolder => K::DsiSdFolder,
+            Self::SdImage | Self::DldiImage => K::DsiSdImage,
+            Self::SdFolder | Self::DldiFolder => K::DsiSdFolder,
         }
     }
 }
 
-/// melonDS's console type and its DSi settings; returns the file whose
-/// dialog was asked for.
+/// melonDS's console type, its DSi settings and the DLDI card; returns the
+/// file whose dialog was asked for.
 fn console_type(
     ui: &mut egui::Ui,
     tr: &crate::i18n::I18nMap,
     system: &mut config::SystemSettings,
-) -> Option<DsiFile> {
+) -> Option<SystemFile> {
     let mut asked = None;
     ui.horizontal(|ui| {
         ui.label(tr.t(K::ConsoleType));
@@ -91,68 +106,80 @@ fn console_type(
         ui.radio_value(&mut system.dsi, true, tr.t(K::ConsoleDsi));
     });
     ui.small(tr.t(K::ConsoleNextBoot));
-    if !system.dsi {
+    if system.dsi {
+        ui.indent("dsi-options", |ui| {
+            ui.checkbox(&mut system.dsi_dsp_hle, tr.t(K::DsiDspHle))
+                .on_hover_text(tr.t(K::DsiDspHleHint));
+            ui.checkbox(&mut system.dsi_external_bios, tr.t(K::DsiExternalBios))
+                .on_hover_text(tr.t(K::DsiExternalBiosHint));
+            let mut files = vec![SystemFile::Nand];
+            if system.dsi_external_bios {
+                files.splice(0..0, [SystemFile::Bios9, SystemFile::Bios7, SystemFile::Firmware]);
+            }
+            asked = asked.or(system_files(ui, tr, system, &files));
+            let card = [SystemFile::SdImage, SystemFile::SdFolder];
+            asked = asked.or(sd_card(ui, tr, system, card, (K::DsiSd, K::DsiSdHint)));
+        });
+    }
+    let card = [SystemFile::DldiImage, SystemFile::DldiFolder];
+    asked.or(sd_card(ui, tr, system, card, (K::DldiSd, K::DldiSdHint)))
+}
+
+/// One SD card's settings: `files` are its image and its folder.
+fn sd_card(
+    ui: &mut egui::Ui,
+    tr: &crate::i18n::I18nMap,
+    system: &mut config::SystemSettings,
+    [image, folder]: [SystemFile; 2],
+    (title, hint): (K, K),
+) -> Option<SystemFile> {
+    fn card(system: &mut config::SystemSettings, image: SystemFile) -> &mut config::SdCardSettings {
+        if image == SystemFile::SdImage { &mut system.dsi_sd } else { &mut system.dldi }
+    }
+    ui.checkbox(&mut card(system, image).enabled, tr.t(title)).on_hover_text(tr.t(hint));
+    if !card(system, image).enabled {
         return None;
     }
-    ui.indent("dsi-options", |ui| {
-        ui.checkbox(&mut system.dsi_dsp_hle, tr.t(K::DsiDspHle))
-            .on_hover_text(tr.t(K::DsiDspHleHint));
-        ui.checkbox(&mut system.dsi_external_bios, tr.t(K::DsiExternalBios))
-            .on_hover_text(tr.t(K::DsiExternalBiosHint));
-        let mut files = vec![DsiFile::Nand];
-        if system.dsi_external_bios {
-            files.splice(0..0, [DsiFile::Bios9, DsiFile::Bios7, DsiFile::Firmware]);
-        }
-        asked = asked.or(dsi_files(ui, tr, system, &files));
-        ui.checkbox(&mut system.dsi_sd, tr.t(K::DsiSd)).on_hover_text(tr.t(K::DsiSdHint));
-        if system.dsi_sd {
-            ui.indent("dsi-sd", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(tr.t(K::DsiSdSize));
-                    let size_name = |index: usize| match config::SD_SIZES.get(index) {
-                        Some(0) | None => tr.s(K::DsiSdSizeAuto),
-                        Some(bytes) => format!("{} MB", bytes >> 20),
-                    };
-                    egui::ComboBox::from_id_salt("dsi-sd-size")
-                        .selected_text(size_name(system.dsi_sd_size))
-                        .show_ui(ui, |ui| {
-                            for index in 0..config::SD_SIZES.len() {
-                                ui.selectable_value(
-                                    &mut system.dsi_sd_size,
-                                    index,
-                                    size_name(index),
-                                );
-                            }
-                        });
-                    ui.checkbox(&mut system.dsi_sd_read_only, tr.t(K::DsiSdReadOnly));
+    let mut asked = None;
+    ui.indent((title, "sd"), |ui| {
+        let sd = card(system, image);
+        ui.horizontal(|ui| {
+            ui.label(tr.t(K::DsiSdSize));
+            let size_name = |index: usize| match config::SD_SIZES.get(index) {
+                Some(0) | None => tr.s(K::DsiSdSizeAuto),
+                Some(bytes) => format!("{} MB", bytes >> 20),
+            };
+            egui::ComboBox::from_id_salt((title, "sd-size"))
+                .selected_text(size_name(sd.size))
+                .show_ui(ui, |ui| {
+                    for index in 0..config::SD_SIZES.len() {
+                        ui.selectable_value(&mut sd.size, index, size_name(index));
+                    }
                 });
-                ui.checkbox(&mut system.dsi_sd_folder_sync, tr.t(K::DsiSdFolderSync))
-                    .on_hover_text(tr.t(K::DsiSdFolderSyncHint));
-                let mut files = vec![DsiFile::SdImage];
-                if system.dsi_sd_folder_sync {
-                    files.push(DsiFile::SdFolder);
-                }
-                asked = asked.or(dsi_files(ui, tr, system, &files));
-            });
-        }
+            ui.checkbox(&mut sd.read_only, tr.t(K::DsiSdReadOnly));
+        });
+        ui.checkbox(&mut sd.folder_sync, tr.t(K::DsiSdFolderSync))
+            .on_hover_text(tr.t(K::DsiSdFolderSyncHint));
+        let files: &[SystemFile] = if sd.folder_sync { &[image, folder] } else { &[image] };
+        asked = system_files(ui, tr, system, files);
     });
     asked
 }
 
 /// A row per file: its name, a button for its dialog and one to forget it.
-fn dsi_files(
+fn system_files(
     ui: &mut egui::Ui,
     tr: &crate::i18n::I18nMap,
     system: &mut config::SystemSettings,
-    files: &[DsiFile],
-) -> Option<DsiFile> {
+    files: &[SystemFile],
+) -> Option<SystemFile> {
     let mut asked = None;
-    egui::Grid::new(("dsi-files", files.first())).num_columns(3).spacing([8.0, 4.0]).show(
+    egui::Grid::new(("system-files", files.first())).num_columns(3).spacing([8.0, 4.0]).show(
         ui,
         |ui| {
             for &file in files {
                 let label = ui.label(tr.t(file.label()));
-                if file == DsiFile::Nand {
+                if file == SystemFile::Nand {
                     label.on_hover_text(tr.t(K::DsiNandHint));
                 }
                 let slot = file.slot(system);

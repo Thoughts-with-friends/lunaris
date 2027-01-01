@@ -288,7 +288,7 @@ impl Nds {
         instance_id: u32,
         host: Box<dyn Host>,
     ) -> Result<Self, Error> {
-        Self::with_system(rom, save, instance_id, host, &System::Ds)
+        Self::with_system(rom, save, instance_id, host, &System::DS)
     }
 
     /// [`Self::new`] as the console `system` asks for.
@@ -304,7 +304,8 @@ impl Nds {
         host: Box<dyn Host>,
         system: &System,
     ) -> Result<Self, Error> {
-        let cart = parse_rom(rom.to_vec(), NdsCartArgs::default()).map_err(|_| Error::BadRom)?;
+        let args = NdsCartArgs { sd_card: system.dldi_for(rom)?, ..NdsCartArgs::default() };
+        let cart = parse_rom(rom.to_vec(), args).map_err(|_| Error::BadRom)?;
         let mut nds = Self::console(instance_id, host, system)?;
         nds.core.set_nds_cart(Some(cart));
         nds.core.set_nds_save(save.unwrap_or_default());
@@ -313,7 +314,7 @@ impl Nds {
 
     /// A DS with nothing in the slot.
     pub fn without_cart(instance_id: u32, host: Box<dyn Host>) -> Self {
-        match Self::console(instance_id, host, &System::Ds) {
+        match Self::console(instance_id, host, &System::DS) {
             Ok(nds) => nds,
             Err(_) => unreachable!("a DS needs no files"),
         }
@@ -324,7 +325,7 @@ impl Nds {
         let mic_level = Arc::new(AtomicU8::new(0));
         let bridge = Bridge::new(Arc::clone(&host), Arc::clone(&mic_level));
         let mut core = Core::new(system.console_type(), Box::new(bridge));
-        if let System::Dsi(setup) = system {
+        if let Some(setup) = &system.dsi {
             system::install_dsi(&mut core, setup)?;
         }
 

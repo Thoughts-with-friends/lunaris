@@ -120,7 +120,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let air = crate::mp::Airwaves::new();
         let mut host =
-            Emu::boot_mp(&first, Some(&host_dir), None, 0, air.client(0), "First", &System::Ds)
+            Emu::boot_mp(&first, Some(&host_dir), None, 0, air.client(0), "First", &System::DS)
                 .unwrap();
         let original = vec![0x31; host.nds.save_memory().len()];
         host.import_save(&original).unwrap();
@@ -129,7 +129,7 @@ mod tests {
             save_dir: dir.clone(),
             state_dir: dir.clone(),
             username: "Second".to_owned(),
-            system: System::Ds,
+            system: System::DS,
             cheats_enabled: false,
             instance: 2,
         };

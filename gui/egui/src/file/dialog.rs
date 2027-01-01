@@ -97,7 +97,7 @@ impl MelonEgui {
             DialogPurpose::GuestLoadState(instance) => {
                 self.command_guest(instance, crate::guest::Command::LoadState(None, Some(path)));
             }
-            DialogPurpose::DsiFile(file) => {
+            DialogPurpose::SystemFile(file) => {
                 *file.slot(&mut self.system) = Some(path);
                 self.persist();
             }
@@ -128,22 +128,22 @@ impl MelonEgui {
         }
     }
 
-    /// Ask for one of the files a DSi starts from.
-    pub fn ask_for_dsi_file(&mut self, file: crate::ui::panes::DsiFile) {
-        use crate::{file::picker::Request, ui::panes::DsiFile};
+    /// Ask for one of the files the console starts from.
+    pub fn ask_for_system_file(&mut self, file: crate::ui::panes::SystemFile) {
+        use crate::file::picker::Request;
         let current = file.slot(&mut self.system).clone();
         let directory = current.as_deref().and_then(Path::parent).map(Path::to_path_buf);
         let title = self.i18n().s(K::PickDsiFile);
-        let request = match file {
-            DsiFile::SdFolder => Request::folder(title).directory(current),
+        let all = self.i18n().s(K::AllFiles);
+        let request = if file.is_folder() {
+            Request::folder(title).directory(current)
+        } else if file.is_sd_image() {
             // A new image is made where the user names it.
-            DsiFile::SdImage => Request::save(title)
-                .any_file(&self.i18n().s(K::AllFiles))
-                .file_name("dsisd.bin")
-                .directory(directory),
-            _ => Request::open(title).any_file(&self.i18n().s(K::AllFiles)).directory(directory),
+            Request::save(title).any_file(&all).file_name("sd.bin").directory(directory)
+        } else {
+            Request::open(title).any_file(&all).directory(directory)
         };
-        self.ask(DialogPurpose::DsiFile(file), request);
+        self.ask(DialogPurpose::SystemFile(file), request);
     }
 
     /// Ask for a directory for one of the Path settings.

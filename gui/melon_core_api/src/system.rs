@@ -1,6 +1,6 @@
-//! Which console to be, and the files a DSi starts from: what melonDS's
-//! `EmuInstance::updateConsole` reads from its `Emu.ConsoleType` and `DSi.*`
-//! settings.
+//! Which console to be, the files a DSi starts from, and the SD card of a
+//! homebrew cart: what melonDS's `EmuInstance::updateConsole` and `loadROM`
+//! read from its `Emu.ConsoleType`, `DSi.*` and `DLDI.*` settings.
 
 use std::{
     fs::File,
@@ -13,6 +13,7 @@ use melon_core::{
     fat_storage::{FatStorage, FatStorageArgs, utc_fat_time},
     free_bios,
     nds::Nds as Core,
+    nds_header::NdsHeader,
     spi_firmware::Firmware,
 };
 
@@ -20,19 +21,46 @@ use crate::Error;
 
 /// The console to emulate.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub enum System {
-    #[default]
-    Ds,
-    Dsi(Box<DsiSetup>),
+pub struct System {
+    /// A DSi, set up so; `None` is a DS.
+    pub dsi: Option<Box<DsiSetup>>,
+    /// melonDS's `DLDI` settings: the SD card a homebrew cart gets, or an R4.
+    pub dldi: Option<SdCard>,
 }
 
 impl System {
+    /// A DS, with no SD card for homebrew.
+    pub const DS: Self = Self { dsi: None, dldi: None };
+
+    /// A DSi set up so.
+    pub fn dsi(setup: DsiSetup) -> Self {
+        Self { dsi: Some(Box::new(setup)), dldi: None }
+    }
+
     /// melonDS's `ConsoleType`: 0 for a DS, 1 for a DSi.
     pub const fn console_type(&self) -> u32 {
-        match self {
-            Self::Ds => 0,
-            Self::Dsi(_) => 1,
+        if self.dsi.is_some() { 1 } else { 0 }
+    }
+
+    /// The SD card for `rom`'s cart: only homebrew and the R4 take one, and
+    /// the image is only opened for them, as melonDS's `CartSD` does.
+    pub(crate) fn dldi_for(
+        &self,
+        rom: &[u8],
+    ) -> Result<Option<Box<dyn melon_core::nds_cart::sd::SdCard>>, Error> {
+        let Some(card) = &self.dldi else { return Ok(None) };
+        if rom.len() < 0x1000 {
+            return Ok(None);
         }
+        let header = NdsHeader::new(rom);
+        let title = header.game_title();
+        let r4 = title.first() == Some(&0)
+            && title[1..].starts_with(b"SD/TF-NDS")
+            && header.game_code().to_le_bytes() == *b"ASMA";
+        if !header.is_homebrew() && !r4 {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(open_sd_card(card, "DLDI SD card")?)))
     }
 }
 
@@ -111,7 +139,7 @@ pub(crate) fn install_dsi(core: &mut Core, setup: &DsiSetup) -> Result<(), Error
     };
     core.sdmmc.set_nand(nand);
     let sd_card = match &setup.sd_card {
-        Some(card) => Some(open_sd_card(card)?),
+        Some(card) => Some(open_sd_card(card, "DSi SD card")?),
         None => None,
     };
     core.sdmmc.set_sd_card(sd_card);
@@ -120,7 +148,7 @@ pub(crate) fn install_dsi(core: &mut Core, setup: &DsiSetup) -> Result<(), Error
 }
 
 /// `EmuInstance::loadSDCard`.
-fn open_sd_card(card: &SdCard) -> Result<FatStorage, Error> {
+fn open_sd_card(card: &SdCard, what: &str) -> Result<FatStorage, Error> {
     FatStorage::new(FatStorageArgs {
         filename: card.image.clone(),
         size: card.size,
@@ -128,7 +156,7 @@ fn open_sd_card(card: &SdCard) -> Result<FatStorage, Error> {
         source_dir: card.folder.clone(),
         clock: utc_fat_time,
     })
-    .map_err(|e| Error::System(format!("DSi SD card {}: {e}", card.image.display())))
+    .map_err(|e| Error::System(format!("{what} {}: {e}", card.image.display())))
 }
 
 /// `EmuInstance::loadNAND`, with the touch screen calibrated the way the

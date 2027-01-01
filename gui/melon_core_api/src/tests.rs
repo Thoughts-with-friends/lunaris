@@ -72,7 +72,7 @@ fn rejects_what_is_not_a_rom() {
 
 #[test]
 fn a_dsi_boots_the_cart_on_the_free_bios() {
-    let system = System::Dsi(Box::new(DsiSetup { dsp_hle: true, ..DsiSetup::default() }));
+    let system = System::dsi(DsiSetup { dsp_hle: true, ..DsiSetup::default() });
     let Ok(mut nds) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
         panic!("a DSi needs no files");
     };
@@ -88,7 +88,7 @@ fn a_dsi_boots_the_cart_on_the_free_bios() {
 fn only_a_dsi_has_its_battery() {
     let (mut ds, _) = console(0);
     assert_eq!(ds.dsi_battery(), None);
-    let system = System::Dsi(Box::default());
+    let system = System::dsi(DsiSetup::default());
     let Ok(mut dsi) = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system) else {
         panic!("a DSi needs no files");
     };
@@ -104,7 +104,7 @@ fn a_dsi_makes_its_sd_card() {
     std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
     let image = dir.join("sd.bin");
     let card = SdCard { image: image.clone(), size: 16 << 20, ..SdCard::default() };
-    let system = System::Dsi(Box::new(DsiSetup { sd_card: Some(card), ..DsiSetup::default() }));
+    let system = System::dsi(DsiSetup { sd_card: Some(card), ..DsiSetup::default() });
     let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
     assert!(made.is_ok(), "{:?}", made.as_ref().err());
     drop(made);
@@ -115,11 +115,33 @@ fn a_dsi_makes_its_sd_card() {
 }
 
 #[test]
+fn only_homebrew_opens_its_sd_card() {
+    let dir = std::env::temp_dir().join(format!("melon_core_api-dldi-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{e}"));
+    let image = dir.join("dldi.bin");
+    let card = SdCard { image: image.clone(), size: 16 << 20, ..SdCard::default() };
+    let system = System { dldi: Some(card), ..System::DS };
+    let retail = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
+    assert!(retail.is_ok());
+    drop(retail);
+    let untouched = !image.exists();
+    let mut homebrew = rom();
+    homebrew[0x0C..0x10].copy_from_slice(b"####");
+    let made = Nds::with_system(&homebrew, None, 0, Box::new(Log::default()), &system);
+    assert!(made.is_ok());
+    drop(made);
+    let opened = image.exists();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(untouched, "a retail cart has no SD card");
+    assert!(opened, "a homebrew cart does");
+}
+
+#[test]
 fn a_dsi_reports_missing_dumps() {
     let missing = std::path::PathBuf::from("no such bios.bin");
     let dumps =
         DsiDumps { arm9i_bios: missing.clone(), arm7i_bios: missing.clone(), firmware: missing };
-    let system = System::Dsi(Box::new(DsiSetup { external: Some(dumps), ..DsiSetup::default() }));
+    let system = System::dsi(DsiSetup { external: Some(dumps), ..DsiSetup::default() });
     let made = Nds::with_system(&rom(), None, 0, Box::new(Log::default()), &system);
     assert!(matches!(made, Err(Error::System(_))));
 }

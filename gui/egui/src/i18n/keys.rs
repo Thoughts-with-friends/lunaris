@@ -485,9 +485,13 @@ i18n_keys! {
         "Copies the folder's files onto the card at boot, and the card's back when the \
         console goes.",
     DsiSdFolder => "Folder",
+    DldiSd => "SD card for homebrew (DLDI)",
+    DldiSdHint =>
+        "melonDS's DLDI card: homebrew carts, and the R4, read and write it. Retail carts \
+        never see it.",
     DsiFileUnset => "(not set)",
     DsiChooseFile => "Choose...",
-    PickDsiFile => "Choose a DSi file",
+    PickDsiFile => "Choose a console file",
     MicWhiteNoise => "Microphone: white noise",
     MicWhiteNoiseHint => "The only mic input this build has; carts wanting a breath hear static.",
     EnableJit => "JIT recompiler",
