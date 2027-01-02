@@ -382,9 +382,21 @@ pub(super) fn section<R>(
 /// function below. The OpenGL choices are disabled (reason on hover) when no
 /// usable GL context could be bound; see [`crate::video`].
 pub(super) fn video_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
-    renderer_choice(app, ui);
-    ui.separator();
-    opengl_options(app, ui);
+    // A Remote Desktop client draws no 3D: the host's pictures arrive
+    // finished, so only the 2D upscaling below changes what it shows.
+    let client = app.mode == crate::app::Mode::RemoteClient;
+    if client {
+        let tr = app.translations.get(&app.language);
+        ui.colored_label(
+            Severity::Warn.color(ui.visuals().dark_mode),
+            tr.t(K::RdNoInternalResolution),
+        );
+    }
+    ui.add_enabled_ui(!client, |ui| {
+        renderer_choice(app, ui);
+        ui.separator();
+        opengl_options(app, ui);
+    });
     ui.separator();
     upscaling_2d(app, ui);
     ui.separator();

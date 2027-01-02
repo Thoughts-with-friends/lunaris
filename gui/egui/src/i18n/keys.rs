@@ -192,6 +192,10 @@ i18n_keys! {
     Port => "Port",
     RemoteDesktopSettings => "Remote Desktop settings",
     RdNetworkSettings => "Network settings...",
+    RdNoInternalResolution =>
+        "While playing over Remote Desktop the host draws the 3D and the pictures arrive \
+        at 256x192, so the renderer and internal resolution change nothing here. 2D \
+        upscaling (xBRZ) sharpens what arrives.",
     RdHideWindow => "Host: don't show the remote player's console here",
     RdHideWindowHint =>
         "Its window stays closed on this computer; its picture and sound only go to the \
