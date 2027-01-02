@@ -175,16 +175,14 @@ impl MelonEgui {
         let xbrz = chip(ui, text, color);
         changed |= popup_above(&xbrz, |ui| self.xbrz_popup(ui)).unwrap_or(false);
 
-        // The 3D renderer and, under OpenGL, its internal resolution; a Remote
-        // Desktop client shows the host's pictures as they come, at 1x.
-        let client = self.mode == crate::app::Mode::RemoteClient;
-        let scale = if video.renderer.is_gl() && !client { video.scale() } else { 1 };
+        // The 3D renderer and, under OpenGL, its internal resolution.
+        let scale = if video.renderer.is_gl() { video.scale() } else { 1 };
         let res = format!(
             "{}×{}",
             crate::app::SCREEN_WIDTH * scale as usize,
             crate::app::SCREEN_HEIGHT * scale as usize
         );
-        let res = chip(ui, res, if client { FAINT } else { ACCENT_2 });
+        let res = chip(ui, res, ACCENT_2);
         changed |= popup_above(&res, |ui| self.resolution_popup(ui)).unwrap_or(false);
 
         // Real time while a second console or a LAN link needs it.
@@ -337,10 +335,6 @@ impl MelonEgui {
     fn resolution_popup(&mut self, ui: &mut Ui) -> bool {
         ui.set_min_width(200.0);
         let tr = self.translations.get(&self.language);
-        if self.mode == crate::app::Mode::RemoteClient {
-            ui.label(tr.t(K::RdNoInternalResolution));
-            return false;
-        }
         let gl_ok = self.gl_available();
         let compute_ok = gl_ok && melon_core_api::gl_supports_compute();
         let mut changed = false;
