@@ -75,6 +75,9 @@ pub struct Settings {
     pub lan_max_players: u8,
     /// How Remote Desktop mode behaves. See [`::remote::Tuning`].
     pub remote: ::remote::Tuning,
+    /// A Remote Desktop host keeps the streamed console's window closed: its
+    /// picture and sound only go to the remote player.
+    pub remote_hide_window: bool,
     /// Which key and which pad button each DS button answers to. Defaults to
     /// melonDS's own map; see [`crate::bindings`].
     pub bindings: crate::bindings::Bindings,
@@ -272,6 +275,7 @@ impl Default for Settings {
             lan_player_name: "Player".to_owned(),
             lan_max_players: 16,
             remote: ::remote::Tuning::default(),
+            remote_hide_window: false,
             bindings: crate::bindings::Bindings::default(),
             keyboard_enabled: true,
             pad_enabled: true,

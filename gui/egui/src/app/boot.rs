@@ -123,6 +123,7 @@ impl MelonEgui {
                 .ok(),
             remote_readiness: Notice::default(),
             remote_tuning: settings.remote,
+            remote_hide_window: settings.remote_hide_window,
             remote_stats: None,
             bindings: settings.bindings.clone(),
             binding_presets: crate::bindings::load_presets(1),
@@ -272,6 +273,7 @@ impl MelonEgui {
             lan_player_name: self.lan_player_name.clone(),
             lan_max_players: self.lan_max_players,
             remote: self.remote_tuning,
+            remote_hide_window: self.remote_hide_window,
             bindings: self.bindings.clone(),
             keyboard_enabled: self.keyboard_enabled,
             pad_enabled: self.pad_enabled,
@@ -313,6 +315,7 @@ impl MelonEgui {
         self.lan_player_name = settings.lan_player_name.clone();
         self.lan_max_players = settings.lan_max_players;
         self.remote_tuning = settings.remote;
+        self.remote_hide_window = settings.remote_hide_window;
         self.bindings = settings.bindings.clone();
         self.keyboard_enabled = settings.keyboard_enabled;
         self.pad_enabled = settings.pad_enabled;

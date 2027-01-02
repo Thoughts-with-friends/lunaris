@@ -52,6 +52,16 @@ impl MelonEgui {
         // its state, so nothing drawn here reads or saves them.
         let host_settings = self.enter_instance(index);
         self.tune_instance(index, &host_settings);
+        // A host that keeps the streamed console's window closed: it only
+        // plays for the remote player, so its picture and sound are dropped
+        // here rather than left to pile up.
+        if self.remote_hide_window && self.remote_host.is_some() && id == REMOTE_INSTANCE {
+            if let Some(guest) = self.current_guest() {
+                let _ = (guest.take_screens(), guest.take_audio());
+            }
+            self.leave_instance(index, &host_settings);
+            return;
+        }
         self.play_instance_audio();
         // Converted (and xBRZ-scaled) on the instance's screen worker, not
         // here: see `crate::ui::screen_worker` for what doing it here cost.

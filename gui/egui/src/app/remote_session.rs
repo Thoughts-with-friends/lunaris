@@ -303,20 +303,10 @@ impl MelonEgui {
             return;
         }
         if let Some(screens) = screens {
-            self.screen_worker.submit(screens, self.video.upscale, self.xbrz_factor());
+            self.screen_worker.submit(screens, self.video.upscale, self.video.upscale_factor());
         }
         if let Some(images) = self.screen_worker.take() {
             crate::ui::layout::upload_images(ctx, &mut self.textures, names, images, &self.view);
-        }
-    }
-
-    /// The xBRZ factor in use: the setting, held to 2K on a client.
-    pub(crate) fn xbrz_factor(&self) -> u8 {
-        let factor = self.video.upscale_factor();
-        if self.mode == Mode::RemoteClient {
-            factor.min(crate::upscale::CLIENT_MAX_FACTOR)
-        } else {
-            factor
         }
     }
 }

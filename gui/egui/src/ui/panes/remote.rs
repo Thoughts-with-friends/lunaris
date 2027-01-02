@@ -150,6 +150,8 @@ fn session_settings(app: &mut MelonEgui, ui: &mut egui::Ui) {
                 ui.add(egui::DragValue::new(&mut tuning.port).range(1..=65535));
                 ui.label(tr.t(K::Port));
             });
+            ui.checkbox(&mut app.remote_hide_window, tr.t(K::RdHideWindow))
+                .on_hover_text(tr.t(K::RdHideWindowHint));
             if ui.button(tr.t(K::ResetToDefaults)).clicked() {
                 *tuning = ::remote::Tuning::default();
             }

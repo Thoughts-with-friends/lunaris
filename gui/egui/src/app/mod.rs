@@ -399,6 +399,8 @@ pub struct MelonEgui {
     pub remote_readiness: Notice,
     /// How Remote Desktop behaves, as the Wireless pane sets it.
     pub remote_tuning: ::remote::Tuning,
+    /// See [`crate::file::settings::Settings::remote_hide_window`].
+    pub remote_hide_window: bool,
     /// What the live Remote Desktop session is doing, sampled each repaint so
     /// the pane and the menu read one consistent set of numbers.
     pub remote_stats: Option<::remote::RemoteStats>,

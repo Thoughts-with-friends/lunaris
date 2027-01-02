@@ -192,6 +192,10 @@ i18n_keys! {
     Port => "Port",
     RemoteDesktopSettings => "Remote Desktop settings",
     RdNetworkSettings => "Network settings...",
+    RdHideWindow => "Host: don't show the remote player's console here",
+    RdHideWindowHint =>
+        "Its window stays closed on this computer; its picture and sound only go to the \
+        remote player. Takes effect at once.",
     RdMaxFps => "Video frames per second, at most",
     RdMaxFpsHint =>
         "Used when hosting. 60 is smoothest. 30 takes about half the bandwidth.",
@@ -199,7 +203,6 @@ i18n_keys! {
     RdMaxBitrateHint =>
         "Used when hosting. Above this the host sends fewer frames a second. Raise it if motion \
         is choppy; lower it if the connection cannot keep up.",
-    RdUpscaleLimit => "Limited to 2K while playing over Remote Desktop",
 
     // -- View menu -----------------------------------------------------------
     ScreenSize => "Screen size",
