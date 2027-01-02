@@ -73,6 +73,16 @@
 //! Only a complete picture replaces the screen. Once motion stops the rolling
 //! refresh restores exact RGB565 colours, even after packet loss.
 //!
+//! # Drawn at the resolution the client asks for
+//!
+//! Only finished pictures cross the network, so the client's own renderer and
+//! internal resolution would change nothing there. Instead every input
+//! datagram carries them as a [`wire::Render`] request, and the host draws the
+//! streamed console that way — the OpenGL renderers at up to 16x — and sends
+//! the pictures at that size. Every video datagram names the resolution it is
+//! at ([`tile::Grid`]), so the client follows whatever arrives; a client whose
+//! link cannot carry it asks for less.
+//!
 //! # Keeping it light enough to feel immediate
 //!
 //! Two things dominate the bandwidth, and both are cut rather than merely

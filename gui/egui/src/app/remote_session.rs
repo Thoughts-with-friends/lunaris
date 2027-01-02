@@ -260,10 +260,13 @@ impl MelonEgui {
         //    none of that sits between the stylus moving and the host hearing
         //    of it. (Touch uses last repaint's screen rectangle; only wrong
         //    for a repaint while resizing.) Speed clicks are dropped: the
-        //    speed belongs to the host.
+        //    speed belongs to the host. The renderer settings go with them:
+        //    only finished pictures come back, so they are the host's to draw
+        //    with.
         self.pads.poll();
         let pad_keys = self.pad_sample().keys;
-        client.send_input(self.held_keys(ctx, pad_keys), self.sample_touch(ctx));
+        let render = render_request(self.video);
+        client.send_input(self.held_keys(ctx, pad_keys), self.sample_touch(ctx), render);
 
         // 2. Sound arrives decimated; `push_at` resamples it for the device.
         //    What is still unplayed says which moment is being heard.
@@ -293,9 +296,13 @@ impl MelonEgui {
     ///
     /// xBRZ runs on the screen worker, as for a local console: on this thread
     /// it would hold up the repaint, and with it the sound and the controls.
+    ///
+    /// A picture at a higher internal resolution goes to the worker too: even
+    /// without xBRZ, converting millions of pixels would hold up the repaint.
     fn show_remote_screens(&mut self, ctx: &egui::Context, screens: Option<[Vec<u32>; 2]>) {
         let names = ["remote-top", "remote-bottom"];
-        if self.video.upscale == crate::upscale::Method::None {
+        let native = screens.as_ref().is_none_or(|[top, _]| top.len() == SCREEN_PIXELS);
+        if self.video.upscale == crate::upscale::Method::None && native {
             if let Some([top, bottom]) = &screens {
                 let slot = &mut self.textures;
                 upload_screens(ctx, slot, names, [top, bottom], &self.video, &self.view);
@@ -308,5 +315,35 @@ impl MelonEgui {
         if let Some(images) = self.screen_worker.take() {
             crate::ui::layout::upload_images(ctx, &mut self.textures, names, images, &self.view);
         }
+    }
+}
+
+/// Pixels in one screen at the DS's own resolution.
+const SCREEN_PIXELS: usize = remote::tile::Grid::NATIVE.screen_pixels();
+
+/// What a client asks its host to draw the streamed console with: its own
+/// Video settings.
+fn render_request(video: crate::video::VideoOptions) -> remote::wire::Render {
+    use crate::video::Renderer;
+    let scale = u8::try_from(video.scale()).unwrap_or(u8::MAX);
+    match video.renderer {
+        Renderer::Software => remote::wire::Render::Software,
+        Renderer::OpenGl => remote::wire::Render::OpenGl(scale),
+        Renderer::Compute => remote::wire::Render::Compute(scale),
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::render_request;
+    use crate::video::{Renderer, VideoOptions};
+
+    #[test]
+    fn a_client_asks_for_its_own_renderer() {
+        let video =
+            VideoOptions { renderer: Renderer::OpenGl, internal_scale: 6, ..Default::default() };
+        assert_eq!(render_request(video), remote::wire::Render::OpenGl(6));
+        let software = VideoOptions { internal_scale: 6, ..Default::default() };
+        assert_eq!(render_request(software), remote::wire::Render::Software);
     }
 }

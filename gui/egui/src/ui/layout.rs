@@ -84,10 +84,16 @@ pub(crate) fn touch_coords(rect: Rect, pos: Pos2, rotation: Rotation) -> Option<
 /// The core's pixels are `0xAARRGGBB` (BGRA in memory, melonDS's format);
 /// alpha is whatever the compositor left, so it is dropped and the pixel made
 /// opaque. `gl_screen`'s shader does the GPU equivalent.
+///
+/// A picture larger than the DS's own — a Remote Desktop host's, drawn at the
+/// internal resolution its client asked for — is taken at its size, and not
+/// post-processed: xBRZ is for pixel art, which such a picture no longer is.
 pub(crate) fn to_image(fb: &[u32], method: upscale::Method, factor: u8) -> ColorImage {
+    let grid = remote::tile::Grid::of_screen(fb.len()).unwrap_or(remote::tile::Grid::NATIVE);
+    let method = if grid.scale() == 1 { method } else { upscale::Method::None };
     let rgba: Vec<u8> =
         fb.iter().flat_map(|&px| [(px >> 16) as u8, (px >> 8) as u8, px as u8, 0xFF]).collect();
-    let (buf, width, height) = upscale::upscale(rgba, SCREEN_WIDTH, SCREEN_HEIGHT, method, factor);
+    let (buf, width, height) = upscale::upscale(rgba, grid.width(), grid.height(), method, factor);
     let pixels =
         buf.as_chunks::<4>().0.iter().map(|px| Color32::from_rgb(px[0], px[1], px[2])).collect();
     ColorImage::new([width, height], pixels)

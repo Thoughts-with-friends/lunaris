@@ -190,6 +190,10 @@ impl RemoteHost {
 
     /// Offer one frame to the stream.
     ///
+    /// Both screens at the internal resolution they were drawn at, which the
+    /// client learns from the datagrams; see [`Input::render`] for how it asks
+    /// for one.
+    ///
     /// Called from the streamed console's own thread for **every** emulated
     /// frame; whether it is encoded is decided here by [`Pacer`]. Doing this on
     /// the UI thread would spend the other console's frame time on it, which is

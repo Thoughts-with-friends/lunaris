@@ -121,7 +121,14 @@ impl MelonEgui {
         // Seat `id - 1`: the first console has seat 0.
         let seat = self.airwaves.client(usize::try_from(id.saturating_sub(1)).unwrap_or(1));
         let clock = self.emu.as_ref().map(crate::app::Console::frame_clock);
-        let guest = crate::guest::Guest::spawn(cart, seat, start_frame, stream, clock);
+        // A streamed console draws at what its client asks, which takes an
+        // OpenGL context of its own.
+        let gl = if streamed && self.gl_available() {
+            self.gl_share.as_ref().and_then(crate::gl_share::GlShare::context)
+        } else {
+            None
+        };
+        let guest = crate::guest::Guest::spawn_with_gl(cart, seat, start_frame, stream, clock, gl);
         if let Some(instance) = self.instance_mut(id) {
             instance.fps_window = (start_frame, Instant::now());
             instance.screens =

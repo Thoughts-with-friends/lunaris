@@ -130,6 +130,9 @@ pub(crate) fn run(config: RunConfig) {
         }
 
         let local = shared.input.lock().map(|input| *input).unwrap_or_default();
+        if let Some(stream) = stream {
+            draw_as_asked(&mut emu, stream.input().render);
+        }
         let outcome = match stream {
             None => {
                 emu.set_input(local.keys, local.touch);
@@ -155,6 +158,19 @@ pub(crate) fn run(config: RunConfig) {
         }
     }
     emu.flush_save();
+}
+
+/// Draw as the Remote Desktop client asks: its own renderer settings, since
+/// only the finished pictures reach it. A console rebooted for a save import
+/// starts with the software renderer, so this puts the request back.
+fn draw_as_asked(emu: &mut Emu, render: ::remote::wire::Render) {
+    use melon_core_api::Renderer;
+    let renderer = match render {
+        ::remote::wire::Render::Software => Renderer::Software,
+        ::remote::wire::Render::OpenGl(_) => Renderer::OpenGl,
+        ::remote::wire::Render::Compute(_) => Renderer::Compute,
+    };
+    emu.set_render(renderer, u32::from(render.scale()));
 }
 
 /// How many frames the wall clock has earned since `next`, at most
@@ -291,6 +307,9 @@ const AUDIO_BACKLOG: usize = 48_000 / 2;
 /// frames to the other. The network worker compresses the latest
 /// available picture independently of both consoles.
 fn publish(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
+    if let Some(output) = emu.nds.gl_output() {
+        return publish_gl(emu, shared, stream, output);
+    }
     let Some((top, bottom)) = emu.nds.framebuffers() else {
         return;
     };
@@ -299,6 +318,42 @@ fn publish(emu: &mut Emu, shared: &Shared, stream: Option<&RemoteHost>) {
     }
     // A copy: the core keeps drawing into its own buffers.
     let screens = [top.to_vec(), bottom.to_vec()];
+    show(emu, shared, screens);
+}
+
+/// [`publish`] for the OpenGL renderers, which keep the picture on the GPU:
+/// read back at the internal resolution for the stream, and every
+/// `scale`-th pixel of it for this machine's own window.
+fn publish_gl(
+    emu: &mut Emu,
+    shared: &Shared,
+    stream: Option<&RemoteHost>,
+    output: melon_core_api::GlOutput,
+) {
+    let (width, height) = (output.width as usize, output.height as usize);
+    let mut screens = [vec![0; width * height], vec![0; width * height]];
+    for (screen, pixels) in (0u8..).zip(&mut screens) {
+        if emu.nds.gl_read_output(screen, pixels) != pixels.len() {
+            return;
+        }
+    }
+    if let Some(stream) = stream {
+        stream.send_frame(&screens[0], &screens[1]);
+    }
+    let step = (width / SCREEN_WIDTH).max(1);
+    let native = screens.map(|screen| {
+        (0..SCREEN_WIDTH * SCREEN_HEIGHT)
+            .map(|at| {
+                let (x, y) = (at % SCREEN_WIDTH, at / SCREEN_WIDTH);
+                screen.get(y * step * width + x * step).copied().unwrap_or(0)
+            })
+            .collect()
+    });
+    show(emu, shared, native);
+}
+
+/// Hand a picture at the DS's own resolution to this machine's window.
+fn show(emu: &mut Emu, shared: &Shared, screens: [Vec<u32>; 2]) {
     debug_assert_eq!(screens[0].len(), SCREEN_WIDTH * SCREEN_HEIGHT);
     if let Ok(mut out) = shared.output.lock() {
         out.screens = Some(screens);

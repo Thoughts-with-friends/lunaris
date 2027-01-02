@@ -45,10 +45,11 @@ impl RemoteClient {
     /// `crate::app`'s client path for why that ordering is worth several
     /// milliseconds of felt latency. Sent every repaint whatever the player is
     /// doing, because the state is whole rather than differential; see
-    /// [`wire::Input`].
-    pub fn send_input(&self, keys: u32, touch: Option<(u16, u16)>) {
+    /// [`wire::Input`]. `render` is how this end would like the picture
+    /// drawn; see [`wire::Render`].
+    pub fn send_input(&self, keys: u32, touch: Option<(u16, u16)>, render: wire::Render) {
         let seq = self.session.next_seq();
-        let datagram = wire::encode_input(wire::Input { keys, touch, seq });
+        let datagram = wire::encode_input(wire::Input { keys, touch, seq, render });
         if self.session.send(&datagram) {
             let counters = &self.session.counters;
             counters.bump(&counters.inputs, 1);

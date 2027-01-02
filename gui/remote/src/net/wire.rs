@@ -7,7 +7,10 @@
 use crate::MAX_DATAGRAM;
 
 /// Identifies this protocol's datagrams.
-pub const MAGIC: &[u8; 4] = b"MRD1";
+///
+/// The digit is the protocol's version: a peer of another version reads as
+/// nobody at all rather than as garbled pictures.
+pub const MAGIC: &[u8; 4] = b"MRD2";
 
 /// `MAGIC` plus the kind byte, which every datagram begins with.
 pub const PREFIX: usize = 5;
@@ -86,33 +89,50 @@ pub fn media_ticks(elapsed: std::time::Duration) -> u32 {
 
 // -- video -------------------------------------------------------------------
 
-/// A video datagram's header: the prefix, the frame sequence, the tile count.
-pub const VIDEO_HEADER: usize = PREFIX + 4 + 2;
+/// A video datagram's header: the prefix, the frame sequence, the internal
+/// resolution, the screen, the tile count.
+pub const VIDEO_HEADER: usize = PREFIX + 4 + 1 + 1 + 2;
+
+/// Which frame a video datagram is of, and where its tiles go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VideoHeader {
+    pub seq: u32,
+    /// How many times the DS's resolution the frame was drawn at.
+    pub scale: u8,
+    /// 0 for the top screen, 1 for the bottom.
+    pub screen: u8,
+    pub tiles: u16,
+}
 
 /// Begin a video datagram. The tile count is filled in by [`finish_video`] once
 /// it is known.
 #[must_use]
-pub fn begin_video(frame_seq: u32) -> Vec<u8> {
+pub fn begin_video(frame_seq: u32, scale: u8, screen: u8) -> Vec<u8> {
     let mut bytes = header(Kind::Video);
     bytes.extend_from_slice(&frame_seq.to_le_bytes());
+    bytes.push(scale);
+    bytes.push(screen);
     bytes.extend_from_slice(&0u16.to_le_bytes());
     bytes
 }
 
 /// Write the tile count into a finished video datagram.
 pub fn finish_video(bytes: &mut [u8], tiles: u16) {
-    bytes[9..11].copy_from_slice(&tiles.to_le_bytes());
+    bytes[11..13].copy_from_slice(&tiles.to_le_bytes());
 }
 
-/// Read a video datagram's frame sequence and tile count.
+/// Read a video datagram's header.
 #[must_use]
-pub fn read_video_header(bytes: &[u8]) -> Option<(u32, u16)> {
+pub fn read_video_header(bytes: &[u8]) -> Option<VideoHeader> {
     if bytes.len() < VIDEO_HEADER || kind_of(bytes) != Some(Kind::Video) {
         return None;
     }
-    let seq = u32::from_le_bytes(bytes[5..9].try_into().ok()?);
-    let tiles = u16::from_le_bytes([bytes[9], bytes[10]]);
-    Some((seq, tiles))
+    Some(VideoHeader {
+        seq: u32::from_le_bytes(bytes[5..9].try_into().ok()?),
+        scale: bytes[9],
+        screen: bytes[10],
+        tiles: u16::from_le_bytes([bytes[11], bytes[12]]),
+    })
 }
 
 // -- audio -------------------------------------------------------------------
@@ -166,11 +186,64 @@ pub struct Input {
     /// Which sample this is, so an overtaking datagram cannot un-press a
     /// button that a newer one pressed.
     pub seq: u32,
+    /// How the client would like the streamed console drawn.
+    pub render: Render,
 }
 
-/// An input datagram's length: the prefix, sequence, keys, x, y, and the
-/// stylus-down flag.
-pub const INPUT_LEN: usize = PREFIX + 4 + 4 + 2 + 2 + 1;
+/// What the client asks the host to draw the streamed console with: its own
+/// renderer setting, carried across.
+///
+/// Only finished pictures cross the network, so the client's renderer and
+/// internal resolution would change nothing on the client; they are a request
+/// instead, and the pictures come back that large. It rides in every input
+/// datagram, so a lost one costs nothing, and a client whose link cannot carry
+/// the larger picture simply asks for less.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Render {
+    /// melonDS's software renderer, at the DS's own 256×192.
+    #[default]
+    Software,
+    /// The OpenGL renderer at this many times the DS's resolution.
+    OpenGl(u8),
+    /// The compute-shader renderer at this many times the DS's resolution.
+    Compute(u8),
+}
+
+impl Render {
+    /// How many times the DS's resolution this asks for, held to what the
+    /// host can draw.
+    #[must_use]
+    pub fn scale(self) -> u8 {
+        match self {
+            Self::Software => 1,
+            Self::OpenGl(scale) | Self::Compute(scale) => {
+                scale.clamp(1, crate::tile::MAX_SCALE as u8)
+            }
+        }
+    }
+
+    const fn to_wire(self) -> [u8; 2] {
+        match self {
+            Self::Software => [0, 1],
+            Self::OpenGl(scale) => [1, scale],
+            Self::Compute(scale) => [2, scale],
+        }
+    }
+
+    /// Anything unknown reads as the software renderer: the one every host has.
+    fn from_wire([kind, scale]: [u8; 2]) -> Self {
+        let scale = scale.clamp(1, crate::tile::MAX_SCALE as u8);
+        match kind {
+            1 => Self::OpenGl(scale),
+            2 => Self::Compute(scale),
+            _ => Self::Software,
+        }
+    }
+}
+
+/// An input datagram's length: the prefix, sequence, keys, x, y, the
+/// stylus-down flag, and the [`Render`] request.
+pub const INPUT_LEN: usize = PREFIX + 4 + 4 + 2 + 2 + 1 + 2;
 
 #[must_use]
 pub fn encode_input(input: Input) -> Vec<u8> {
@@ -184,6 +257,7 @@ pub fn encode_input(input: Input) -> Vec<u8> {
     bytes.extend_from_slice(&x.to_le_bytes());
     bytes.extend_from_slice(&y.to_le_bytes());
     bytes.push(down);
+    bytes.extend_from_slice(&input.render.to_wire());
     bytes
 }
 
@@ -197,7 +271,8 @@ pub fn decode_input(bytes: &[u8]) -> Option<Input> {
     let x = u16::from_le_bytes([bytes[13], bytes[14]]);
     let y = u16::from_le_bytes([bytes[15], bytes[16]]);
     let touch = (bytes[17] != 0).then_some((x, y));
-    Some(Input { keys, touch, seq })
+    let render = Render::from_wire([bytes[18], bytes[19]]);
+    Some(Input { keys, touch, seq, render })
 }
 
 // -- probes ------------------------------------------------------------------
@@ -285,9 +360,9 @@ pub fn wall_clock_micros() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        Input, Kind, PeerState, answer_probe, decode_audio, decode_input, echo_ping, encode_audio,
-        encode_input, encode_ping, encode_probe, kind_of, read_pong, read_probe_reply,
-        read_video_header,
+        Input, Kind, PeerState, Render, answer_probe, decode_audio, decode_input, echo_ping,
+        encode_audio, encode_input, encode_ping, encode_probe, kind_of, read_pong,
+        read_probe_reply, read_video_header,
     };
 
     #[test]
@@ -305,13 +380,13 @@ mod tests {
     #[test]
     fn input_round_trips_including_a_lifted_stylus() {
         for input in [
-            Input { keys: 0, touch: None, seq: 1 },
-            Input { keys: 0x3FF, touch: Some((128, 96)), seq: 2 },
-            Input { keys: 1, touch: Some((0, 0)), seq: u32::MAX },
+            Input { keys: 0, touch: None, seq: 1, render: Render::Software },
+            Input { keys: 0x3FF, touch: Some((128, 96)), seq: 2, render: Render::OpenGl(6) },
+            Input { keys: 1, touch: Some((0, 0)), seq: u32::MAX, render: Render::Compute(16) },
         ] {
             assert_eq!(decode_input(&encode_input(input)), Some(input));
         }
-        assert!(decode_input(b"MRD1\x04short").is_none());
+        assert!(decode_input(b"MRD2\x04short").is_none());
     }
 
     /// The rate has to survive, or the client resamples against the wrong
@@ -326,6 +401,26 @@ mod tests {
         assert_eq!(back, samples);
     }
 
+    /// A request from a peer that asks for more than any host draws is held
+    /// to the most there is, not refused.
+    #[test]
+    fn a_render_request_is_held_to_what_a_host_draws() {
+        let mut datagram = encode_input(Input { render: Render::OpenGl(200), ..Input::default() });
+        assert_eq!(decode_input(&datagram).unwrap().render, Render::OpenGl(16));
+        let at = datagram.len() - 2;
+        datagram[at] = 9;
+        assert_eq!(decode_input(&datagram).unwrap().render, Render::Software, "an unknown kind");
+        assert_eq!(Render::Compute(0).scale(), 1);
+    }
+
+    #[test]
+    fn a_video_header_round_trips() {
+        let mut datagram = super::begin_video(7, 4, 1);
+        super::finish_video(&mut datagram, 300);
+        let header = read_video_header(&datagram).unwrap();
+        assert_eq!((header.seq, header.scale, header.screen, header.tiles), (7, 4, 1, 300));
+    }
+
     #[test]
     fn a_ping_comes_back_with_its_stamp_untouched() {
         let ping = encode_ping(0x0123_4567_89AB_CDEF);
@@ -338,9 +433,9 @@ mod tests {
     fn a_foreign_or_truncated_datagram_is_refused() {
         assert!(kind_of(b"nope").is_none());
         assert!(kind_of(&[]).is_none());
-        assert!(kind_of(b"MRD1\x7F").is_none(), "an unknown kind");
-        assert!(read_video_header(b"MRD1\x02").is_none());
-        assert!(decode_audio(b"MRD1\x03tiny").is_none());
+        assert!(kind_of(b"MRD2\x7F").is_none(), "an unknown kind");
+        assert!(read_video_header(b"MRD2\x02").is_none());
+        assert!(decode_audio(b"MRD2\x03tiny").is_none());
         // Right length, wrong kind.
         assert!(decode_input(&encode_audio(1, 24_000, &[0; 8])).is_none());
     }

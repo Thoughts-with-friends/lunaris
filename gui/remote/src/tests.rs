@@ -17,8 +17,12 @@ use std::{
 use super::{
     Decoder, Encoder, RemoteClient, RemoteHost, SCREEN_HEIGHT, SCREEN_WIDTH, Tuning,
     colour::{from_565, to_565},
-    tile::TILE_COUNT,
+    tile::Grid,
+    wire::Render,
 };
+
+/// Tiles in a frame at the DS's own resolution.
+const TILE_COUNT: usize = Grid::NATIVE.tiles() * 2;
 
 /// A cancel flag that is never set.
 fn never() -> AtomicBool {
@@ -284,7 +288,7 @@ fn a_session_survives_a_lossy_delayed_link() {
             host.send_audio(&vec![0i16; 800 * 2 * 4]);
         }
         // The client's side of a repaint: controls out first, picture in after.
-        client.send_input(0x0F, Some((100, 50)));
+        client.send_input(0x0F, Some((100, 50)), Render::OpenGl(4));
         let _ = client.take_screens();
         slot += frame_time;
         let now = Instant::now();
@@ -312,6 +316,7 @@ fn a_session_survives_a_lossy_delayed_link() {
     let input = host.input();
     assert_eq!(input.keys, 0x0F);
     assert_eq!(input.touch, Some((100, 50)));
+    assert_eq!(input.render, Render::OpenGl(4), "the client's renderer is the host's to draw");
     assert!(host_stats.inputs > 50, "only {} input samples arrived", host_stats.inputs);
 
     assert!(client_stats.audio_pairs > 0, "no audio reached the client");

@@ -3,9 +3,9 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    FRAME_PIXELS, MAX_DATAGRAM, Tuning,
+    MAX_DATAGRAM, Tuning,
     colour::to_565,
-    tile::{self, TILE_COUNT},
+    tile::{self, Grid},
     wire,
 };
 
@@ -25,15 +25,19 @@ pub struct FrameCost {
 /// One per session. It keeps the last frame it **sent** so it can tell which
 /// tiles moved; see the module documentation for why that reference does not
 /// have to agree with what the client actually received.
+///
+/// The frames may be at any internal resolution the host draws at, read from
+/// their size; a change of resolution starts the reference afresh.
 pub struct Encoder {
-    /// The frame as last sent, in RGB565.
-    reference: Vec<u16>,
+    grid: Grid,
+    /// Both screens as last sent, in RGB565.
+    reference: [Vec<u16>; 2],
     /// Whether `reference` holds anything yet.
     primed: bool,
     /// Scratch, so a frame costs no allocation.
     tile_scratch: tile::Pixels,
     coded: Vec<u8>,
-    frame: Vec<u16>,
+    frame: [Vec<u16>; 2],
     frame_seq: u32,
     /// Which slice of the rolling refresh the next frame paints.
     refresh_phase: u32,
@@ -44,12 +48,14 @@ impl Encoder {
     /// Start a session. `refresh_period` comes from [`Tuning::refresh_period`].
     #[must_use]
     pub fn new(refresh_period: u8) -> Self {
+        let screen = || vec![0; Grid::NATIVE.screen_pixels()];
         Self {
-            reference: vec![0; FRAME_PIXELS],
+            grid: Grid::NATIVE,
+            reference: [screen(), screen()],
             primed: false,
             tile_scratch: [0; tile::TILE_PIXELS],
             coded: Vec::with_capacity(tile::MAX_CODED),
-            frame: vec![0; FRAME_PIXELS],
+            frame: [screen(), screen()],
             frame_seq: 0,
             refresh_phase: 0,
             refresh_period: u32::from(refresh_period).max(1),
@@ -73,6 +79,9 @@ impl Encoder {
     /// [`Self::encode`] for a live stream: `seq` is the frame's stamp on the
     /// host's media clock ([`wire::media_ticks`]), which orders frames and lets
     /// the client show each one together with its sound.
+    ///
+    /// Screens that are not a whole resolution's worth, or not the same size,
+    /// send nothing.
     pub(crate) fn encode_stream(
         &mut self,
         top: &[u32],
@@ -82,6 +91,17 @@ impl Encoder {
         jpeg: bool,
     ) -> FrameCost {
         out.clear();
+        let Some(grid) = Grid::of_screen(top.len()).filter(|_| bottom.len() == top.len()) else {
+            return FrameCost::default();
+        };
+        if grid != self.grid {
+            self.grid = grid;
+            self.primed = false;
+            for screen in self.frame.iter_mut().chain(&mut self.reference) {
+                screen.clear();
+                screen.resize(grid.screen_pixels(), 0);
+            }
+        }
         self.quantise(top, bottom);
 
         self.frame_seq = seq;
@@ -89,52 +109,55 @@ impl Encoder {
         self.refresh_phase = (self.refresh_phase + 1) % self.refresh_period;
 
         let mut cost = FrameCost::default();
-        let mut datagram = wire::begin_video(self.frame_seq);
-        let mut tiles = 0u16;
-
+        let per_screen = grid.tiles();
         let mut compressed = [false; 2];
         if jpeg && self.primed {
             for (screen, pixels) in [top, bottom].into_iter().enumerate() {
-                let first = screen * tile::TILES_PER_SCREEN;
-                let moving = (first..first + tile::TILES_PER_SCREEN)
-                    .filter(|&i| tile::differs(&self.frame, &self.reference, i))
-                    .nth(tile::TILES_PER_SCREEN / 3)
+                let moving = (0..per_screen)
+                    .filter(|&i| grid.differs(&self.frame[screen], &self.reference[screen], i))
+                    .nth(per_screen / 3)
                     .is_some();
                 if moving
-                    && let Some(bytes) = super::jpeg::encode(pixels, screen, self.frame_seq, out)
+                    && let Some(bytes) =
+                        super::jpeg::encode(pixels, grid, screen, self.frame_seq, out)
                 {
                     compressed[screen] = true;
                     cost.bytes += bytes;
                     cost.datagrams = out.len();
-                    cost.tiles += tile::TILES_PER_SCREEN;
+                    cost.tiles += per_screen;
                 }
             }
         }
-        for index in 0..TILE_COUNT {
-            if compressed[index / tile::TILES_PER_SCREEN] {
+        let scale = grid.scale() as u8;
+        for screen in 0..2 {
+            if compressed[screen] {
                 continue;
             }
-            if !self.worth_sending(index, phase) {
-                continue;
-            }
-            tile::gather(&self.frame, index, &mut self.tile_scratch);
-            self.coded.clear();
-            tile::pack(&self.tile_scratch, &mut self.coded);
+            let mut datagram = wire::begin_video(self.frame_seq, scale, screen as u8);
+            let mut tiles = 0u16;
+            for index in 0..per_screen {
+                if !self.worth_sending(screen, index, phase) {
+                    continue;
+                }
+                grid.gather(&self.frame[screen], index, &mut self.tile_scratch);
+                self.coded.clear();
+                tile::pack(&self.tile_scratch, &mut self.coded);
 
-            // 4 bytes of tile record: index, then coded length.
-            if datagram.len() + 4 + self.coded.len() > MAX_DATAGRAM && tiles > 0 {
-                Self::flush(&mut datagram, tiles, &mut cost, out);
-                datagram = wire::begin_video(self.frame_seq);
-                tiles = 0;
+                // 4 bytes of tile record: index, then coded length.
+                if datagram.len() + 4 + self.coded.len() > MAX_DATAGRAM && tiles > 0 {
+                    Self::flush(&mut datagram, tiles, &mut cost, out);
+                    datagram = wire::begin_video(self.frame_seq, scale, screen as u8);
+                    tiles = 0;
+                }
+                datagram.extend_from_slice(&(index as u16).to_le_bytes());
+                datagram.extend_from_slice(&(self.coded.len() as u16).to_le_bytes());
+                datagram.extend_from_slice(&self.coded);
+                tiles += 1;
+                cost.tiles += 1;
             }
-            datagram.extend_from_slice(&(index as u16).to_le_bytes());
-            datagram.extend_from_slice(&(self.coded.len() as u16).to_le_bytes());
-            datagram.extend_from_slice(&self.coded);
-            tiles += 1;
-            cost.tiles += 1;
-        }
-        if tiles > 0 {
-            Self::flush(&mut datagram, tiles, &mut cost, out);
+            if tiles > 0 {
+                Self::flush(&mut datagram, tiles, &mut cost, out);
+            }
         }
 
         std::mem::swap(&mut self.reference, &mut self.frame);
@@ -142,20 +165,23 @@ impl Encoder {
         cost
     }
 
-    /// Convert both screens into this frame's RGB565 buffer.
+    /// Convert both screens into this frame's RGB565 buffers.
     fn quantise(&mut self, top: &[u32], bottom: &[u32]) {
-        for (dst, src) in self.frame.iter_mut().zip(top.iter().chain(bottom.iter())) {
-            *dst = to_565(*src);
+        for (frame, screen) in self.frame.iter_mut().zip([top, bottom]) {
+            for (dst, src) in frame.iter_mut().zip(screen) {
+                *dst = to_565(*src);
+            }
         }
     }
 
-    /// Whether tile `index` goes out this frame: because it changed, because it
-    /// is this frame's turn in the rolling refresh, or because there is no
-    /// reference yet.
-    fn worth_sending(&self, index: usize, phase: u32) -> bool {
+    /// Whether tile `index` of `screen` goes out this frame: because it
+    /// changed, because it is this frame's turn in the rolling refresh, or
+    /// because there is no reference yet.
+    fn worth_sending(&self, screen: usize, index: usize, phase: u32) -> bool {
+        let numbered = screen * self.grid.tiles() + index;
         !self.primed
-            || index as u32 % self.refresh_period == phase
-            || tile::differs(&self.frame, &self.reference, index)
+            || numbered as u32 % self.refresh_period == phase
+            || self.grid.differs(&self.frame[screen], &self.reference[screen], index)
     }
 
     fn flush(datagram: &mut Vec<u8>, tiles: u16, cost: &mut FrameCost, out: &mut Vec<Vec<u8>>) {
@@ -263,7 +289,9 @@ impl Pacer {
 #[cfg(test)]
 mod tests {
     use super::{Encoder, Pacer};
-    use crate::{Tuning, tile::TILE_COUNT};
+    use crate::{Tuning, tile::Grid};
+
+    const TILE_COUNT: usize = Grid::NATIVE.tiles() * 2;
 
     fn flat_screen(value: u32) -> Vec<u32> {
         vec![value; crate::SCREEN_WIDTH * crate::SCREEN_HEIGHT]
@@ -290,6 +318,19 @@ mod tests {
             "an unchanged frame sent {} tiles, more than one refresh slice",
             repeat.tiles
         );
+    }
+
+    /// A new internal resolution starts the picture afresh at that size.
+    #[test]
+    fn a_change_of_resolution_sends_the_whole_picture_again() {
+        let mut encoder = Encoder::new(8);
+        let mut out = Vec::new();
+        encoder.encode(&flat_screen(1), &flat_screen(1), &mut out);
+        let large = vec![1; Grid::new(2).unwrap().screen_pixels()];
+        let cost = encoder.encode(&large, &large, &mut out);
+        assert_eq!(cost.tiles, TILE_COUNT * 4);
+        let odd = vec![1; 1000];
+        assert_eq!(encoder.encode(&odd, &odd, &mut out).tiles, 0, "not a resolution");
     }
 
     #[test]

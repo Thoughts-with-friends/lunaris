@@ -29,12 +29,27 @@ impl Guest {
     /// publishes it ([`crate::app::Console::frame_clock`]). Local guests follow
     /// it frame by frame. Remote Desktop uses it to align after save selection
     /// and resets, then runs on wall time so streaming and host stalls stay local.
+    #[cfg(test)]
     pub fn spawn(
         cart: Cart,
         mp: Client,
         start_frame: u32,
         stream: Option<Arc<RemoteHost>>,
         host_frame: Option<Arc<AtomicU32>>,
+    ) -> Self {
+        Self::spawn_with_gl(cart, mp, start_frame, stream, host_frame, None)
+    }
+
+    /// [`Self::spawn`], with an OpenGL context for the thread: a streamed
+    /// console draws there at the internal resolution its Remote Desktop
+    /// client asks for.
+    pub(crate) fn spawn_with_gl(
+        cart: Cart,
+        mp: Client,
+        start_frame: u32,
+        stream: Option<Arc<RemoteHost>>,
+        host_frame: Option<Arc<AtomicU32>>,
+        gl: Option<crate::gl_share::ThreadContext>,
     ) -> Self {
         let input = Arc::new(Mutex::new(Input::default()));
         let output = Arc::new(Mutex::new(Output::default()));
@@ -59,6 +74,14 @@ impl Guest {
             std::thread::Builder::new()
                 .name("lunaris-instance2".to_owned())
                 .spawn(move || {
+                    let mut context = gl;
+                    let gl =
+                        context.as_mut().and_then(crate::gl_share::ThreadContext::make_current);
+                    if !gl.is_some_and(melon_core_api::gl_load) {
+                        drop(context.take());
+                    }
+                    // The console, and with it its renderer's objects, goes
+                    // before the context they live in.
                     run(RunConfig {
                         cart,
                         mp,
@@ -68,6 +91,7 @@ impl Guest {
                         stream,
                         shared: &Shared { input, output, commands, quit, paused, frames },
                     });
+                    drop(context);
                 })
                 .ok()
         };

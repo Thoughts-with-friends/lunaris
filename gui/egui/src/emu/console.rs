@@ -34,6 +34,10 @@ pub struct Emu {
     pub(crate) seat: Option<(u32, crate::mp::Client)>,
     /// What [`Self::tune`] last applied.
     pub(crate) tuning: Option<crate::guest::Tuning>,
+    /// The renderer and internal resolution asked of it by
+    /// [`Self::set_render`]: software at 1x unless a Remote Desktop client
+    /// asked otherwise for the console it is sent.
+    pub(crate) render: (melon_core_api::Renderer, u32),
 }
 
 impl Emu {
@@ -136,6 +140,7 @@ impl Emu {
             stop,
             seat,
             tuning: None,
+            render: (melon_core_api::Renderer::Software, 1),
         })
     }
 
@@ -144,11 +149,32 @@ impl Emu {
     /// with the defaults.
     pub(crate) fn tune(&mut self, tuning: crate::guest::Tuning) {
         self.nds.set_jit_with(tuning.jit, tuning.fast_memory);
-        self.nds.set_render_settings(melon_core_api::RenderSettings {
-            threaded: tuning.threaded_3d,
-            ..melon_core_api::RenderSettings::default()
-        });
         self.tuning = Some(tuning);
+        self.apply_render();
+    }
+
+    /// Draw with `renderer` at `scale` times the DS's resolution, if that is
+    /// not what was asked already; returns whether it was new. Without an
+    /// OpenGL context on this thread the software renderer is what draws.
+    pub(crate) fn set_render(&mut self, renderer: melon_core_api::Renderer, scale: u32) -> bool {
+        if self.render == (renderer, scale) {
+            return false;
+        }
+        self.render = (renderer, scale);
+        let installed = self.apply_render();
+        log::info!("instance drawn with {installed:?} at {scale}x ({renderer:?} asked)");
+        true
+    }
+
+    /// Install [`Self::render`], with [`Self::tuning`]'s 3D thread.
+    fn apply_render(&mut self) -> melon_core_api::Renderer {
+        let (renderer, scale) = self.render;
+        self.nds.set_render_settings(melon_core_api::RenderSettings {
+            renderer,
+            scale,
+            threaded: self.tuning.is_some_and(|tuning| tuning.threaded_3d),
+            ..melon_core_api::RenderSettings::default()
+        })
     }
 
     /// Run one frame, returning why the console stopped if it did.

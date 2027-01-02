@@ -63,8 +63,8 @@ pub enum Command {
     /// Set the DSi's battery level and whether it charges.
     SetDsiBattery(melon_core_api::DsiBattery),
     /// The CPU and renderer settings its window's Emu and Video settings ask
-    /// for. The renderer is always software: the OpenGL context is the UI
-    /// thread's.
+    /// for. The renderer is software, except for a Remote Desktop stream,
+    /// which draws as its client asks (see `run_loop::draw_as_asked`).
     Tune(Tuning),
     /// Stop the console for good, closing its window.
     Stop,

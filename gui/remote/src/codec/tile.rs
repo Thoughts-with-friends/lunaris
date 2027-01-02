@@ -10,62 +10,114 @@ use crate::{SCREEN_HEIGHT, SCREEN_WIDTH};
 ///
 /// 16 is the usual compromise: small enough that a moving sprite dirties only
 /// the tiles it touches, large enough that the 4-byte per-tile record does not
-/// dominate. It also divides both screen dimensions exactly, so there are no
-/// partial tiles to special-case.
+/// dominate. It also divides both screen dimensions exactly at every internal
+/// resolution, so there are no partial tiles to special-case.
 pub const TILE: usize = 16;
 
-/// Tiles across one screen.
-pub const TILES_X: usize = SCREEN_WIDTH / TILE;
-/// Tiles down one screen.
-pub const TILES_Y: usize = SCREEN_HEIGHT / TILE;
-/// Tiles in one screen.
-pub const TILES_PER_SCREEN: usize = TILES_X * TILES_Y;
-/// Tiles in a frame — both screens, top first.
-pub const TILE_COUNT: usize = TILES_PER_SCREEN * 2;
 /// Pixels in one tile.
 pub const TILE_PIXELS: usize = TILE * TILE;
+
+/// The highest internal resolution the host's OpenGL renderers draw at.
+pub const MAX_SCALE: usize = 16;
 
 /// One tile's pixels, flattened row by row.
 pub type Pixels = [u16; TILE_PIXELS];
 
-/// Where tile `index` starts in a frame's pixel buffer.
+/// The tile grid of one screen at an internal resolution.
 ///
-/// Tiles are numbered top screen first, then bottom; within a screen, left to
-/// right then top to bottom.
-#[must_use]
-pub const fn origin(index: usize) -> usize {
-    let screen = index / TILES_PER_SCREEN;
-    let within = index % TILES_PER_SCREEN;
-    let ty = within / TILES_X;
-    let tx = within % TILES_X;
-    screen * (SCREEN_WIDTH * SCREEN_HEIGHT) + ty * TILE * SCREEN_WIDTH + tx * TILE
+/// Tiles are numbered left to right, then top to bottom. A screen at the
+/// highest resolution has 49 152 of them, so an index always fits the `u16` of
+/// a tile record; which screen it is on is said once per datagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    scale: usize,
 }
 
-/// Whether tile `index` differs between two frame buffers.
-#[must_use]
-pub fn differs(a: &[u16], b: &[u16], index: usize) -> bool {
-    let origin = origin(index);
-    (0..TILE).any(|row| {
-        let at = origin + row * SCREEN_WIDTH;
-        a[at..at + TILE] != b[at..at + TILE]
-    })
-}
+impl Grid {
+    /// The DS's own 256×192.
+    pub const NATIVE: Self = Self { scale: 1 };
 
-/// Copy one tile out of a frame into a flat scratch buffer.
-pub fn gather(frame: &[u16], index: usize, out: &mut Pixels) {
-    let origin = origin(index);
-    for row in 0..TILE {
-        let at = origin + row * SCREEN_WIDTH;
-        out[row * TILE..(row + 1) * TILE].copy_from_slice(&frame[at..at + TILE]);
+    /// The grid at `scale` times the DS's resolution, if that is one the host
+    /// can draw at.
+    #[must_use]
+    pub const fn new(scale: usize) -> Option<Self> {
+        if scale >= 1 && scale <= MAX_SCALE { Some(Self { scale }) } else { None }
     }
-}
 
-/// Write one tile back into a frame.
-pub fn scatter(frame: &mut [u16], index: usize, tile: &Pixels) {
-    let origin = origin(index);
-    for row in 0..TILE {
-        let at = origin + row * SCREEN_WIDTH;
-        frame[at..at + TILE].copy_from_slice(&tile[row * TILE..(row + 1) * TILE]);
+    /// The grid of a screen of `pixels` pixels, if that is a whole
+    /// resolution's worth.
+    #[must_use]
+    pub fn of_screen(pixels: usize) -> Option<Self> {
+        (1..=MAX_SCALE)
+            .find(|scale| SCREEN_WIDTH * SCREEN_HEIGHT * scale * scale == pixels)
+            .map(|scale| Self { scale })
+    }
+
+    /// How many times the DS's resolution this is.
+    #[must_use]
+    pub const fn scale(self) -> usize {
+        self.scale
+    }
+
+    /// One screen's width.
+    #[must_use]
+    pub const fn width(self) -> usize {
+        SCREEN_WIDTH * self.scale
+    }
+
+    /// One screen's height.
+    #[must_use]
+    pub const fn height(self) -> usize {
+        SCREEN_HEIGHT * self.scale
+    }
+
+    /// Pixels in one screen.
+    #[must_use]
+    pub const fn screen_pixels(self) -> usize {
+        self.width() * self.height()
+    }
+
+    /// Tiles in one screen.
+    #[must_use]
+    pub const fn tiles(self) -> usize {
+        self.screen_pixels() / TILE_PIXELS
+    }
+
+    /// Where tile `index` starts in one screen's pixels.
+    #[must_use]
+    pub const fn origin(self, index: usize) -> usize {
+        let tiles_x = self.width() / TILE;
+        let ty = index / tiles_x;
+        let tx = index % tiles_x;
+        ty * TILE * self.width() + tx * TILE
+    }
+
+    /// Whether tile `index` differs between two screens.
+    #[must_use]
+    pub fn differs(self, a: &[u16], b: &[u16], index: usize) -> bool {
+        let origin = self.origin(index);
+        (0..TILE).any(|row| {
+            let at = origin + row * self.width();
+            a[at..at + TILE] != b[at..at + TILE]
+        })
+    }
+
+    /// Copy one tile out of a screen into a flat scratch buffer.
+    pub fn gather(self, screen: &[u16], index: usize, out: &mut Pixels) {
+        let origin = self.origin(index);
+        for row in 0..TILE {
+            let at = origin + row * self.width();
+            out[row * TILE..(row + 1) * TILE].copy_from_slice(&screen[at..at + TILE]);
+        }
+    }
+
+    /// Write one tile back into a screen.
+    pub fn scatter(self, screen: &mut [u16], index: usize, tile: &Pixels) {
+        let origin = self.origin(index);
+        for row in 0..TILE {
+            let at = origin + row * self.width();
+            screen[at..at + TILE].copy_from_slice(&tile[row * TILE..(row + 1) * TILE]);
+        }
     }
 }
 
@@ -153,8 +205,7 @@ pub fn unpack(bytes: &[u8], out: &mut Pixels) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_CODED, Pixels, TILE, TILE_COUNT, TILE_PIXELS, pack, unpack};
-    use crate::{FRAME_PIXELS, SCREEN_WIDTH};
+    use super::{Grid, MAX_CODED, MAX_SCALE, Pixels, TILE, TILE_PIXELS, pack, unpack};
 
     #[test]
     fn a_tile_round_trips_whatever_is_in_it() {
@@ -197,16 +248,32 @@ mod tests {
     /// The grid must address every pixel exactly once, or the rolling refresh
     /// would leave a stripe of the screen permanently stale.
     #[test]
-    fn the_tile_grid_covers_the_frame_exactly() {
-        let mut seen = vec![0u8; FRAME_PIXELS];
-        for index in 0..TILE_COUNT {
-            let origin = super::origin(index);
-            for row in 0..TILE {
-                for column in 0..TILE {
-                    seen[origin + row * SCREEN_WIDTH + column] += 1;
+    fn the_tile_grid_covers_the_screen_exactly_at_every_resolution() {
+        for scale in [1, 2, 3, 5] {
+            let grid = Grid::new(scale).unwrap();
+            let mut seen = vec![0u8; grid.screen_pixels()];
+            for index in 0..grid.tiles() {
+                let origin = grid.origin(index);
+                for row in 0..TILE {
+                    for column in 0..TILE {
+                        seen[origin + row * grid.width() + column] += 1;
+                    }
                 }
             }
+            assert!(
+                seen.iter().all(|count| *count == 1),
+                "the {scale}x grid overlaps or leaves gaps"
+            );
         }
-        assert!(seen.iter().all(|count| *count == 1), "the tile grid overlaps or leaves gaps");
+    }
+
+    #[test]
+    fn a_screen_says_its_own_resolution() {
+        assert_eq!(Grid::of_screen(256 * 192), Some(Grid::NATIVE));
+        assert_eq!(Grid::of_screen(1024 * 768).map(Grid::scale), Some(4));
+        assert_eq!(Grid::of_screen(1000), None);
+        assert!(Grid::new(0).is_none() && Grid::new(MAX_SCALE + 1).is_none());
+        let largest = Grid::new(MAX_SCALE).unwrap();
+        assert!(largest.tiles() <= usize::from(u16::MAX) + 1, "an index must fit a tile record");
     }
 }

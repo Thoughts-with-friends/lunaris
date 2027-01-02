@@ -6,9 +6,8 @@ use std::{
 };
 
 use crate::{
-    FRAME_PIXELS, SCREEN_HEIGHT, SCREEN_WIDTH,
     colour::from_565,
-    tile::{self, TILE_COUNT},
+    tile::{self, Grid},
     wire,
 };
 
@@ -19,6 +18,9 @@ use crate::{
 /// correct. What is lost is repainted by the host's rolling refresh within one
 /// refresh period.
 ///
+/// The picture is at whatever internal resolution the host drew it at, which
+/// every datagram names; a change of resolution starts a fresh picture.
+///
 /// # Showing a frame with its sound
 ///
 /// Sound is buffered before it is heard, so a picture shown on arrival runs
@@ -26,7 +28,9 @@ use crate::{
 /// media clock is being heard and holds newer pictures back until then. That
 /// also evens out the network's jitter.
 pub struct Decoder {
-    pixels: Vec<u16>,
+    grid: Grid,
+    /// Both screens, in RGB565.
+    pixels: [Vec<u16>; 2],
     pictures: [super::jpeg::Picture; 2],
     /// The newest frame any applied tile came from. Tiles from older frames are
     /// refused, so a datagram that overtook another cannot paint stale pixels
@@ -50,7 +54,7 @@ pub struct Decoder {
 struct Held {
     seq: u32,
     arrived: Instant,
-    pixels: Vec<u16>,
+    pixels: [Vec<u16>; 2],
 }
 
 /// The longest a picture waits for its sound. Past this the sound is missing
@@ -69,8 +73,10 @@ impl Default for Decoder {
 impl Decoder {
     #[must_use]
     pub fn new() -> Self {
+        let screen = || vec![0; Grid::NATIVE.screen_pixels()];
         Self {
-            pixels: vec![0; FRAME_PIXELS],
+            grid: Grid::NATIVE,
+            pixels: [screen(), screen()],
             pictures: Default::default(),
             newest_seq: 0,
             newest_arrived: Instant::now(),
@@ -88,26 +94,32 @@ impl Decoder {
         if wire::kind_of(bytes) == Some(wire::Kind::Jpeg) {
             return self.fragment(bytes);
         }
-        let Some((seq, tiles)) = wire::read_video_header(bytes) else {
+        let header = wire::read_video_header(bytes);
+        let Some((header, grid)) = header
+            .and_then(|header| Some((header, Grid::new(usize::from(header.scale))?)))
+            .filter(|(header, _)| header.screen <= 1)
+        else {
             self.malformed += 1;
             return false;
         };
-        if self.is_stale(seq) {
+        if self.is_stale(header.seq) {
             self.reordered += 1;
             return false;
         }
-        if seq != self.newest_seq {
+        if header.seq != self.newest_seq {
             self.hold_finished();
-            self.begin(seq);
+            self.begin(header.seq);
         }
-        self.paint(&bytes[wire::VIDEO_HEADER..], tiles)
+        self.resize(grid);
+        let body = &bytes[wire::VIDEO_HEADER..];
+        self.paint(usize::from(header.screen), body, header.tiles)
     }
 
     fn fragment(&mut self, bytes: &[u8]) -> bool {
-        let Some(&screen) = bytes.get(9) else {
+        let Some((seq, screen, grid)) = super::jpeg::read_header(bytes) else {
+            self.malformed += 1;
             return false;
         };
-        let seq = u32::from_le_bytes(bytes[5..9].try_into().unwrap());
         if self.is_stale(seq) || screen > 1 {
             return false;
         }
@@ -116,12 +128,9 @@ impl Decoder {
             // Before the pixels change: completing a picture writes over them.
             self.hold_finished();
         }
-        let start = screen * SCREEN_WIDTH * SCREEN_HEIGHT;
-        let Some(complete) = self.pictures[screen].push(
-            seq,
-            bytes,
-            &mut self.pixels[start..start + SCREEN_WIDTH * SCREEN_HEIGHT],
-        ) else {
+        self.resize(grid);
+        let Some(complete) = self.pictures[screen].push(seq, grid, bytes, &mut self.pixels[screen])
+        else {
             self.malformed += 1;
             return false;
         };
@@ -132,6 +141,19 @@ impl Decoder {
             self.dirty = true;
         }
         true
+    }
+
+    /// Make the picture `grid`'s size, starting it afresh (black) if that is
+    /// a change. What was on screen was kept by [`Self::hold_finished`].
+    fn resize(&mut self, grid: Grid) {
+        if grid == self.grid {
+            return;
+        }
+        self.grid = grid;
+        for screen in &mut self.pixels {
+            screen.clear();
+            screen.resize(grid.screen_pixels(), 0);
+        }
     }
 
     /// Count `seq` as the newest frame.
@@ -165,9 +187,9 @@ impl Decoder {
         self.newest_seq != 0 && seq.wrapping_sub(self.newest_seq) > u32::MAX / 2
     }
 
-    /// Paint the tile records in `body`, refusing the whole datagram if any of
-    /// them is malformed.
-    fn paint(&mut self, body: &[u8], tiles: u16) -> bool {
+    /// Paint the tile records in `body` onto `screen`, refusing the whole
+    /// datagram if any of them is malformed.
+    fn paint(&mut self, screen: usize, body: &[u8], tiles: u16) -> bool {
         let mut scratch = [0u16; tile::TILE_PIXELS];
         let mut at = 0;
         for _ in 0..tiles {
@@ -178,7 +200,7 @@ impl Decoder {
             let index = usize::from(u16::from_le_bytes([body[at], body[at + 1]]));
             let length = usize::from(u16::from_le_bytes([body[at + 2], body[at + 3]]));
             at += 4;
-            if index >= TILE_COUNT || at + length > body.len() {
+            if index >= self.grid.tiles() || at + length > body.len() {
                 self.malformed += 1;
                 return false;
             }
@@ -187,7 +209,7 @@ impl Decoder {
                 return false;
             };
             debug_assert_eq!(used, length, "a tile's coded length must match its record");
-            tile::scatter(&mut self.pixels, index, &scratch);
+            self.grid.scatter(&mut self.pixels[screen], index, &scratch);
             self.tiles_applied += 1;
             at += length;
         }
@@ -198,7 +220,8 @@ impl Decoder {
     /// Take the picture, if anything has been painted since the last call.
     ///
     /// Handed back in the framebuffer's own `0x00RRGGBB`, so the front end's
-    /// existing conversion and upscaling work on it unchanged.
+    /// existing conversion and upscaling work on it unchanged. Each screen is
+    /// at the host's internal resolution: [`Grid::of_screen`] reads it back.
     pub fn take_screens(&mut self) -> Option<[Vec<u32>; 2]> {
         self.take_screens_at(None)
     }
@@ -234,9 +257,8 @@ impl Decoder {
 }
 
 /// Both screens in the framebuffer's format.
-fn to_screens(pixels: &[u16]) -> [Vec<u32>; 2] {
-    let (top, bottom) = pixels.split_at(SCREEN_WIDTH * SCREEN_HEIGHT);
-    [top, bottom].map(|screen| screen.iter().map(|p| from_565(*p)).collect())
+fn to_screens(pixels: &[Vec<u16>; 2]) -> [Vec<u32>; 2] {
+    pixels.each_ref().map(|screen| screen.iter().map(|p| from_565(*p)).collect())
 }
 
 #[cfg(test)]
@@ -298,15 +320,37 @@ mod tests {
         assert!(decoder.take_screens_at(Some(5)).is_some());
     }
 
+    /// The host changed resolution: the client's picture follows it, and the
+    /// picture from before is still shown at its own size.
+    #[test]
+    fn the_picture_follows_the_hosts_resolution() {
+        let mut encoder = Encoder::new(8);
+        let mut decoder = Decoder::new();
+        let mut out = Vec::new();
+        let small = vec![0x00FF_0000; SCREEN_WIDTH * SCREEN_HEIGHT];
+        encoder.encode_stream(&small, &small, 1, &mut out, false);
+        out.iter().for_each(|datagram| assert!(decoder.apply(datagram)));
+        let large = vec![0x0000_FF00; crate::tile::Grid::new(3).unwrap().screen_pixels()];
+        for jpeg in [false, true] {
+            encoder.encode_stream(&large, &large, if jpeg { 3 } else { 2 }, &mut out, jpeg);
+            out.iter().for_each(|datagram| assert!(decoder.apply(datagram)));
+        }
+        let first = decoder.take_screens_at(Some(1)).unwrap();
+        assert_eq!(first[1].len(), small.len());
+        let last = decoder.take_screens_at(Some(3)).unwrap();
+        assert_eq!(last[0].len(), large.len());
+        assert!(last[0][0] & 0x0000_FF00 > 0x0000_F000);
+    }
+
     #[test]
     fn a_foreign_datagram_is_refused() {
         let mut decoder = Decoder::new();
         assert!(!decoder.apply(b"not ours"));
         assert!(!decoder.apply(&[]));
         // Right magic, wrong kind.
-        assert!(!decoder.apply(b"MRD1\x04rubbish"));
+        assert!(!decoder.apply(b"MRD2\x04rubbish"));
         // Right magic and kind, no room for the header.
-        assert!(!decoder.apply(b"MRD1\x02"));
+        assert!(!decoder.apply(b"MRD2\x02"));
         assert_eq!(decoder.refused().1, 4, "all four should count as malformed");
     }
 
@@ -314,7 +358,7 @@ mod tests {
     /// refused rather than indexed with.
     #[test]
     fn an_overlong_tile_record_is_refused() {
-        let mut datagram = crate::wire::begin_video(1);
+        let mut datagram = crate::wire::begin_video(1, 1, 0);
         datagram.extend_from_slice(&0u16.to_le_bytes());
         datagram.extend_from_slice(&9999u16.to_le_bytes());
         crate::wire::finish_video(&mut datagram, 1);
